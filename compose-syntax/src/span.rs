@@ -47,6 +47,22 @@ impl Span {
         Self::pack(id, range_as_number)
     }
 
+    /// Construct an attached span for a fixture or synthetic source.
+    ///
+    /// Reuse a single `FileId::fake` for ranges belonging to one fixture.
+    /// Unlike `detached`, these spans retain precise, distinguishable locations.
+    ///
+    /// # Panics
+    /// Panics if the range is reversed or cannot fit in the span representation.
+    pub const fn fake(id: FileId, range: Range<usize>) -> Self {
+        let max = (1 << Self::RANGE_PART_BITS) - Self::ATTACHED_RANGE_START as usize;
+        assert!(
+            range.start <= range.end && range.end <= max,
+            "invalid synthetic span range"
+        );
+        Self::new(id, range)
+    }
+
     /// Returns the range in the following format;
     /// | start (24 bits) | end (24 bits) |
     const fn range_as_number(range: Range<usize>) -> u64 {
