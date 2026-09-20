@@ -6,8 +6,9 @@ mod storage;
 
 pub use diagnostics::Diagnostics;
 pub use model::{
-    Argument, Branch, Completion, DiagnosticKind, DiagnosticPayload, Origin, OriginKind, Outcome,
-    Signature, Ty, Type, TypeDiagnostic, TypePath, Unknown,
+    Argument, Branch, CallSite, CallableKind, Completion, DiagnosticKind, DiagnosticPayload,
+    InferenceEvidence, InferenceSubject, Origin, OriginKind, Outcome, Signature, Ty, Type,
+    TypeDiagnostic, TypePath, TypeRequirement, Unknown,
 };
 pub use solver::{TypeResolver, TypingResult};
 pub use storage::{DiagnosticId, TyVarId};

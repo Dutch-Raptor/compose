@@ -1,7 +1,7 @@
 use crate::storage::{IdStore, OriginId, SessionId};
 use crate::{
-    Argument, Branch, Completion, DiagnosticId, DiagnosticPayload, Diagnostics, Origin, OriginKind,
-    Outcome, Signature, Ty, TyVarId, Type, TypeDiagnostic, TypePath, Unknown,
+    Argument, Branch, Completion, DiagnosticId, DiagnosticPayload, Diagnostics, InferenceEvidence,
+    Origin, OriginKind, Outcome, Signature, Ty, TyVarId, Type, TypeDiagnostic, TypePath, Unknown,
 };
 use compose_resolve::{ExprId, SymbolId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,8 +14,9 @@ struct Conflict {
     expected: Ty,
     /// The incompatible type supplied by the operation being checked.
     actual: Ty,
-    /// Accepted earlier requirements that established the conflicting types.
-    evidence: Vec<OriginId>,
+    /// First establishment of the required fact, or of the supplied fact when
+    /// the requirement is concrete. Tentative facts from this equality are excluded.
+    establishment: Option<(OriginId, Ty)>,
     /// Route from the equality's outer type to the conflicting leaf.
     path: Vec<TypePath>,
 }
@@ -51,13 +52,34 @@ impl TypingResult {
     }
 }
 
+/// Provenance mirrors type structure. A component owns one establishment;
+/// structural/alias transfers reuse it instead of recording traversal history.
+#[derive(Clone, Default)]
+struct Provenance {
+    establishment: Option<OriginId>,
+    components: BTreeMap<TypePath, Self>,
+}
+
+impl Provenance {
+    fn component(&self, path: TypePath) -> Self {
+        self.components.get(&path).cloned().unwrap_or_default()
+    }
+
+    fn inherit(&mut self, other: &Self) {
+        self.establishment = other.establishment.or(self.establishment);
+        for (path, component) in &other.components {
+            self.components.entry(*path).or_default().inherit(component);
+        }
+    }
+}
+
 /// One mutable inference node; a binding can point to another node or a structure.
 #[derive(Clone)]
 struct Variable {
     /// Accepted substitution, or `None` while the representative is unresolved.
     binding: Option<Ty>,
-    /// Proof origins retained across alias merging and structural inference.
-    evidence: Vec<OriginId>,
+    /// First establishments for known components; unresolved aliases carry none.
+    provenance: Provenance,
     /// Earliest definition to annotate if this equivalence class remains unresolved.
     owner: OriginId,
     /// Existing errors that explain incompleteness without blocking later inference.
@@ -159,7 +181,7 @@ impl TypeResolver {
         let owner = self.origins.push(origin);
         let id = self.variables.push(Variable {
             binding: None,
-            evidence: Vec::new(),
+            provenance: Provenance::default(),
             owner,
             dependencies: Vec::new(),
         });
@@ -327,10 +349,8 @@ impl TypeResolver {
         for argument in arguments {
             self.validate(&argument.ty);
         }
-        let mut evidence = Vec::new();
-        let resolved = self.resolve(callee, &mut evidence).clone();
-        evidence.sort_unstable();
-        evidence.dedup();
+        let mut provenance = Provenance::default();
+        let resolved = self.resolve(callee, &mut provenance).clone();
         let (parameters, result) = match resolved {
             Ty::Fn(parameters, result) => (parameters, *result),
             Ty::Var(_) => {
@@ -356,9 +376,16 @@ impl TypeResolver {
                 let actual = self.output(&actual, Some(id));
                 self.diagnostics.push(TypeDiagnostic {
                     id,
-                    payload: DiagnosticPayload::NotCallable { actual },
+                    payload: DiagnosticPayload::NotCallable {
+                        actual: actual.clone(),
+                    },
                     origin: origin.clone(),
-                    evidence: evidence.iter().map(|i| self.origins[*i].clone()).collect(),
+                    inference: provenance.establishment.map(|i| {
+                        Box::new(InferenceEvidence {
+                            origin: self.origins[i].clone(),
+                            inferred: actual.clone(),
+                        })
+                    }),
                     path: Vec::new(),
                 });
                 let Ty::Var(slot) = self.fresh(origin.clone()) else {
@@ -374,40 +401,58 @@ impl TypeResolver {
             }
         };
         if parameters.len() == arguments.len() {
-            for (expected, argument) in parameters.iter().zip(arguments) {
-                self.equal_with_evidence(
+            for (index, (expected, argument)) in parameters.iter().zip(arguments).enumerate() {
+                let mut argument_origin = argument.origin.clone();
+                argument_origin.call_site = origin.call_site;
+                self.equal_with_provenance(
                     expected,
                     &argument.ty,
-                    argument.origin.clone(),
-                    evidence.clone(),
+                    argument_origin,
+                    provenance.component(TypePath::Parameter(index)),
                 );
             }
         } else {
-            self.equal_with_evidence(
+            self.equal_with_provenance(
                 &Ty::function(parameters, result.clone()),
                 &Ty::function(
                     arguments.iter().map(|a| a.ty.clone()).collect(),
                     result.clone(),
                 ),
                 origin.clone(),
-                evidence,
+                provenance.clone(),
             );
         }
+        let result = self.carry_provenance(result, provenance.component(TypePath::Return), origin);
         self.record_expression(origin.expression, result.clone());
         result
     }
 
-    fn resolve<'a>(&'a self, ty: &'a Ty, evidence: &mut Vec<OriginId>) -> &'a Ty {
+    fn resolve<'a>(&'a self, ty: &'a Ty, provenance: &mut Provenance) -> &'a Ty {
         match ty {
             Ty::Var(id) => {
-                evidence.extend(&self.variables[*id].evidence);
+                provenance.inherit(&self.variables[*id].provenance);
                 self.variables[*id]
                     .binding
                     .as_ref()
-                    .map_or(ty, |t| self.resolve(t, evidence))
+                    .map_or(ty, |t| self.resolve(t, provenance))
             }
             _ => ty,
         }
+    }
+
+    /// Preserve facts when a projection (such as a function result) leaves its
+    /// containing type. This adds no establishment or inference requirement.
+    fn carry_provenance(&mut self, ty: Ty, provenance: Provenance, origin: &Origin) -> Ty {
+        if provenance.establishment.is_none() && provenance.components.is_empty() {
+            return ty;
+        }
+        let owner = self.origins.push(origin.clone());
+        Ty::Var(self.variables.push(Variable {
+            binding: Some(ty),
+            provenance,
+            owner,
+            dependencies: Vec::new(),
+        }))
     }
 
     /// Apply one atomic structural equality. Concrete failure rolls back its
@@ -417,23 +462,30 @@ impl TypeResolver {
     /// # Panics
     /// Panics if an input type belongs to another body.
     pub fn equal(&mut self, expected: &Ty, actual: &Ty, origin: Origin) -> Outcome {
-        self.equal_with_evidence(expected, actual, origin, Vec::new())
+        self.equal_with_provenance(expected, actual, origin, Provenance::default())
     }
 
-    fn equal_with_evidence(
+    fn equal_with_provenance(
         &mut self,
         expected: &Ty,
         actual: &Ty,
         origin: Origin,
-        evidence: Vec<OriginId>,
+        provenance: Provenance,
     ) -> Outcome {
         self.validate(expected);
         self.validate(actual);
         let current = self.origins.push(origin.clone());
         let snapshot = self.variables.clone();
-        match self.unify(expected, actual, current, evidence, Vec::new()) {
+        match self.unify(
+            expected,
+            actual,
+            current,
+            provenance,
+            Provenance::default(),
+            Vec::new(),
+        ) {
             Ok(outcome) => outcome,
-            Err(mut conflict) => {
+            Err(conflict) => {
                 // Capture the conflicting leaf before rolling back tentative bindings.
                 let id = self.diagnostics.next_id();
                 let payload = match conflict.reason {
@@ -449,19 +501,18 @@ impl TypeResolver {
                         DiagnosticPayload::Arity { expected, actual }
                     }
                 };
+                let inference = conflict.establishment.map(|(origin, ty)| {
+                    Box::new(InferenceEvidence {
+                        origin: self.origins[origin].clone(),
+                        inferred: self.output(&ty, Some(id)),
+                    })
+                });
                 self.variables = snapshot;
-                conflict.evidence.retain(|i| *i != current);
-                conflict.evidence.sort_unstable();
-                conflict.evidence.dedup();
                 self.diagnostics.push(TypeDiagnostic {
                     id,
                     payload,
                     origin,
-                    evidence: conflict
-                        .evidence
-                        .iter()
-                        .map(|i| self.origins[*i].clone())
-                        .collect(),
+                    inference,
                     path: conflict.path,
                 });
                 Outcome::Conflicting
@@ -474,11 +525,22 @@ impl TypeResolver {
         expected: &Ty,
         actual: &Ty,
         current: OriginId,
-        mut evidence: Vec<OriginId>,
+        mut expected_provenance: Provenance,
+        mut actual_provenance: Provenance,
         path: Vec<TypePath>,
     ) -> Result<Outcome, Box<Conflict>> {
-        let expected = self.resolve(expected, &mut evidence).clone();
-        let actual = self.resolve(actual, &mut evidence).clone();
+        let expected = self.resolve(expected, &mut expected_provenance).clone();
+        let actual = self.resolve(actual, &mut actual_provenance).clone();
+        let establishment = expected_provenance
+            .establishment
+            .filter(|id| *id != current)
+            .map(|id| (id, expected.clone()))
+            .or_else(|| {
+                actual_provenance
+                    .establishment
+                    .filter(|id| *id != current)
+                    .map(|id| (id, actual.clone()))
+            });
         if expected == actual && !Self::contains_unknown(&expected) {
             return Ok(Outcome::Satisfied);
         }
@@ -493,49 +555,57 @@ impl TypeResolver {
                         reason: ConflictReason::InfiniteType,
                         expected,
                         actual,
-                        evidence,
+                        establishment,
                         path,
                     }));
                 }
-                evidence.push(current);
-                if let Ty::Var(target) = ty {
-                    self.variables[*target].owner =
-                        self.variables[*target].owner.min(self.variables[*id].owner);
-                    // Evidence belongs to the equivalence class, not only the
-                    // directed parent edge chosen to represent the equality.
-                    self.variables[*target].evidence.extend(&evidence);
-                    self.variables[*target].evidence.sort_unstable();
-                    self.variables[*target].evidence.dedup();
-                }
-                let dependencies = self.variables[*id].dependencies.clone();
-                let blocked = Self::contains_unknown(ty);
-                let learned = self.learn_structure(ty, current);
-                self.depend_on(&learned, &dependencies);
-                self.variables[*id].binding = Some(learned);
-                self.variables[*id].evidence = evidence;
-                Ok(if blocked {
-                    Outcome::Blocked
+                let inherited = if matches!(expected, Ty::Var(_)) {
+                    actual_provenance
                 } else {
-                    Outcome::Satisfied
-                })
+                    expected_provenance
+                };
+                Ok(self.bind_variable(*id, ty, inherited, current))
             }
             (Ty::Vec(a), Ty::Vec(b)) => {
                 let mut path = path;
                 path.push(TypePath::Element);
-                self.unify(a, b, current, evidence, path)
+                self.unify(
+                    a,
+                    b,
+                    current,
+                    expected_provenance.component(TypePath::Element),
+                    actual_provenance.component(TypePath::Element),
+                    path,
+                )
             }
             (Ty::Fn(a, ar), Ty::Fn(b, br)) if a.len() == b.len() => {
                 let mut outcome = Outcome::Satisfied;
                 for (index, (a, b)) in a.iter().zip(b).enumerate() {
                     let mut child = path.clone();
                     child.push(TypePath::Parameter(index));
-                    if self.unify(a, b, current, evidence.clone(), child)? == Outcome::Blocked {
+                    if self.unify(
+                        a,
+                        b,
+                        current,
+                        expected_provenance.component(TypePath::Parameter(index)),
+                        actual_provenance.component(TypePath::Parameter(index)),
+                        child,
+                    )? == Outcome::Blocked
+                    {
                         outcome = Outcome::Blocked;
                     }
                 }
                 let mut child = path;
                 child.push(TypePath::Return);
-                if self.unify(ar, br, current, evidence, child)? == Outcome::Blocked {
+                if self.unify(
+                    ar,
+                    br,
+                    current,
+                    expected_provenance.component(TypePath::Return),
+                    actual_provenance.component(TypePath::Return),
+                    child,
+                )? == Outcome::Blocked
+                {
                     outcome = Outcome::Blocked;
                 }
                 Ok(outcome)
@@ -547,17 +617,72 @@ impl TypeResolver {
                 },
                 expected,
                 actual,
-                evidence,
+                establishment,
                 path,
             })),
             _ => Err(Box::new(Conflict {
                 reason: ConflictReason::Mismatch,
                 expected,
                 actual,
-                evidence,
+                establishment,
                 path,
             })),
         }
+    }
+
+    /// Bind a non-recursive variable, carrying ownership, facts and dependencies
+    /// together so the equality's transaction can roll them back as one state.
+    fn bind_variable(
+        &mut self,
+        id: TyVarId,
+        ty: &Ty,
+        inherited: Provenance,
+        current: OriginId,
+    ) -> Outcome {
+        if let Ty::Var(target) = ty {
+            self.variables[*target].owner =
+                self.variables[*target].owner.min(self.variables[id].owner);
+        }
+        let provenance = self.establish(ty, inherited, current);
+        let dependencies = self.variables[id].dependencies.clone();
+        let blocked = Self::contains_unknown(ty);
+        let learned = self.learn_structure(ty, current);
+        self.depend_on(&learned, &dependencies);
+        self.variables[id].binding = Some(learned);
+        self.variables[id].provenance = provenance;
+        if blocked {
+            Outcome::Blocked
+        } else {
+            Outcome::Satisfied
+        }
+    }
+
+    /// Record only newly known components. Existing facts keep their original
+    /// establishment; unresolved variables retain identity without an explanation.
+    fn establish(&self, ty: &Ty, mut provenance: Provenance, current: OriginId) -> Provenance {
+        let ty = self.resolve(ty, &mut provenance);
+        if matches!(ty, Ty::Var(_) | Ty::Unknown(_)) {
+            return Provenance::default();
+        }
+        provenance.establishment.get_or_insert(current);
+        match ty {
+            Ty::Vec(element) => {
+                let child =
+                    self.establish(element, provenance.component(TypePath::Element), current);
+                provenance.components.insert(TypePath::Element, child);
+            }
+            Ty::Fn(parameters, result) => {
+                for (index, parameter) in parameters.iter().enumerate() {
+                    let path = TypePath::Parameter(index);
+                    let child = self.establish(parameter, provenance.component(path), current);
+                    provenance.components.insert(path, child);
+                }
+                let child = self.establish(result, provenance.component(TypePath::Return), current);
+                provenance.components.insert(TypePath::Return, child);
+            }
+            _ => {}
+        }
+        provenance
     }
 
     fn contains_unknown(ty: &Ty) -> bool {
@@ -592,7 +717,7 @@ impl TypeResolver {
     }
 
     fn depend_on(&mut self, ty: &Ty, causes: &[DiagnosticId]) {
-        match self.resolve(ty, &mut Vec::new()).clone() {
+        match self.resolve(ty, &mut Provenance::default()).clone() {
             Ty::Var(id) => {
                 let dependencies = &mut self.variables[id].dependencies;
                 dependencies.extend(causes);
@@ -611,7 +736,7 @@ impl TypeResolver {
     }
 
     fn occurs(&self, variable: TyVarId, ty: &Ty) -> bool {
-        match self.resolve(ty, &mut Vec::new()) {
+        match self.resolve(ty, &mut Provenance::default()) {
             Ty::Var(id) => *id == variable,
             Ty::Vec(element) => self.occurs(variable, element),
             Ty::Fn(parameters, result) => {
@@ -622,7 +747,7 @@ impl TypeResolver {
     }
 
     fn output(&self, ty: &Ty, fallback: Option<DiagnosticId>) -> Type {
-        match self.resolve(ty, &mut Vec::new()) {
+        match self.resolve(ty, &mut Provenance::default()) {
             Ty::Int => Type::Int,
             Ty::Bool => Type::Bool,
             Ty::Unit => Type::Unit,
@@ -686,7 +811,7 @@ impl TypeResolver {
                     holes: group.variables.len(),
                 },
                 origin: self.origins[group.origin].clone(),
-                evidence: Vec::new(),
+                inference: None,
                 path: Vec::new(),
             });
             for slot in group.variables {

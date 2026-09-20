@@ -94,11 +94,7 @@ impl Checker<'_> {
             .expect("real AST node was indexed")
     }
     pub(crate) fn origin(&self, span: Span, kind: OriginKind) -> Origin {
-        Origin {
-            expression: self.id(span),
-            span,
-            kind,
-        }
+        Origin::new(self.id(span), span, kind)
     }
     pub(crate) fn symbol(&self, span: Span) -> Option<SymbolId> {
         self.resolution.expr_to_symbol.get(&self.id(span)).copied()

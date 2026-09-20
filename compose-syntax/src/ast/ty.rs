@@ -8,6 +8,22 @@ node! {
 }
 
 impl<'a> Type<'a> {
+    /// Source tokens of this annotation, excluding surrounding trivia which
+    /// the concrete syntax tree may include inside wrapper nodes.
+    pub fn annotation_span(self) -> crate::Span {
+        fn bounds(node: &SyntaxNode) -> Option<crate::Span> {
+            if node.kind().is_trivia() {
+                return None;
+            }
+            let mut children = node.children().filter_map(bounds);
+            match children.next() {
+                Some(first) => Some(crate::Span::join(first, children.last().unwrap_or(first))),
+                None => Some(node.span()),
+            }
+        }
+        bounds(self.0).unwrap_or_else(|| self.0.span())
+    }
+
     /// Inspect annotation structure without inventing identifiers for Unit or Fn.
     pub fn form(self) -> TypeForm<'a> {
         if self

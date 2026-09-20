@@ -1,6 +1,8 @@
 //! Source-ordered lowering into the AST-independent equality solver.
 use crate::check::Checker;
-use crate::{Argument, Completion, OriginKind, Ty, TypeResolver, TypingResult};
+use crate::{
+    Argument, Completion, Origin, OriginKind, Ty, TypeRequirement, TypeResolver, TypingResult,
+};
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::ast::{
     Arg, AssignOp, AstNode, BinOp, CodeBlock, Condition, Conditional, Expr, FnItem, FuncCall,
@@ -32,6 +34,8 @@ struct Body<'a, 'b> {
     generics: BTreeSet<SymbolId>,
     /// Expected function result; None denotes the executable module body.
     result: Option<Ty>,
+    /// The declaration which supplies the expected result, retained for explanations.
+    result_requirement: Option<TypeRequirement>,
 }
 impl<'a, 'b> Body<'a, 'b> {
     fn new(file: &'a mut Checker<'b>) -> Self {
@@ -41,6 +45,7 @@ impl<'a, 'b> Body<'a, 'b> {
             bindings: BTreeMap::new(),
             generics: BTreeSet::new(),
             result: None,
+            result_requirement: None,
         }
     }
     fn error(&mut self, span: Span, message: &str) -> Ty {
@@ -77,10 +82,17 @@ impl<'a, 'b> Body<'a, 'b> {
     fn let_binding(&mut self, binding: LetBinding<'_>) -> Completion {
         let annotation = binding.type_annotation().map(|ty| {
             let declared = self.file.annotation(ty, &self.generics);
-            declared.lower(
+            let lowered = declared.lower(
                 &mut self.solver,
                 &self.file.origin(ty.span(), OriginKind::Annotation),
                 &BTreeMap::new(),
+            );
+            (
+                lowered,
+                TypeRequirement {
+                    span: ty.annotation_span(),
+                    ty: declared,
+                },
             )
         });
         let value = match binding.initial_value() {
@@ -112,21 +124,44 @@ impl<'a, 'b> Body<'a, 'b> {
             self.bind(name, Completion::NoNormalValue, binding.is_mut());
             return Completion::NoNormalValue;
         };
-        let ty = if let Some(expected) = annotation {
+        let ty = if let Some((expected, requirement)) = annotation {
             let span = binding
                 .initial_value()
                 .map_or_else(|| binding.span(), |expr| expr.span());
             self.solver.equal(
                 &expected,
                 &actual,
-                self.file.origin(span, OriginKind::Annotation),
+                self.file
+                    .origin(span, OriginKind::Annotation)
+                    .with_requirement(requirement),
             );
             expected
         } else {
-            actual
+            // A source local owns an inference slot. Binding it to already known
+            // information reuses that fact's establishment, including aliases.
+            let span = binding
+                .initial_value()
+                .map_or_else(|| binding.span(), |expr| expr.span());
+            let origin = self.file.origin(span, OriginKind::Definition);
+            let local = self.solver.fresh(origin.clone());
+            self.solver.equal(&local, &actual, origin);
+            local
         };
         self.bind(name, Completion::Value(ty), binding.is_mut());
         Completion::Value(Ty::Unit)
+    }
+    fn return_origin(&self, expression: Option<Expr<'_>>, fallback: Span) -> Origin {
+        let mut origin = self.file.origin(
+            expression.map_or(fallback, |expr| expr.span()),
+            OriginKind::Return,
+        );
+        origin.requirement.clone_from(&self.result_requirement);
+        if let Some(Expr::Ident(name)) = expression
+            && let Some(symbol) = self.file.symbol(name.span())
+        {
+            origin = origin.with_subject(symbol, name.as_str());
+        }
+        origin
     }
     fn statement(&mut self, statement: Statement<'_>) -> Completion {
         match statement {
@@ -177,10 +212,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         self.solver.equal(
                             expected,
                             &actual,
-                            self.file.origin(
-                                ret.value().map_or_else(|| ret.span(), |e| e.span()),
-                                OriginKind::Return,
-                            ),
+                            self.return_origin(ret.value(), ret.span()),
                         );
                     }
                 } else {
@@ -358,6 +390,16 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
     fn call(&mut self, call: FuncCall<'_>) -> Completion {
+        let call_site = match call.callee() {
+            Expr::FieldAccess(access) => crate::CallSite {
+                callee: access.field().span(),
+                kind: crate::CallableKind::Method,
+            },
+            callee => crate::CallSite {
+                callee: callee.span(),
+                kind: crate::CallableKind::Function,
+            },
+        };
         let ty = {
             let callee = self.callee(call.callee(), call.span());
             let mut arguments = Vec::new();
@@ -386,7 +428,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.solver.call(
                         &callee,
                         &arguments,
-                        &self.file.origin(call.span(), OriginKind::Call),
+                        &self
+                            .file
+                            .origin(call.span(), OriginKind::Call)
+                            .with_call_site(call_site),
                     )
                 } else {
                     return Completion::NoNormalValue;
@@ -532,6 +577,10 @@ pub(crate) fn check_function(
         .result
         .lower(&mut body.solver, &origin, &BTreeMap::new());
     body.result = Some(result.clone());
+    body.result_requirement = item.return_type().map(|annotation| TypeRequirement {
+        span: annotation.annotation_span(),
+        ty: signature.result.clone(),
+    });
     for (param, ty) in item.params().children().zip(&signature.parameters) {
         let ty = ty.lower(
             &mut body.solver,
@@ -550,8 +599,7 @@ pub(crate) fn check_function(
         body.solver.equal(
             &result,
             &actual,
-            body.file
-                .origin(result_span(block.to_untyped()), OriginKind::Return),
+            body.return_origin(result_expression(block.to_untyped()), block.span()),
         );
     }
     bodies.insert(id, body.solver.finish());
@@ -559,15 +607,17 @@ pub(crate) fn check_function(
 
 /// The actual returned expression owns an implicit return mismatch. An empty or
 /// discarded tail produces Unit at the block itself.
-fn result_span(node: &SyntaxNode) -> Span {
+fn result_expression(node: &SyntaxNode) -> Option<Expr<'_>> {
     code_statements(node)
         .last()
         .filter(|entry| !entry.discarded)
         .and_then(|entry| match entry.statement {
-            Statement::Expr(expr) => Some(expr.span()),
+            Statement::Expr(expr) => Some(expr),
             _ => None,
         })
-        .unwrap_or_else(|| node.span())
+}
+fn result_span(node: &SyntaxNode) -> Span {
+    result_expression(node).map_or_else(|| node.span(), |expr| expr.span())
 }
 
 fn is_place(expr: Expr<'_>) -> bool {

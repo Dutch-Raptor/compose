@@ -143,11 +143,41 @@ impl TypeDiagnostic {
             }
             .into(),
         );
-        for evidence in &self.evidence {
-            diagnostic.labels.push(Label::secondary(
-                evidence.span,
-                "earlier type requirement established here",
-            ));
+        if let Some(inference) = &self.inference {
+            let origin = &inference.origin;
+            let subject = origin.subject.as_ref().map_or_else(
+                || "the value".to_owned(),
+                |subject| format!("`{}`", subject.name),
+            );
+            let message = match (&origin.kind, &origin.requirement) {
+                (OriginKind::Return, Some(requirement)) => format!(
+                    "this return infers {subject} as `{}` to match the declared return type",
+                    requirement.ty
+                ),
+                (OriginKind::Annotation, Some(requirement)) => {
+                    format!("this annotation infers {subject} as `{}`", requirement.ty)
+                }
+                _ => format!("type inferred as `{}` here", inference.inferred),
+            };
+            diagnostic
+                .labels
+                .push(Label::secondary(origin.span, message));
+            add_requirement_label(&mut diagnostic, origin);
+        }
+        add_requirement_label(&mut diagnostic, &self.origin);
+        // Argument checks and argument-count checks describe the enclosing call.
+        // A non-callable value fails before there is an argument list to check.
+        if (matches!(self.origin.kind, OriginKind::Argument { .. })
+            || matches!(self.payload, DiagnosticPayload::Arity { .. }))
+            && let Some(call) = self.origin.call_site
+        {
+            let message = match call.kind {
+                crate::CallableKind::Function => "arguments to this function are incorrect",
+                crate::CallableKind::Method => "arguments to this method are incorrect",
+            };
+            diagnostic
+                .labels
+                .push(Label::secondary(call.callee, message));
         }
         if matches!(self.payload, DiagnosticPayload::CannotInfer { .. }) {
             diagnostic
@@ -169,5 +199,20 @@ impl TypeDiagnostic {
                 .push(format!("conflict within {}", path.join(" / ")).into());
         }
         diagnostic
+    }
+}
+
+/// Written requirements are context, distinct from the single inference site.
+fn add_requirement_label(diagnostic: &mut SourceDiagnostic, origin: &crate::Origin) {
+    if let Some(requirement) = &origin.requirement {
+        let message = match origin.kind {
+            OriginKind::Return => "declared return type",
+            OriginKind::Annotation => "type annotation",
+            OriginKind::Argument { .. } => "declared parameter type",
+            _ => "declared type requirement",
+        };
+        diagnostic
+            .labels
+            .push(Label::secondary(requirement.span, message));
     }
 }

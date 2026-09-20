@@ -485,11 +485,31 @@ Structured information must support:
 - Origin category, including branch-result equality, for explaining the reason
   a requirement exists without changing its solver behavior.
 - Expected/actual types where applicable and the structural position of a conflict.
-- Evidence for prior accepted inference, retained across aliases.
+- At most one first-establishment explanation for the conflicting component,
+  retained across aliases.
+- Declaration and call context, separate from inference evidence.
 - Unknown ownership, annotation advice, and safe fixes when possible.
 
-Mismatch diagnostics retain enough evidence to explain the established type and
-the incompatible requirement, presenting a concise causal explanation. Unknown
+Each known component retains the requirement which first established it. A
+compatible equality or a transfer of already-known information adds no new
+establishment. Unresolved aliases retain shared identity without an inference
+explanation. Structural components retain independent provenance, and failed
+equalities roll back provenance together with type bindings.
+
+Stop an equality at its first incompatible component. Explain the required fact's
+first establishment, or the supplied fact's establishment if the required fact
+was not inferred. Thus each diagnostic contains at most one inference explanation;
+the renderer does not trim a history of supporting labels.
+
+An origin may also identify the resolved binding being constrained, the written
+type requirement, and the enclosing function or method call. For example, an
+early return explains that it infers `values` as `Vec<Bool>` to match the declared
+return type, with a separate label on that annotation. A later incompatible push
+labels the bad argument and the `push` name ("arguments to this method are
+incorrect"); the receiver is not another inference site.
+
+Mismatch diagnostics explain the established type and the incompatible
+requirement, presenting a concise causal explanation. Unknown
 diagnostics report the originating definition without listing downstream uses.
 
 Primary locations are incompatible arguments, assignment RHS expressions,
@@ -555,7 +575,7 @@ rendering may use parsed Source objects for a few presentation fixtures, but
 inference and constraint generation must not inspect those ASTs.
 
 Assert types and structured fields directly: kind, expected/actual types, primary
-location, ordered evidence, and annotation advice. Keep a few rendered examples
+location, first-establishment evidence, and annotation advice. Keep a few rendered examples
 rather than making every test depend on exact wording.
 
 | Case | Required observation |

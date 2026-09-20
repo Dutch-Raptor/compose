@@ -196,7 +196,7 @@ impl DiagnosticPayload {
 }
 
 /// One step from the compared outer type to a conflicting component.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TypePath {
     /// Vector element type.
     Element,
@@ -215,8 +215,9 @@ pub struct TypeDiagnostic {
     pub payload: DiagnosticPayload,
     /// Requirement that failed, or definition that needs an annotation.
     pub origin: Origin,
-    /// Earlier accepted requirements in semantic order, excluding the primary origin.
-    pub evidence: Vec<Origin>,
+    /// The first establishment of the conflicting type fact, if it was inferred.
+    /// A diagnostic has at most one inference explanation by construction.
+    pub inference: Option<Box<InferenceEvidence>>,
     /// Structural route to the conflicting leaf; empty for an outer-type failure.
     pub path: Vec<TypePath>,
 }
@@ -229,6 +230,52 @@ impl TypeDiagnostic {
     }
 }
 
+/// One accepted requirement which first established the conflicting type fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferenceEvidence {
+    /// Establishment site, retaining declaration context and the source subject.
+    pub origin: Origin,
+    /// The known component involved in this conflict, not unrelated sibling facts.
+    pub inferred: Type,
+}
+
+/// A written type requirement. This context explains an equality without
+/// affecting its precedence, unification, or recovery behavior.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeRequirement {
+    /// Exact annotation site, separate from the expression being checked.
+    pub span: Span,
+    /// Portable declared structure; contains no live body inference variables.
+    pub ty: crate::DeclaredType,
+}
+
+/// A resolved source binding named in an explanation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferenceSubject {
+    /// Semantic identity; display spelling alone never decides equality.
+    pub symbol: SymbolId,
+    /// Source spelling supplied by the AST adapter.
+    pub name: String,
+}
+
+/// Source-level form of a callable, used for argument-checking context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallableKind {
+    /// An ordinary call, including a function stored in a local variable.
+    Function,
+    /// A call with an explicit receiver.
+    Method,
+}
+
+/// The callable whose positional arguments are being checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallSite {
+    /// Callee expression, or the member name for a method call.
+    pub callee: Span,
+    /// Source form of the call, used to describe its argument list.
+    pub kind: CallableKind,
+}
+
 /// Source provenance, independent of constraint scheduling and ID allocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
@@ -238,6 +285,12 @@ pub struct Origin {
     pub span: Span,
     /// Explanation of the semantic requirement at this location.
     pub kind: OriginKind,
+    /// Written expected type, when the producer has declaration context.
+    pub requirement: Option<TypeRequirement>,
+    /// Resolved binding being constrained, when the expression is a named value.
+    pub subject: Option<InferenceSubject>,
+    /// Enclosing call context, separate from the establishment of a type fact.
+    pub call_site: Option<CallSite>,
 }
 
 impl Origin {
@@ -248,7 +301,34 @@ impl Origin {
             expression,
             span,
             kind,
+            requirement: None,
+            subject: None,
+            call_site: None,
         }
+    }
+
+    /// Attach a written requirement without changing the equality's semantics.
+    #[must_use]
+    pub fn with_requirement(mut self, requirement: TypeRequirement) -> Self {
+        self.requirement = Some(requirement);
+        self
+    }
+
+    /// Identify the enclosing call without introducing an inference requirement.
+    #[must_use]
+    pub const fn with_call_site(mut self, call_site: CallSite) -> Self {
+        self.call_site = Some(call_site);
+        self
+    }
+
+    /// Identify the value whose type this operation constrains.
+    #[must_use]
+    pub fn with_subject(mut self, symbol: SymbolId, name: impl Into<String>) -> Self {
+        self.subject = Some(InferenceSubject {
+            symbol,
+            name: name.into(),
+        });
+        self
     }
 }
 

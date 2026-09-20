@@ -71,3 +71,26 @@ impl DeclaredSignature {
         )
     }
 }
+
+impl std::fmt::Display for DeclaredType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Int => f.write_str("Int"),
+            Self::Bool => f.write_str("Bool"),
+            Self::Unit => f.write_str("()"),
+            Self::Error(_) => f.write_str("Unknown"),
+            Self::Param(id) => write!(f, "{id:?}"),
+            Self::Vec(element) => write!(f, "Vec<{element}>"),
+            Self::Fn(parameters, result) => {
+                f.write_str("Fn(")?;
+                for (index, parameter) in parameters.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{parameter}")?;
+                }
+                write!(f, ") -> {result}")
+            }
+        }
+    }
+}

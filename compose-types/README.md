@@ -83,8 +83,17 @@ no live inference variables. `is_valid` distinguishes successful checking from
 partial results; downstream IR can consume either, while executable compilation
 requires validity. Typed IR construction remains outside this crate.
 
-Diagnostics expose their primary origin, structural path, ordered supporting
-origins, and a `DiagnosticPayload` enum. Each payload requires exactly the data
+Each known type component retains its first establishment. Copying that fact or
+checking a compatible requirement reuses its origin; unresolved aliases add no
+establishment. Transaction rollback includes this provenance. A conflict stops at
+the first incompatible component and explains the required fact's establishment,
+falling back to the supplied fact when the required type was not inferred.
+
+Diagnostics expose their primary origin, structural path, at most one
+`InferenceEvidence`, and a `DiagnosticPayload` enum. Declaration requirements and
+call sites are separate structured context: return inference can point to the
+return annotation, and incorrect arguments can label the function or method name.
+Each payload requires exactly the data
 its variant needs: compared types for mismatch/infinite-type errors, a callee
 type for non-callable errors, counts for arity errors, or an unresolved-hole count.
 Use `diagnostic.kind()` for classification, or match `diagnostic.payload` for its

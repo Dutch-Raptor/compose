@@ -65,7 +65,10 @@ fn conflict_blames_the_later_assignment_and_preserves_earlier_inference() {
             actual: Type::Bool,
         }
     );
-    assert_eq!(error.evidence, vec![origin(1), origin(2), origin(3)]);
+    assert_eq!(
+        error.inference.as_ref().map(|fact| &fact.origin),
+        Some(&origin(3))
+    );
 }
 
 #[test]
@@ -135,7 +138,7 @@ fn missing_types_are_owned_by_the_earliest_definition_without_equating_distinct_
         result.diagnostics.as_slice()[0].kind(),
         compose_types::DiagnosticKind::CannotInfer { holes: 2 }
     );
-    assert!(result.diagnostics.as_slice()[0].evidence.is_empty());
+    assert!(result.diagnostics.as_slice()[0].inference.is_none());
     let Type::Fn(parameters, ret) = &result.expression_types[&ExprId::new(1)] else {
         panic!("function shape lost")
     };
@@ -303,7 +306,12 @@ fn branch_joins_use_equality_with_branch_provenance() {
         }
     );
     assert_eq!(
-        result.diagnostics.as_slice()[0].evidence[0].expression,
+        result.diagnostics.as_slice()[0]
+            .inference
+            .as_ref()
+            .expect("branch establishment")
+            .origin
+            .expression,
         ExprId::new(2)
     );
 }
@@ -619,7 +627,7 @@ fn reversing_an_alias_equality_does_not_change_diagnostic_evidence() {
                 (
                     error.payload.clone(),
                     error.origin.clone(),
-                    error.evidence.clone(),
+                    error.inference.clone(),
                     error.path.clone(),
                 )
             })
@@ -662,7 +670,13 @@ fn call_diagnostics_retain_the_evidence_for_an_inferred_callee() {
         );
         let result = body.finish();
         assert_eq!(result.diagnostics.len(), 1);
-        assert_eq!(result.diagnostics.as_slice()[0].evidence, vec![origin(2)]);
+        assert_eq!(
+            result.diagnostics.as_slice()[0]
+                .inference
+                .as_ref()
+                .map(|fact| &fact.origin),
+            Some(&origin(2))
+        );
     }
 }
 
@@ -688,7 +702,7 @@ fn rejected_function_value_leaves_its_hole_unresolved_at_the_definition() {
         compose_types::DiagnosticKind::CannotInfer { holes: 1 }
     );
     assert_eq!(result.diagnostics.as_slice()[1].origin, origin(1));
-    assert!(result.diagnostics.as_slice()[1].evidence.is_empty());
+    assert!(result.diagnostics.as_slice()[1].inference.is_none());
     let Type::Fn(parameters, ret) = &result.binding_types[&symbol(1)] else {
         panic!("function structure should survive");
     };
