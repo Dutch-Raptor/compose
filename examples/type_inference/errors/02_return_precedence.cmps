@@ -1,0 +1,7 @@
+// Expected: one mismatch at the final values expression.
+// The return annotation cannot undo the earlier push constraint.
+fn numbers_as_flags() -> Vec<Bool> {
+    let mut values = Vec::new();
+    values.push(4);
+    values
+}

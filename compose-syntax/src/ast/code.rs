@@ -15,3 +15,42 @@ impl<'a> Code<'a> {
         self.0.children().filter_map(SyntaxNode::cast)
     }
 }
+
+/// A source statement together with its explicit value-discard marker.
+#[derive(Debug, Clone, Copy)]
+pub struct CodeStatement<'a> {
+    /// The executable statement, excluding intervening function items.
+    pub statement: Statement<'a>,
+    /// A semicolon following this statement discards its normal value.
+    pub discarded: bool,
+}
+
+/// Read statements in source order, retaining semicolons from the syntax tree.
+pub fn code_statements(node: &SyntaxNode) -> Vec<CodeStatement<'_>> {
+    let mut statements: Vec<CodeStatement<'_>> = Vec::new();
+    for child in node.children() {
+        if let Some(statement) = child.cast::<Statement<'_>>() {
+            statements.push(CodeStatement {
+                statement,
+                discarded: false,
+            });
+        } else if child.kind() == crate::SyntaxKind::Semicolon
+            && let Some(last) = statements.last_mut()
+        {
+            last.discarded = true;
+        }
+    }
+    statements
+}
+
+/// Whether this body's own syntax is malformed. Nested item errors belong to
+/// their independent declarations/bodies and do not invalidate the outer body.
+pub fn body_is_malformed(node: &SyntaxNode) -> bool {
+    if node.cast::<FnItem<'_>>().is_some() {
+        return false;
+    }
+    if node.kind() == crate::SyntaxKind::Error {
+        return !node.errors().is_empty();
+    }
+    node.children().any(body_is_malformed)
+}

@@ -1,0 +1,10 @@
+// Expected: one mismatch at 4.
+// This explicit return is encountered before the push and establishes Vec<Bool>.
+fn maybe_flags(enabled: Bool) -> Vec<Bool> {
+    let mut values = Vec::new();
+    if (enabled) {
+        return values;
+    };
+    values.push(4);
+    values
+}

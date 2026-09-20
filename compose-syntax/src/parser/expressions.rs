@@ -513,7 +513,10 @@ fn array(p: &mut Parser) {
 pub fn block(p: &mut Parser) {
     trace_fn!("parse_block");
     let m = p.marker();
-    p.assert(SyntaxKind::LeftBrace);
+    if !p.expect(SyntaxKind::LeftBrace) {
+        p.wrap(m, SyntaxKind::CodeBlock);
+        return;
+    }
 
     statements::code(p, syntax_set!(End, RightBrace, RightParen, RightBracket));
 

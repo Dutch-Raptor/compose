@@ -18,14 +18,17 @@ pub fn fn_item(p: &mut Parser) {
 
     p.assert(SyntaxKind::FnKw);
 
-    p.assert(SyntaxKind::Ident);
+    p.expect(SyntaxKind::Ident);
 
     if p.at(SyntaxKind::Lt) {
         parse_type_args(p);
     }
 
     let params_start_m = p.marker();
-    p.expect(SyntaxKind::LeftParen);
+    if !p.expect(SyntaxKind::LeftParen) {
+        p.wrap(m, SyntaxKind::FnItem);
+        return;
+    }
 
     while !p.current().is_terminator() {
         param(p, &mut HashSet::new(), false);

@@ -1,0 +1,3 @@
+// Expected: one annotation request at Vec::new().
+// There is no usage that determines the element type.
+let unused = Vec::new();

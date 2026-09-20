@@ -1,0 +1,6 @@
+// Expected: one mismatch at false, with evidence at the first branch result.
+let answer = if (true) {
+    4
+} else {
+    false
+};

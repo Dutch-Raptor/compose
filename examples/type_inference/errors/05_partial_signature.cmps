@@ -1,0 +1,7 @@
+// Expected: one unresolved-type error at Missing.
+// The known result remains Vec<Int> at both call sites: run `infer` to inspect it.
+fn make(input: Missing) -> Vec<Int> {
+    Vec::new()
+}
+let first = make(4);
+let second = make(true);

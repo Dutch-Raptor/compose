@@ -37,3 +37,8 @@ inference variable's type.
 The value a Compose conditional branch produces when it completes normally.
 A branch that returns from the enclosing function supplies no value to that
 conditional's result.
+
+**Partial signature**:
+A Compose function's declared parameter and return types with invalid or missing
+annotation parts left unavailable. Known parts remain usable by callers; unavailable
+parts retain the declaration's originating error rather than creating use-site errors.

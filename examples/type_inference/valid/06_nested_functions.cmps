@@ -1,0 +1,10 @@
+// Items can be used before their definition.
+let result = outer(40);
+
+fn outer(input: Int) -> Int {
+    // A nested fn is independent: it receives everything it needs explicitly.
+    fn add_two(value: Int) -> Int {
+        value + 2
+    }
+    add_two(input)
+}

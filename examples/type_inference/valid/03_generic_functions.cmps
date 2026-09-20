@@ -1,0 +1,14 @@
+// Each reference to a generic item gets fresh type parameters.
+// The definition itself is checked once, with T kept abstract.
+fn identity<T>(value: T) -> T {
+    value
+}
+
+let number = identity(4);
+let flag = identity(true);
+
+// Return context reaches through a generic call into its argument.
+fn empty_flags() -> Vec<Bool> {
+    identity(Vec::new())
+}
+let flags = empty_flags();

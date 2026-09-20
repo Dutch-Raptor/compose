@@ -6,11 +6,43 @@ use compose_utils::trace_fn;
 pub fn parse_type(p: &mut Parser) {
     let m = p.marker();
     if p.at(SyntaxKind::LeftParen) {
-        // Tuple
-        unimplemented!("parse tuple type");
+        p.eat();
+        if !p.at(SyntaxKind::RightParen) {
+            p.insert_error_before("only the unit type () is supported in parentheses");
+            while !p.current().is_terminator() {
+                p.eat();
+            }
+        }
+        p.expect_closing_delimiter(m, SyntaxKind::RightParen);
+        p.wrap(m, SyntaxKind::Type);
+        return;
+    }
+    let function = p.current_text() == "Fn";
+    if !p.expect(SyntaxKind::Ident) {
+        if !p.current().is_terminator() {
+            p.eat();
+        }
+        p.wrap(m, SyntaxKind::Type);
+        return;
     }
 
-    p.expect(SyntaxKind::Ident);
+    if function && p.at(SyntaxKind::LeftParen) {
+        let parameters = p.marker();
+        p.eat();
+        while !p.current().is_terminator() {
+            parse_type(p);
+            if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
+                p.insert_error_before("expected a comma between function parameter types");
+            }
+        }
+        p.expect_closing_delimiter(parameters, SyntaxKind::RightParen);
+        p.wrap(parameters, SyntaxKind::TypeArgs);
+        if p.expect(SyntaxKind::ThinArrow) {
+            parse_type(p);
+        }
+        p.wrap(m, SyntaxKind::Type);
+        return;
+    }
 
     if p.at(SyntaxKind::Lt) {
         parse_type_args(p);

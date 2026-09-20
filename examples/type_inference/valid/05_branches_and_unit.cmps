@@ -1,0 +1,27 @@
+// Returning arms do not contribute a value to a branch join.
+fn choose(enabled: Bool) -> Int {
+    if (enabled) {
+        return 4;
+    } else {
+        8
+    }
+}
+
+// Both value-producing arms agree, and the return fills their element holes.
+fn empty_numbers(enabled: Bool) -> Vec<Int> {
+    if (enabled) {
+        Vec::new()
+    } else {
+        Vec::new()
+    }
+}
+
+// An absent else produces (). The semicolon explicitly discards 4.
+fn discard(enabled: Bool) -> () {
+    if (enabled) {
+        4;
+    }
+}
+let number = choose(true);
+let numbers = empty_numbers(false);
+discard(true);

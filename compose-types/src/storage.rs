@@ -50,8 +50,8 @@ store_id! {
 }
 
 store_id! {
-    /// Identity of one diagnostic in its body's [`crate::Diagnostics`] collection.
-    /// Error dependencies can be followed with `result.diagnostics[id]`.
+    /// Identity of one diagnostic, qualified by its owning inference/file session.
+    /// Follow causes in [`crate::Diagnostics`] or the file-wide diagnostic table.
     pub struct DiagnosticId;
 }
 

@@ -5,7 +5,6 @@ use crate::world::SystemWorld;
 use compose_eval::Machine;
 use compose_library::diag::{SourceDiagnostic, Warned};
 use compose_resolve::{ExprIdTable, NameResolver};
-use compose_types::InferenceEngine;
 
 pub fn file(args: FileArgs) -> Result<(), CliError> {
     let file = args.file;
@@ -51,20 +50,6 @@ pub fn file(args: FileArgs) -> Result<(), CliError> {
 
     if !static_errors.is_empty() {
         crate::print_diagnostics(&world, &static_errors, &warnings)
-            .expect("failed to print diagnostics");
-        return Err(CliError::Execution);
-    }
-
-    let mut inference_engine = InferenceEngine::new(
-        &world,
-        &expr_ids,
-        &resolution.symbol_table,
-        &resolution.expr_to_symbol,
-    );
-    let type_result = inference_engine.infer();
-
-    if !type_result.diagnostics.is_empty() {
-        crate::print_diagnostics(&world, &type_result.diagnostics, &warnings)
             .expect("failed to print diagnostics");
         return Err(CliError::Execution);
     }

@@ -1,0 +1,4 @@
+// Expected: one mismatch at true, with evidence at the earlier push.
+let mut values = Vec::new();
+values.push(4);
+values.push(true);

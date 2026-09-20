@@ -1,7 +1,10 @@
-# Compose body typing
+# Compose static typing
 
-`compose-types` checks one function body using resolved identities and ordered
-typing operations. It has no parser or AST dependency in its inference API.
+`compose-types` exposes both an AST-independent body solver and a source-file
+checking pipeline. `check_file(&dyn World)` collects declarations, checks bodies
+independently, and returns partial type tables plus structured errors. It performs
+no terminal output or execution. The inference API remains independent of AST
+lowering.
 The [static typing specification](../docs/static-typing-spec.md) defines the
 language behavior and acceptance cases.
 
@@ -45,7 +48,8 @@ assert_eq!(result.expression_types[&ExprId::new(2)], Type::Vec(Box::new(Type::In
   or source requirement still take ownership, such as `bind_symbol`, `fresh`,
   and the origin supplied to `equal`.
 - Use `call` for already selected callables. Each argument is its own transaction.
-  There is no method lookup, overload resolution, import selection, or AST lowering.
+  The solver performs no method lookup, overload resolution, import selection,
+  or AST lowering; the file adapter supplies resolved builtins and operations.
 - Check branch bodies, then supply their `Completion` to `if_expression`.
   Value-producing arms emit ordinary equality constraints with branch provenance.
   Returning arms have `NoNormalValue`; an absent else requires `()`.
@@ -85,9 +89,12 @@ its variant needs: compared types for mismatch/infinite-type errors, a callee
 type for non-callable errors, counts for arity errors, or an unresolved-hole count.
 Use `diagnostic.kind()` for classification, or match `diagnostic.payload` for its
 data; there are no optional expected/actual fields to validate. `Unknown::causes` contains opaque
-`DiagnosticId`s: follow a cause with `result.diagnostics[id]`. Use `.iter()` or
-`.as_slice()` to inspect diagnostics in emission order. IDs cannot be used with
-another body's collection. `to_source_diagnostic` is the presentation adapter;
+`DiagnosticId`s. Follow local causes with `result.diagnostics[id]`, or use
+`FileCheckResult::diagnostics` for file-wide lookup, including declaration errors
+imported into multiple bodies. `TypingResult::external_errors` identifies those
+imported causes. An imported error makes a body invalid without re-emitting it.
+Use `.iter()` or `.as_slice()` to inspect body diagnostics in emission order. IDs
+cannot index an unrelated body's collection. `to_source_diagnostic` is the presentation adapter;
 it does not filter errors or decide solver behavior.
 
 ## Tests
@@ -108,6 +115,34 @@ typed indexing. Only the storage module converts IDs to offsets. Source-order
 precedence is carried by `OriginId`; integer expression IDs never decide blame.
 Counts and positional argument/branch indices remain documented `usize` values.
 
-AST/CLI integration, typed IR lowering, interfaces, numeric families, user-defined
-types, and extension discovery are later milestones. The existing CLI still
-targets the removed predecessor API and is outside this crate's validation scope.
+## Source checking and CLI
+
+`FileCheckResult` retains the expression-ID table, name-resolution output,
+portable `DeclaredSignature`s, builtin member resolutions, per-body `TypingResult`s,
+and a file-wide diagnostic table. `DeclaredType::Error` refers to an existing
+error without transferring live inference variables between bodies. Only the
+invalid annotation leaf becomes unavailable; surrounding `Vec`/`Fn` structure
+and valid sibling annotations survive.
+
+The adapter collects all named function signatures first, including nested
+items, then walks each body in source order. Nested items cannot capture locals
+or generic parameters. Malformed bodies are skipped while readable signatures
+and independent bodies remain available. All supported expressions record either
+a type or no-normal-value completion; later IR lowering can consume these tables.
+Branch-result equalities are submitted as each arm finishes, before checking the
+next arm, to preserve source precedence.
+
+```sh
+cargo run -p compose-cli -- check examples/type_inference/valid/01_return_context.cmps
+cargo run -p compose-cli -- infer examples/type_inference/errors/05_partial_signature.cmps
+```
+
+`check` succeeds silently or emits diagnostics and returns a failing exit status.
+`infer` additionally renders partial expression types, including on erroneous
+files. Runtime `file` execution remains separate from the initial static subset.
+
+See [the integration specification](../docs/ast-typing-integration-spec.md) and
+[the example guide](../examples/type_inference/README.md). `tests/ast.rs` tests
+actual source through the complete pipeline; CLI integration tests exercise files,
+rendered diagnostics and exit status. Typed IR construction, interfaces, numeric
+families, user-defined types and general extension discovery remain deferred.

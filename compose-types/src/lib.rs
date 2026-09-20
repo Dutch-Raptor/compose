@@ -11,3 +11,9 @@ pub use model::{
 };
 pub use solver::{TypeResolver, TypingResult};
 pub use storage::{DiagnosticId, TyVarId};
+
+mod body;
+mod check;
+mod declared;
+pub use check::{CheckDiagnostic, FileCheckResult, check_file};
+pub use declared::{DeclaredSignature, DeclaredType};

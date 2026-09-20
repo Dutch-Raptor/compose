@@ -537,9 +537,12 @@ impl<'s> Parser<'s> {
     }
 
     pub(crate) fn last_node(&self) -> Option<&SyntaxNode> {
-        let before_trivia = self.before_trivia();
-
-        self.nodes.get(before_trivia.0.saturating_sub(1))
+        // Wrapping can move the current token's leading trivia inside a node;
+        // the lexer's trivia count is no longer an index into this vector.
+        self.nodes
+            .iter()
+            .rev()
+            .find(|node| !node.kind().is_trivia())
     }
 
     pub(crate) fn last_node_mut(&mut self) -> Option<&mut SyntaxNode> {

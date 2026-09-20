@@ -1,3 +1,4 @@
+use crate::SyntaxKind;
 use crate::SyntaxNode;
 use crate::ast::Ident;
 use crate::ast::macros::node;
@@ -7,6 +8,37 @@ node! {
 }
 
 impl<'a> Type<'a> {
+    /// Inspect annotation structure without inventing identifiers for Unit or Fn.
+    pub fn form(self) -> TypeForm<'a> {
+        if self
+            .0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::LeftParen)
+        {
+            return TypeForm::Unit;
+        }
+        let Some(name) = self.0.children().find_map(SyntaxNode::cast::<Ident>) else {
+            return TypeForm::Missing;
+        };
+        let args = self.args();
+        if name.as_str() == "Fn"
+            && args.is_some_and(|args| {
+                args.0
+                    .children()
+                    .any(|node| node.kind() == SyntaxKind::LeftParen)
+            })
+        {
+            TypeForm::Function {
+                parameters: args.expect("function parameters"),
+                result: self.0.children().find_map(SyntaxNode::cast),
+            }
+        } else {
+            TypeForm::Named {
+                name,
+                arguments: args,
+            }
+        }
+    }
     pub fn ident(self) -> Ident<'a> {
         self.0.cast_first()
     }
@@ -14,6 +46,21 @@ impl<'a> Type<'a> {
     pub fn args(self) -> Option<TypeArgs<'a>> {
         self.0.try_cast_last()
     }
+}
+
+/// Syntactic annotation forms, including a recoverable missing name.
+#[derive(Debug, Clone, Copy)]
+pub enum TypeForm<'a> {
+    Named {
+        name: Ident<'a>,
+        arguments: Option<TypeArgs<'a>>,
+    },
+    Unit,
+    Function {
+        parameters: TypeArgs<'a>,
+        result: Option<Type<'a>>,
+    },
+    Missing,
 }
 
 node! {
@@ -31,6 +78,34 @@ mod tests {
     use super::*;
     use crate::assert_ast;
     use crate::ast::LetBinding;
+
+    #[test]
+    fn unit_and_function_annotations_parse_without_errors() {
+        let source =
+            crate::Source::from_string("types.cmps", "fn apply(f: Fn(Int) -> ()) -> () { f(4); }");
+        assert!(
+            source.root_node().errors().is_empty(),
+            "{:#?}",
+            source.root_node().errors()
+        );
+        let function = source
+            .root_node()
+            .children()
+            .find_map(SyntaxNode::cast::<crate::ast::FnItem>)
+            .expect("function");
+        assert!(matches!(
+            function.return_type().expect("return").form(),
+            TypeForm::Unit
+        ));
+        let param = function.params().children().next().expect("parameter");
+        let TypeForm::Function { parameters, result } =
+            param.type_annotation().expect("annotation").form()
+        else {
+            panic!("function annotation")
+        };
+        assert_eq!(parameters.items().count(), 1);
+        assert!(matches!(result.expect("result").form(), TypeForm::Unit));
+    }
 
     #[test]
     fn type_annotation() {

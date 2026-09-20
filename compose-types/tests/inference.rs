@@ -747,3 +747,27 @@ fn diagnostic_ids_cannot_silently_cross_body_boundaries() {
     let foreign = first.diagnostics.as_slice()[0].id;
     let _ = &second.diagnostics[foreign];
 }
+
+#[test]
+fn imported_errors_keep_the_original_cause_without_body_diagnostic_cascades() {
+    let mut declaration = TypeResolver::new();
+    declaration.equal(&Ty::Int, &Ty::Bool, origin(1));
+    let declaration = declaration.finish();
+    let cause = declaration.diagnostics.as_slice()[0].id;
+    let mut body = TypeResolver::new();
+    let unknown = body.import_error(cause, origin(2));
+    let slot = body.fresh(origin(3));
+    body.equal(&slot, &unknown, origin(4));
+    body.bind_symbol(symbol(1), Ty::vector(slot));
+    let result = body.finish();
+    assert!(!result.is_valid());
+    assert!(result.diagnostics.is_empty());
+    assert!(result.external_errors.contains(&cause));
+    let Type::Vec(element) = &result.binding_types[&symbol(1)] else {
+        unreachable!()
+    };
+    let Type::Unknown(hole) = element.as_ref() else {
+        unreachable!()
+    };
+    assert_eq!(hole.causes(), &[cause]);
+}

@@ -65,7 +65,8 @@ pub struct Unknown {
 }
 
 impl Unknown {
-    /// The originating diagnostics in the owning body's result.
+    /// Originating diagnostics. Use the body's diagnostics for local causes or
+    /// `FileCheckResult::diagnostics` when the body imports declaration errors.
     #[must_use]
     pub fn causes(&self) -> &[DiagnosticId] {
         &self.causes

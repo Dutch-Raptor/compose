@@ -9,11 +9,11 @@ use crate::symbol::{SymbolKind, SymbolOrigin, SymbolTable, UnresolvedSymbol};
 use compose_library::diag::print_diagnostics;
 use compose_library::sink::Sink;
 use compose_library::{SourceDiagnostic, Value, World, error};
-use compose_syntax::ast::ty::Type;
+use compose_syntax::ast::ty::{Type, TypeForm};
 use compose_syntax::ast::{
     Arg, AstNode, Code, DestructuringItem, Expr, FnItem, Ident, ParamKind, Pattern, Statement,
 };
-use compose_syntax::{Label, Span};
+use compose_syntax::{Label, Span, SyntaxNode};
 pub use compose_typeinfo::SymbolId;
 use compose_utils::id::IdStore;
 use compose_utils::{defer, trace_fn, trace_log};
@@ -121,6 +121,17 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
 
         instance
+    }
+
+    /// Register a checker-provided builtin in the global namespace, returning
+    /// the same resolved identity that its uses will carry.
+    pub fn register_builtin(&mut self, name: &str, kind: SymbolKind) -> SymbolId {
+        let id = self.symbol_ids.next();
+        let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
+        symbol.with_kind(kind);
+        self.global.bind(name.into(), id);
+        self.symbol_table.insert(symbol);
+        id
     }
 
     pub fn set_emit_diagnostics(&mut self, emit_diagnostics: bool) {
@@ -402,23 +413,32 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     fn resolve_type_annotation(&mut self, annotation: Type<'_>) {
-        self.resolve_type(annotation.ident());
-        if let Some(args) = annotation.args() {
-            for arg in args.items() {
-                self.resolve_type_annotation(arg);
+        match annotation.form() {
+            TypeForm::Named { name, arguments } => {
+                self.resolve_type(name);
+                if let Some(arguments) = arguments {
+                    for arg in arguments.items() {
+                        self.resolve_type_annotation(arg);
+                    }
+                }
             }
+            TypeForm::Function { parameters, result } => {
+                for param in parameters.items() {
+                    self.resolve_type_annotation(param);
+                }
+                if let Some(result) = result {
+                    self.resolve_type_annotation(result);
+                }
+            }
+            TypeForm::Unit | TypeForm::Missing => {}
         }
     }
 
     fn bind_type_param(&mut self, ty: Type<'_>) {
-        let expr_id = self.expr_id(ty.ident().span());
-        self.bind_ident_lexical(ty.ident(), SymbolOrigin::Param(expr_id))
-            .with_kind(SymbolKind::Type);
-
-        if let Some(args) = ty.args() {
-            for arg in args.items() {
-                self.bind_type_param(arg);
-            }
+        if let TypeForm::Named { name, .. } = ty.form() {
+            let expr_id = self.expr_id(name.span());
+            self.bind_ident_lexical(name, SymbolOrigin::Param(expr_id))
+                .with_kind(SymbolKind::Type);
         }
     }
 
@@ -746,8 +766,15 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     fn declare_fn_item(&mut self, item: FnItem<'_>) {
-        let function_expr_id = self.expr_id(item.name().span());
-        self.bind_ident_lexical(item.name(), SymbolOrigin::Local(function_expr_id))
+        let Some(name) = item
+            .to_untyped()
+            .children()
+            .find_map(SyntaxNode::cast::<Ident<'_>>)
+        else {
+            return;
+        };
+        let function_expr_id = self.expr_id(name.span());
+        self.bind_ident_lexical(name, SymbolOrigin::Local(function_expr_id))
             .with_kind(SymbolKind::Function);
     }
 
@@ -758,8 +785,13 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             self.resolve_fn_item(item);
         }
 
-        for statement in statements {
-            self.resolve_statement(statement);
+        if statements
+            .iter()
+            .all(|statement| !compose_syntax::ast::body_is_malformed(statement.to_untyped()))
+        {
+            for statement in statements {
+                self.resolve_statement(statement);
+            }
         }
     }
 

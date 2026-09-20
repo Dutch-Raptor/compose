@@ -37,15 +37,17 @@ pub struct TypingResult {
     pub binding_types: BTreeMap<SymbolId, Type>,
     /// Expressions with no normal value, kept distinct from missing type information.
     pub non_completing: BTreeSet<ExprId>,
-    /// Emitted errors and the targets of every Unknown's diagnostic dependencies.
+    /// Errors emitted by this body; imported causes live in the file's table.
     pub diagnostics: Diagnostics,
+    /// Earlier-stage errors owned by the enclosing file check, never re-emitted here.
+    pub external_errors: BTreeSet<DiagnosticId>,
 }
 
 impl TypingResult {
     /// Whether inference completed without errors or unaccounted-for holes.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.diagnostics.is_empty()
+        self.diagnostics.is_empty() && self.external_errors.is_empty()
     }
 }
 
@@ -94,6 +96,8 @@ pub struct TypeResolver {
     return_type: Option<Ty>,
     /// Producer-supplied completion information for expressions with no value.
     non_completing: BTreeSet<ExprId>,
+    /// Portable causes imported without transferring another body's variables.
+    external_errors: BTreeSet<DiagnosticId>,
 }
 
 impl Default for TypeResolver {
@@ -109,6 +113,7 @@ impl Default for TypeResolver {
             signatures: BTreeMap::new(),
             return_type: None,
             non_completing: BTreeSet::new(),
+            external_errors: BTreeSet::new(),
         }
     }
 }
@@ -159,6 +164,20 @@ impl TypeResolver {
             dependencies: Vec::new(),
         });
         Ty::Var(id)
+    }
+
+    /// Represent unavailable information caused by an already recorded external
+    /// error. The caller retains that diagnostic; this session only references it.
+    pub fn import_error(&mut self, cause: DiagnosticId, origin: Origin) -> Ty {
+        self.external_errors.insert(cause);
+        let Ty::Var(variable) = self.fresh(origin) else {
+            unreachable!()
+        };
+        self.variables[variable].dependencies.push(cause);
+        Ty::Unknown(Unknown {
+            variable,
+            causes: vec![cause],
+        })
     }
 
     /// Include an expression in the final type table.
@@ -693,6 +712,7 @@ impl TypeResolver {
                 .collect(),
             non_completing: self.non_completing,
             diagnostics: self.diagnostics,
+            external_errors: self.external_errors,
         }
     }
 
