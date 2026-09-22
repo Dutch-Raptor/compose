@@ -25,7 +25,15 @@ pub fn check(args: FileArgs, show_types: bool) -> Result<(), CliError> {
         entries.sort_by_key(|(span, _)| span.range().map(|r| (r.start, r.end)));
         let notes: Vec<_> = entries
             .into_iter()
-            .map(|(span, ty)| SourceDiagnostic::create_note(span, format!("type `{ty}`")))
+            .map(|(span, ty)| {
+                SourceDiagnostic::create_note(
+                    span,
+                    format!(
+                        "type `{}`",
+                        ty.display_with_symbols(Some(&report.resolution.symbol_table))
+                    ),
+                )
+            })
             .collect();
         crate::print_diagnostics(&world, &notes, &[])
             .map_err(|error| std::io::Error::other(error.to_string()))?;

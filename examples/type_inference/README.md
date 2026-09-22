@@ -42,3 +42,39 @@ the expected location; the files deliberately remain invalid.
 
 See the [integration specification](../../docs/ast-typing-integration-spec.md)
 for the milestone's supported and deferred features.
+
+## Combined diagnostic stress test
+
+[Diagnostic stress test](stress/diagnostic_stress.cmps) combines errors in eleven
+commented sections plus a generic Unit case in one parseable file. Run it from the repository root:
+
+```sh
+cargo run -p compose-cli -- check examples/type_inference/stress/diagnostic_stress.cmps
+cargo run -p compose-cli -- infer examples/type_inference/stress/diagnostic_stress.cmps
+```
+
+Both commands intentionally exit unsuccessfully. The current baseline is **43
+diagnostics** (excluding Rust build warnings), with no parser errors. This is an
+exploratory stress fixture; the count can change as recovery improves.
+
+| Sections | Diagnostic behavior to inspect |
+| --- | --- |
+| 1–3 | First-use evidence through aliases, repeated bad uses, annotation and assignment mismatches, early-return constraints, and implicit return conflicts. |
+| 4 | Nested branch conflicts combined with invalid conditions, implicit `()` alternatives, and invalid operator operands. |
+| 5 | Full enclosing types for nested vector and function mismatches. |
+| 6 | Multiple bad arguments in one multiline call, too few/many arguments to functions and methods, non-callable values, and constructor/function confusion. |
+| 7–8 | Infinite types, unconstrained constructors and generic calls, and annotation requests shared across aliases. |
+| 9 | Rigid generic parameter conflicts in both a local annotation and a return. |
+| 10 | Unresolved annotations and values alongside independent type errors; known signature structure survives recovery. |
+| 11 | Immutable assignment and receiver errors alongside an ordinary assignment mismatch. |
+| Generic Unit case | `map(identity, ())` establishes `()` before the conflicting `Int` local annotation. |
+
+Useful baseline details when evaluating improvements:
+
+- Section 6 emits both a shape mismatch and an inference request at the mistaken
+  constructor; section 7 emits an inference request as well as the infinite-type error.
+- Section 9 renders the rigid generic parameter by its source name, `T`.
+- Section 10 reports `Missing` and `absent_value` once each. Both calls to
+  `partial_signature` retain `Vec<Int>`, so their incorrect pushes are still diagnosed.
+- `infer` reaches the valid `identity(increment(41))` expression and reports `Int`
+  despite the earlier failures.

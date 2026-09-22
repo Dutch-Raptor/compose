@@ -4,6 +4,422 @@ use compose_types::{DiagnosticPayload, OriginKind, Ty, Type, TypeResolver};
 use support::{Fixture, only_diagnostic};
 
 #[test]
+fn missing_type_has_a_fix_at_the_original_local_binding() {
+    let fixture = Fixture::new(concat!(
+        "let [[binding:factory]] = [[constructor:Vec::new]];\n",
+        "let alias = factory;\n",
+    ));
+    let report = compose_types::check_file(&fixture).expect("source exists");
+    let errors = report.source_diagnostics();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].fixes.len(), 1, "{:?}", errors[0]);
+    let fix = &errors[0].fixes[0];
+    assert_eq!(fix.message, "give `factory` an explicit type");
+    let compose_syntax::Patch::Insert { at, text } = &fix.patches[0] else {
+        panic!("annotation should be inserted without rewriting the initializer");
+    };
+    assert_eq!(
+        *at,
+        fixture
+            .origin("binding", OriginKind::Definition)
+            .span
+            .range()
+            .expect("range")
+            .end
+    );
+    assert_eq!(text, ": Fn() -> Vec<Item>");
+    let rendered = fixture.render(errors[0].clone());
+    assert!(
+        rendered.contains("let factory: Fn() -> Vec<Item> = Vec::new"),
+        "{rendered}"
+    );
+    let snippet = fix.snippet.as_ref().expect("interactive annotation edit");
+    assert_eq!(snippet.patch, 0);
+    assert_eq!(
+        snippet.snippet.to_lsp_snippet(),
+        r": Fn() -> Vec<${1:Item}>$0"
+    );
+    assert_eq!(
+        &snippet.snippet.text()[snippet.snippet.placeholders()[0].range.clone()],
+        "Item"
+    );
+    let mut engine = compose_syntax::PatchEngine::new();
+    engine.add_patches(fix.patches.iter().cloned());
+    assert_eq!(
+        engine
+            .apply_all("let factory = Vec::new;\nlet alias = factory;\n")
+            .expect("apply"),
+        "let factory: Fn() -> Vec<Item> = Vec::new;\nlet alias = factory;\n"
+    );
+    assert!(
+        !rendered.contains("function return / vector element"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn annotation_fix_uses_the_binding_type_and_links_equal_holes() {
+    for (source, replacement, stops) in [
+        (
+            "fn wrap<T>(value: T) -> Vec<T> { let mut v = Vec::new(); v.push(value); v } let nested = wrap(Vec::new());",
+            ": Vec<Vec<Item>>",
+            vec![1],
+        ),
+        (
+            "fn identity<T>(value: T) -> T { value } let operation = identity;",
+            ": Fn(T) -> T",
+            vec![1, 1],
+        ),
+        (
+            "fn first<T, U>(a: T, b: U) -> T { a } let operation = first;",
+            ": Fn(T, U) -> T",
+            vec![1, 2, 1],
+        ),
+        (
+            "fn identity<Element>(value: Element) -> Element { value } let operation = identity;",
+            ": Fn(Element) -> Element",
+            vec![1, 1],
+        ),
+        (
+            "fn identity<Element>(value: Element) -> Element { value } fn keep<Value>(value: Value) -> Value { value } let operation = identity; let alias = keep(operation);",
+            ": Fn(Element) -> Element",
+            vec![1, 1],
+        ),
+    ] {
+        let fixture = Fixture::new(source);
+        let report = compose_types::check_file(&fixture).expect("source exists");
+        let errors = report.source_diagnostics();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let fix = &errors[0].fixes[0];
+        let snippet = &fix.snippet.as_ref().expect("snippet").snippet;
+        assert_eq!(snippet.text(), replacement);
+        assert_eq!(
+            snippet
+                .placeholders()
+                .iter()
+                .map(|p| p.tab_stop.get())
+                .collect::<Vec<_>>(),
+            stops
+        );
+        let mut engine = compose_syntax::PatchEngine::new();
+        let mut patches = fix.patches.to_vec();
+        let mut filled_annotation = snippet.text().to_string();
+        for placeholder in snippet.placeholders().iter().rev() {
+            filled_annotation.replace_range(placeholder.range.clone(), "Int");
+        }
+        let compose_syntax::Patch::Insert { text, .. } = &mut patches[0] else {
+            panic!("expected insertion");
+        };
+        *text = filled_annotation.into();
+        engine.add_patches(patches);
+        let filled = engine.apply_all(source).expect("apply");
+        let corrected = compose_types::check_file(&Fixture::new(&filled)).expect("source exists");
+        assert!(
+            corrected.is_valid(),
+            "{filled}: {:?}",
+            corrected.source_diagnostics()
+        );
+    }
+}
+
+#[test]
+fn already_annotated_bindings_and_missing_function_annotations_get_no_insert_fix() {
+    for source in [
+        "let factory: Vec<Int> = Vec::new;",
+        "fn broken(value) { value }",
+        "Vec::new();",
+    ] {
+        let report = compose_types::check_file(&Fixture::new(source)).expect("source exists");
+        assert!(!report.is_valid());
+        assert!(
+            report
+                .source_diagnostics()
+                .iter()
+                .all(|error| error.fixes.is_empty())
+        );
+    }
+}
+
+#[test]
+fn inference_requests_identify_the_missing_type_inside_the_definition() {
+    for (source, shape, paths) in [
+        (
+            "let factory = Vec::new;",
+            "Fn() -> Vec<{unknown}>",
+            vec!["function return / vector element"],
+        ),
+        (
+            "let empty = Vec::new(); let alias = empty;",
+            "Vec<{unknown}>",
+            vec!["vector element"],
+        ),
+        (
+            "fn identity<T>(value: T) -> T { value } let operation = identity;",
+            "Fn({unknown}) -> {unknown}",
+            vec!["function parameter 1", "function return"],
+        ),
+        (
+            "fn first<T, U>(a: T, b: U) -> T { a } let operation = first;",
+            "Fn({unknown}, {unknown}) -> {unknown}",
+            vec![
+                "function parameter 1",
+                "function parameter 2",
+                "function return",
+            ],
+        ),
+    ] {
+        let fixture = Fixture::new(source);
+        let report = compose_types::check_file(&fixture).expect("source exists");
+        let errors = report.source_diagnostics();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            errors[0].label_message.as_deref(),
+            Some(format!("partially inferred type: `{shape}`").as_str())
+        );
+        assert!(errors[0].notes.is_empty(), "{:?}", errors[0]);
+        let rendered = fixture.render(errors[0].clone());
+        assert!(
+            rendered.contains(&format!("partially inferred type: `{shape}`")),
+            "{rendered}"
+        );
+        for path in paths {
+            assert!(!rendered.contains(path), "{rendered}");
+        }
+        assert!(rendered.contains("an explicit type"), "{rendered}");
+        assert!(
+            !rendered.contains("type requirement originates here"),
+            "{rendered}"
+        );
+    }
+}
+
+#[test]
+fn annotation_shapes_only_mark_holes_owned_by_that_request() {
+    let fixture = Fixture::new("[[first:first]] [[second:second]] [[broken:broken]]");
+    let mut body = TypeResolver::new();
+    let first_origin = fixture.origin("first", OriginKind::Definition);
+    let second_origin = fixture.origin("second", OriginKind::Definition);
+    let first = body.fresh(first_origin.clone());
+    let second = body.fresh(second_origin.clone());
+    let broken = body.call(&Ty::Bool, &[], &fixture.origin("broken", OriginKind::Call));
+    body.record_expression(
+        first_origin.expression,
+        Ty::function(vec![first, second.clone()], broken),
+    );
+    body.record_expression(second_origin.expression, second);
+    let result = body.finish();
+    assert_eq!(result.diagnostics.len(), 3);
+    let first = result.diagnostics.as_slice()[1].to_source_diagnostic();
+    assert_eq!(
+        first.label_message.as_deref(),
+        Some("partially inferred type: `Fn({unknown}, Unknown) -> Unknown`")
+    );
+    assert_eq!(first.hints[0], "add a type annotation at this definition");
+    assert!(first.notes.is_empty());
+    let second = result.diagnostics.as_slice()[2].to_source_diagnostic();
+    assert_eq!(
+        second.label_message.as_deref(),
+        Some("partially inferred type: `{unknown}`")
+    );
+    assert!(second.notes.is_empty());
+}
+
+#[test]
+fn generic_names_render_in_messages_type_context_and_declaration_labels() {
+    let fixture = Fixture::new(concat!(
+        "fn broken_generic<T>(value: T) -> T {\n",
+        "    let concrete: Int = value;\n",
+        "    5\n",
+        "}\n",
+        "fn nested<Element>(values: Vec<Element>) -> () {\n",
+        "    let wrong: Vec<Int> = values;\n",
+        "}\n",
+        "fn function<A, B>(f: Fn(A) -> B) -> () { let wrong: Fn(Int) -> Int = f; }\n",
+    ));
+    let report = compose_types::check_file(&fixture).expect("source exists");
+    let errors = report.source_diagnostics();
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    assert_eq!(errors[0].message, "expected Int, found T");
+    assert_eq!(errors[1].message, "expected T, found Int");
+    assert_eq!(errors[2].message, "expected Int, found Element");
+    assert_eq!(errors[3].message, "expected Int, found A");
+    let rendered: String = errors.into_iter().map(|d| fixture.render(d)).collect();
+    assert!(rendered.contains("type declared as `T` here"), "{rendered}");
+    assert!(
+        rendered.contains("type declared as `Vec<Element>` here"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("found type `Vec<Element>`"), "{rendered}");
+    assert!(rendered.contains("found type `Fn(A) -> B`"), "{rendered}");
+    assert!(!rendered.contains("SymbolId("), "{rendered}");
+}
+
+#[test]
+fn nested_mismatches_show_full_types_as_well_as_the_conflicting_component() {
+    for (source, expected, actual, path) in [
+        (
+            "fn increment(value: Int) -> Int { value + 1 }\nlet wrong: Fn(Bool) -> Int = increment;",
+            "Fn(Bool) -> Int",
+            "Fn(Int) -> Int",
+            "function parameter 1",
+        ),
+        (
+            "fn make() -> Vec<Int> { Vec::new() }\nlet wrong: Fn() -> Vec<Bool> = make;",
+            "Fn() -> Vec<Bool>",
+            "Fn() -> Vec<Int>",
+            "function return / vector element",
+        ),
+        (
+            "let rows: Vec<Vec<Int>> = Vec::new();\nlet wrong: Vec<Vec<Bool>> = rows;",
+            "Vec<Vec<Bool>>",
+            "Vec<Vec<Int>>",
+            "vector element / vector element",
+        ),
+    ] {
+        let fixture = Fixture::new(source);
+        let report = compose_types::check_file(&fixture).expect("source exists");
+        let errors = report.source_diagnostics();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let error = &errors[0];
+        assert_eq!(error.message, "expected Bool, found Int");
+        assert_eq!(error.notes.len(), 1, "{error:?}");
+        assert_eq!(
+            error.notes[0],
+            format!("expected type `{expected}`\n         found type `{actual}`")
+        );
+        assert!(!fixture.render(error.clone()).contains(path));
+        let rendered = fixture.render(error.clone());
+        assert!(
+            rendered.contains(&format!("expected type `{expected}`")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("found type `{actual}`")),
+            "{rendered}"
+        );
+    }
+}
+
+#[test]
+fn outer_type_mismatches_do_not_repeat_the_headline_in_notes() {
+    for source in ["let wrong: Bool = 1;", "let wrong: Vec<Int> = true;"] {
+        let fixture = Fixture::new(source);
+        let report = compose_types::check_file(&fixture).expect("source exists");
+        let errors = report.source_diagnostics();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].notes.is_empty(), "{:?}", errors[0]);
+    }
+}
+
+#[test]
+fn full_mismatch_types_are_frozen_before_rollback_and_later_inference() {
+    let fixture = Fixture::new("[[definition:value]] [[bad:bad]] [[later:later]]");
+    let mut body = TypeResolver::new();
+    let parameter = body.fresh(fixture.origin("definition", OriginKind::Definition));
+    body.equal(
+        &Ty::function(vec![Ty::Int], Ty::Bool),
+        &Ty::function(vec![parameter.clone()], Ty::Int),
+        fixture.origin("bad", OriginKind::Annotation),
+    );
+    body.equal(
+        &parameter,
+        &Ty::Bool,
+        fixture.origin("later", OriginKind::Annotation),
+    );
+    let result = body.finish();
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(
+        result.diagnostics.as_slice()[0].payload,
+        DiagnosticPayload::Mismatch {
+            expected: Type::Fn(vec![Type::Int], Box::new(Type::Bool)),
+            actual: Type::Fn(vec![Type::Int], Box::new(Type::Int)),
+        }
+    );
+    let rendered = fixture.render(only_diagnostic(&result));
+    assert!(
+        rendered.contains("found type `Fn(Int) -> Int`"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn method_element_requirements_point_to_the_annotation_not_the_receiver_use() {
+    let fixture = Fixture::new(concat!(
+        "let mut rows: [[annotation:Vec<Vec<Int>>]] = Vec::new();\n",
+        "let flags: Vec<Bool> = Vec::new();\n",
+        "rows.[[method:push]]([[bad:flags]]);\n",
+    ));
+    let report = compose_types::check_file(&fixture).expect("source exists");
+    let errors = report.source_diagnostics();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    fixture.assert_labels(&errors[0], "bad", &["annotation", "method"]);
+    let rendered = fixture.render(errors[0].clone());
+    assert!(
+        rendered.contains("type declared as `Vec<Vec<Int>>` here"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("type inferred as `Int` here"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn declaration_evidence_survives_aliases_and_function_result_projection() {
+    for source in [
+        concat!(
+            "let mut rows: [[annotation:Vec<Vec<Int>>]] = Vec::new();\n",
+            "let intermediate = rows;\n",
+            "let mut alias = intermediate;\n",
+            "let flags: Vec<Bool> = Vec::new();\n",
+            "alias.[[method:push]]([[bad:flags]]);\n",
+        ),
+        concat!(
+            "fn make() -> Vec<Vec<Int>> { Vec::new() }\n",
+            "let factory: [[annotation:Fn() -> Vec<Vec<Int>>]] = make;\n",
+            "let mut rows = factory();\n",
+            "let flags: Vec<Bool> = Vec::new();\n",
+            "rows.[[method:push]]([[bad:flags]]);\n",
+        ),
+        concat!(
+            "fn append(mut rows: [[annotation:Vec<Vec<Int>>]]) -> () {\n",
+            "    let flags: Vec<Bool> = Vec::new();\n",
+            "    rows.[[method:push]]([[bad:flags]]);\n",
+            "}\n",
+        ),
+    ] {
+        let fixture = Fixture::new(source);
+        let report = compose_types::check_file(&fixture).expect("source exists");
+        let errors = report.source_diagnostics();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        fixture.assert_labels(&errors[0], "bad", &["annotation", "method"]);
+        assert!(
+            fixture
+                .render(errors[0].clone())
+                .contains("type declared as")
+        );
+    }
+}
+
+#[test]
+fn a_rejected_initializer_does_not_erase_the_locals_declared_type_evidence() {
+    let fixture = Fixture::new(concat!(
+        "let mut value: [[annotation:Int]] = [[initializer:false]];\n",
+        "value = [[assignment:true]];\n",
+    ));
+    let report = compose_types::check_file(&fixture).expect("source exists");
+    let errors = report.source_diagnostics();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    fixture.assert_labels(&errors[0], "initializer", &["annotation"]);
+    fixture.assert_labels(&errors[1], "assignment", &["annotation"]);
+    assert!(
+        fixture
+            .render(errors[1].clone())
+            .contains("type declared as `Int` here")
+    );
+}
+
+#[test]
 fn structured_mismatch_renders_with_primary_and_supporting_source_labels() {
     let fixture = Fixture::new(concat!(
         "let mut v = [[constructor:Vec::new()]];\n",

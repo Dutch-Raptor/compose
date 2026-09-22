@@ -1,0 +1,132 @@
+// Intentionally invalid: run with `check` for diagnostics or `infer` for recovery.
+// Sections combine failures while keeping independent errors reachable.
+
+fn identity<T>(value: T) -> T { value }
+fn increment(value: Int) -> Int { value + 1 }
+fn negate(value: Bool) -> Bool { !value }
+fn apply(operation: Fn(Int) -> Int, input: Int) -> Int { operation(input) }
+fn map<T, U>(f: Fn(T) -> U, input: T) -> U { f(input) }
+
+// 1. Inference evidence must survive compatible uses and multiple aliases.
+fn alias_conflicts() -> () {
+    let mut numbers = Vec::new();
+    numbers.push(10);
+    numbers.push(20);
+    let intermediate = numbers;
+    let mut alias = intermediate;
+    alias.push(false); // Conflict points back to the first push, not the alias.
+    alias.push(true);  // A second independent bad use still gets a diagnostic.
+    let mut count = 3;
+    count = false;
+    let annotated: Bool = 42;
+}
+
+// 2. An early return supplies constraints used later through an alias.
+fn return_constraints(enabled: Bool) -> Vec<Bool> {
+    let values = Vec::new();
+    if (enabled) { return values; };
+    let mut alias = values;
+    alias.push(4); // Show the return, its declaration, and the method context.
+    if (7) { alias.push(false); }; // Independent invalid condition.
+    alias
+}
+
+// 3. Earlier element inference conflicts with an implicit return annotation.
+fn wrong_implicit_return() -> Vec<Bool> {
+    let mut values = Vec::new();
+    values.push(1);
+    values
+}
+
+// 4. Bad conditions and conflicting results in the same nested expression.
+fn branch_conflicts() -> () {
+    let choice = if (1) {
+        if (false) { 10 } else { true }
+    } else {
+        false
+    };
+    if (true) { 8 }; // No else means the other alternative is ().
+    let inverted = !9;
+    let sum = true + 2;
+}
+
+// 5. Nested type paths: vector element / element and function components.
+fn structural_conflicts() -> () {
+    let mut rows: Vec<Vec<Int>> = Vec::new();
+    let mut flags: Vec<Bool> = Vec::new();
+    flags.push(true);
+    rows.push(flags);
+    let matrix: Vec<Vec<Bool>> = rows;
+    let wrong_parameter: Fn(Bool) -> Int = increment;
+    let wrong_result: Fn(Int) -> Bool = increment;
+    let mut operations: Vec<Fn(Int) -> Int> = Vec::new();
+    operations.push(negate);
+}
+
+// 6. Multiline call labels, independent bad arguments, and call shape errors.
+fn call_conflicts() -> () {
+    let result = apply(
+        negate,
+        false
+    );
+    increment();
+    increment(1, 2);
+    let not_a_function = true;
+    not_a_function(3);
+    let mut values: Vec<Int> = Vec::new();
+    values.push();
+    values.push(1, 2);
+    // The constructor itself is a function, unlike a constructed vector.
+    let constructor: Vec<Int> = Vec::new;
+}
+
+// 7. The occurs check rejects an element that contains its own vector type.
+fn recursive_element() -> () {
+    let mut recursive = Vec::new();
+    recursive.push(recursive);
+}
+
+// 8. Unconstrained holes: aliases should not multiply annotation requests.
+fn missing_information() -> () {
+    let empty = Vec::new();
+    let alias = empty;
+    let factory = Vec::new;
+    let generic_empty = identity(Vec::new());
+}
+
+// 9. Definition-site generic parameters are rigid, not inferred as Int.
+fn broken_generic<T>(value: T) -> T {
+    let concrete: Int = value;
+    5
+}
+
+// 10. A broken parameter annotation must not erase the known return shape.
+fn partial_signature(input: Missing) -> Vec<Int> { Vec::new() }
+fn partial_recovery() -> () {
+    let mut first = partial_signature(1);
+    let mut second = partial_signature(true);
+    first.push(false);  // Still check against Int despite Missing above.
+    second.push(true);
+    let lost = absent_value; // One unresolved-name error, without cascades.
+    let alias = lost;
+    let accepted_unknown: Int = alias;
+    let independent: Bool = 99; // Recovery must still report this mismatch.
+}
+
+// 11. Mutability failures coexist with type failures in the same body.
+fn mutation_conflicts() -> () {
+    let fixed = 1;
+    fixed = 2;
+    let frozen: Vec<Int> = Vec::new();
+    frozen.push(1);
+    let mut writable: Int = 0;
+    writable = false;
+}
+
+// A valid final declaration checks that earlier failures do not abort traversal.
+let recovered: Int = identity(increment(41));
+
+fn generic_can_be_unit() -> () {
+    // The argument establishes T = U = () before the local Int requirement.
+    let b: Int = map(identity, ());
+}

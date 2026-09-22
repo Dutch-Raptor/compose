@@ -1,6 +1,98 @@
 use crate::span::HasSpan;
 use crate::{Patch, PatchEngine, Span};
 use ecow::{EcoString, EcoVec};
+use std::num::NonZeroU32;
+use std::ops::Range;
+
+/// Editable text with byte ranges identifying selected, linked placeholders.
+/// Plain text is used for previews; snippet syntax is only sent to capable clients.
+#[derive(Debug, Clone, Default, PartialEq, Hash, Eq)]
+pub struct Snippet {
+    text: EcoString,
+    placeholders: EcoVec<SnippetPlaceholder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Hash, Eq)]
+pub struct SnippetPlaceholder {
+    /// Positive tab order. Repeated values are linked editing positions.
+    pub tab_stop: NonZeroU32,
+    /// UTF-8 byte range in the snippet's plain text, not in the source file.
+    pub range: Range<usize>,
+}
+
+impl Snippet {
+    pub fn push_text(&mut self, text: &str) {
+        self.text.push_str(text);
+    }
+
+    /// Reusing a tab stop reuses its first placeholder's default text.
+    pub fn push_placeholder(&mut self, tab_stop: NonZeroU32, default: &str) {
+        let default = self
+            .placeholders
+            .iter()
+            .find(|p| p.tab_stop == tab_stop)
+            .map_or_else(
+                || EcoString::from(default),
+                |p| EcoString::from(&self.text[p.range.clone()]),
+            );
+        let start = self.text.len();
+        self.text.push_str(&default);
+        self.placeholders.push(SnippetPlaceholder {
+            tab_stop,
+            range: start..self.text.len(),
+        });
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn placeholders(&self) -> &[SnippetPlaceholder] {
+        &self.placeholders
+    }
+
+    /// LSP snippet syntax. The first tab stop is selected; equal tab stops mirror
+    /// edits. Use only with negotiated snippet edit support, never as plain text.
+    pub fn to_lsp_snippet(&self) -> String {
+        fn escape(text: &str, out: &mut String) {
+            for ch in text.chars() {
+                if matches!(ch, '$' | '}' | '\\') {
+                    out.push('\\');
+                }
+                out.push(ch);
+            }
+        }
+        let mut out = String::new();
+        let mut end = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        for placeholder in &self.placeholders {
+            escape(&self.text[end..placeholder.range.start], &mut out);
+            out.push_str(&format!("${{{}", placeholder.tab_stop));
+            if seen.insert(placeholder.tab_stop) {
+                out.push(':');
+                escape(&self.text[placeholder.range.clone()], &mut out);
+            }
+            out.push('}');
+            end = placeholder.range.end;
+        }
+        escape(&self.text[end..], &mut out);
+        out.push_str("$0");
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Hash, Eq)]
+pub struct FixSnippet {
+    /// Index of the plain patch replaced by this interactive snippet.
+    pub patch: usize,
+    pub snippet: Snippet,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnippetFixError {
+    SpanWithoutRange,
+    AlreadyPresent,
+}
 
 #[derive(Debug, Clone, PartialEq, Hash, Eq)]
 pub struct Fix {
@@ -9,6 +101,9 @@ pub struct Fix {
     pub display: FixDisplay,
     /// The span of the "pre-patched" source the fix is about
     pub span: Span,
+    /// At most one interactive edit per fix. Clients without snippet support
+    /// retain the plain preview and must not promise cursor selection.
+    pub snippet: Option<FixSnippet>,
 }
 
 #[derive(Debug, Clone, PartialEq, Hash, Eq)]
@@ -25,6 +120,7 @@ pub struct FixBuilder {
     message: EcoString,
     display: FixDisplay,
     span: Span,
+    snippet: Option<FixSnippet>,
 }
 
 impl FixBuilder {}
@@ -36,6 +132,7 @@ impl<'src> FixBuilder {
             message: message.into(),
             display: FixDisplay::Footer,
             span,
+            snippet: None,
         }
     }
 
@@ -52,6 +149,28 @@ impl<'src> FixBuilder {
     pub fn insert_after(&mut self, node: &impl HasSpan, text: &str) -> &mut FixBuilder {
         _ = self.engine.insert_after(node, text);
         self
+    }
+
+    pub fn insert_snippet_after(
+        &mut self,
+        node: &impl HasSpan,
+        snippet: Snippet,
+    ) -> Result<&mut Self, SnippetFixError> {
+        if self.snippet.is_some() {
+            return Err(SnippetFixError::AlreadyPresent);
+        }
+        let at = node
+            .span()
+            .range()
+            .ok_or(SnippetFixError::SpanWithoutRange)?
+            .end;
+        let patch = self.engine.get_patches().len();
+        self.engine.add_patch(Patch::Insert {
+            at,
+            text: snippet.text().into(),
+        });
+        self.snippet = Some(FixSnippet { patch, snippet });
+        Ok(self)
     }
 
     pub fn replace_node(&mut self, node: &impl HasSpan, text: &str) -> &mut FixBuilder {
@@ -75,6 +194,64 @@ impl<'src> FixBuilder {
             patches: self.engine.get_patches(),
             display: self.display.clone(),
             span: self.span,
+            snippet: self.snippet.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FileId;
+
+    #[test]
+    fn snippet_preserves_plain_text_unicode_and_linked_selections() {
+        let mut snippet = Snippet::default();
+        snippet.push_text("é $ \\ : Fn(");
+        let first = NonZeroU32::new(1).expect("positive");
+        snippet.push_placeholder(first, "{unknown}");
+        snippet.push_text(") -> ");
+        snippet.push_placeholder(first, "ignored for mirrors");
+        assert_eq!(snippet.text(), "é $ \\ : Fn({unknown}) -> {unknown}");
+        for placeholder in snippet.placeholders() {
+            assert_eq!(&snippet.text()[placeholder.range.clone()], "{unknown}");
+        }
+        assert_eq!(
+            snippet.to_lsp_snippet(),
+            r"é \$ \\ : Fn(${1:{unknown\}}) -> ${1}$0"
+        );
+    }
+
+    #[test]
+    fn a_fix_keeps_plain_patches_and_only_one_interactive_edit() {
+        let name = Span::fake(FileId::fake("fix.cmps"), 4..6);
+        let declaration = Span::fake(name.id().expect("file"), 0..18);
+        let mut snippet = Snippet::default();
+        snippet.push_text(": Vec<");
+        snippet.push_placeholder(NonZeroU32::new(1).expect("positive"), "{unknown}");
+        snippet.push_text(">");
+        let mut builder = FixBuilder::new("annotate", declaration);
+        builder.insert_before(&name, "mut ");
+        builder
+            .insert_snippet_after(&name, snippet.clone())
+            .expect("first snippet");
+        assert!(matches!(
+            builder.insert_snippet_after(&name, snippet),
+            Err(SnippetFixError::AlreadyPresent)
+        ));
+        let fix = builder.build();
+        assert_eq!(fix.snippet.as_ref().expect("snippet").patch, 1);
+        let mut engine = PatchEngine::new();
+        engine.add_patches(fix.patches.iter().cloned());
+        assert_eq!(
+            engine.apply_all("let é = Vec::new();").expect("apply"),
+            "let mut é: Vec<{unknown}> = Vec::new();"
+        );
+        assert!(
+            FixBuilder::new("ordinary edit", name)
+                .build()
+                .snippet
+                .is_none()
+        );
     }
 }

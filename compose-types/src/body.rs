@@ -89,6 +89,7 @@ impl<'a, 'b> Body<'a, 'b> {
             );
             (
                 lowered,
+                ty.span(),
                 TypeRequirement {
                     span: ty.annotation_span(),
                     ty: declared,
@@ -124,7 +125,8 @@ impl<'a, 'b> Body<'a, 'b> {
             self.bind(name, Completion::NoNormalValue, binding.is_mut());
             return Completion::NoNormalValue;
         };
-        let ty = if let Some((expected, requirement)) = annotation {
+        let can_annotate = annotation.is_none();
+        let ty = if let Some((expected, annotation_span, requirement)) = annotation {
             let span = binding
                 .initial_value()
                 .map_or_else(|| binding.span(), |expr| expr.span());
@@ -133,9 +135,17 @@ impl<'a, 'b> Body<'a, 'b> {
                 &actual,
                 self.file
                     .origin(span, OriginKind::Annotation)
-                    .with_requirement(requirement),
+                    .with_requirement(requirement.clone()),
             );
-            expected
+            self.solver.declared(
+                expected,
+                Origin::new(
+                    self.file.id(annotation_span),
+                    requirement.span,
+                    OriginKind::Declaration,
+                )
+                .with_requirement(requirement),
+            )
         } else {
             // A source local owns an inference slot. Binding it to already known
             // information reuses that fact's establishment, including aliases.
@@ -147,6 +157,16 @@ impl<'a, 'b> Body<'a, 'b> {
             self.solver.equal(&local, &actual, origin);
             local
         };
+        if can_annotate {
+            self.solver.record_annotation_site(
+                crate::AnnotationSite {
+                    name: name.as_str().to_owned(),
+                    name_span: name.span(),
+                    declaration_span: binding.span(),
+                },
+                ty.clone(),
+            );
+        }
         self.bind(name, Completion::Value(ty), binding.is_mut());
         Completion::Value(Ty::Unit)
     }
@@ -582,11 +602,27 @@ pub(crate) fn check_function(
         ty: signature.result.clone(),
     });
     for (param, ty) in item.params().children().zip(&signature.parameters) {
-        let ty = ty.lower(
+        let lowered = ty.lower(
             &mut body.solver,
             &body.file.origin(param.span(), OriginKind::Annotation),
             &BTreeMap::new(),
         );
+        let ty = if let Some(annotation) = param.type_annotation() {
+            body.solver.declared(
+                lowered,
+                Origin::new(
+                    body.file.id(annotation.span()),
+                    annotation.annotation_span(),
+                    OriginKind::Declaration,
+                )
+                .with_requirement(TypeRequirement {
+                    span: annotation.annotation_span(),
+                    ty: ty.clone(),
+                }),
+            )
+        } else {
+            lowered
+        };
         let names = match param.kind() {
             ParamKind::Pos(pattern) => pattern.bindings(),
             ParamKind::Named(named) => vec![named.name()],

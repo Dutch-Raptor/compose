@@ -1,6 +1,8 @@
 //! Portable declarations contain no body-owned inference variables.
+use crate::display::{FormatType, TypeDisplay, parameter};
 use crate::{DiagnosticId, Origin, Ty, TypeResolver};
 use compose_resolve::SymbolId;
+use compose_resolve::symbol::SymbolTable;
 use std::collections::BTreeMap;
 
 /// A declared type that can be instantiated independently in any body.
@@ -62,7 +64,7 @@ impl DeclaredSignature {
         let substitutions = self
             .type_parameters
             .iter()
-            .map(|id| (*id, solver.fresh(origin.clone())))
+            .map(|id| (*id, solver.fresh_parameter(*id, origin.clone())))
             .collect();
         DeclaredType::Fn(self.parameters.clone(), Box::new(self.result.clone())).lower(
             solver,
@@ -74,22 +76,49 @@ impl DeclaredSignature {
 
 impl std::fmt::Display for DeclaredType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.fmt_type(f, None, None)
+    }
+}
+
+impl DeclaredType {
+    /// Display source names using the owning file's symbols, falling back to
+    /// debug identities when resolution information is unavailable.
+    #[must_use]
+    pub fn display_with_symbols<'a>(
+        &'a self,
+        symbols: Option<&'a SymbolTable>,
+    ) -> impl std::fmt::Display + 'a {
+        TypeDisplay {
+            value: self,
+            symbols,
+            hole: None,
+        }
+    }
+}
+
+impl FormatType for DeclaredType {
+    fn fmt_type(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+        symbols: Option<&SymbolTable>,
+        _hole: Option<DiagnosticId>,
+    ) -> std::fmt::Result {
         match self {
             Self::Int => f.write_str("Int"),
             Self::Bool => f.write_str("Bool"),
             Self::Unit => f.write_str("()"),
             Self::Error(_) => f.write_str("Unknown"),
-            Self::Param(id) => write!(f, "{id:?}"),
-            Self::Vec(element) => write!(f, "Vec<{element}>"),
+            Self::Param(id) => parameter(*id, f, symbols),
+            Self::Vec(element) => write!(f, "Vec<{}>", element.display_with_symbols(symbols)),
             Self::Fn(parameters, result) => {
                 f.write_str("Fn(")?;
                 for (index, parameter) in parameters.iter().enumerate() {
                     if index > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "{parameter}")?;
+                    write!(f, "{}", parameter.display_with_symbols(symbols))?;
                 }
-                write!(f, ") -> {result}")
+                write!(f, ") -> {}", result.display_with_symbols(symbols))
             }
         }
     }

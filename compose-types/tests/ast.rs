@@ -8,6 +8,7 @@ struct TestWorld {
     source: Source,
     library: Library,
 }
+
 impl TestWorld {
     fn new(text: &str) -> Self {
         Self {
@@ -86,6 +87,28 @@ fn expression_type(report: &compose_types::FileCheckResult, text: &str, snippet:
         })
         .map(|(_, ty)| ty.clone())
         .expect("expression has a type")
+}
+
+#[test]
+fn generic_call_arguments_establish_unit_before_the_local_annotation() {
+    let text = concat!(
+        "fn identity<T>(value: T) -> T { value }\n",
+        "fn map<T, U>(f: Fn(T) -> U, input: T) -> U { f(input) }\n",
+        "fn generic_can_be_unit() -> () { let b: Int = map(identity, ()); }\n",
+    );
+    let report = check(text);
+    let errors = report.source_diagnostics();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].message, "expected Int, found ()");
+    assert_eq!(
+        &text[errors[0].span.range().expect("source range")],
+        "map(identity, ())"
+    );
+    assert_eq!(expression_type(&report, text, "()"), Type::Unit);
+    assert_eq!(
+        expression_type(&report, text, "map(identity, ())"),
+        Type::Unit
+    );
 }
 #[test]
 fn infers_vectors_from_returns_and_pushes_with_precise_conflicts() {

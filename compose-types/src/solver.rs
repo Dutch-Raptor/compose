@@ -76,6 +76,8 @@ impl Provenance {
 /// One mutable inference node; a binding can point to another node or a structure.
 #[derive(Clone)]
 struct Variable {
+    /// Earliest instantiated generic binder, retained only for annotation suggestions.
+    parameter: Option<(OriginId, SymbolId)>,
     /// Accepted substitution, or `None` while the representative is unresolved.
     binding: Option<Ty>,
     /// First establishments for known components; unresolved aliases carry none.
@@ -120,6 +122,8 @@ pub struct TypeResolver {
     non_completing: BTreeSet<ExprId>,
     /// Portable causes imported without transferring another body's variables.
     external_errors: BTreeSet<DiagnosticId>,
+    /// Source-ordered candidate annotation locations; no effect on constraints.
+    annotation_sites: Vec<(crate::AnnotationSite, Ty)>,
 }
 
 impl Default for TypeResolver {
@@ -136,11 +140,15 @@ impl Default for TypeResolver {
             return_type: None,
             non_completing: BTreeSet::new(),
             external_errors: BTreeSet::new(),
+            annotation_sites: Vec::new(),
         }
     }
 }
 
 impl TypeResolver {
+    pub(crate) fn record_annotation_site(&mut self, site: crate::AnnotationSite, ty: Ty) {
+        self.annotation_sites.push((site, ty));
+    }
     /// Create an empty body session for manually submitted typing operations.
     #[must_use]
     pub fn new() -> Self {
@@ -180,12 +188,20 @@ impl TypeResolver {
     pub fn fresh(&mut self, origin: Origin) -> Ty {
         let owner = self.origins.push(origin);
         let id = self.variables.push(Variable {
+            parameter: None,
             binding: None,
             provenance: Provenance::default(),
             owner,
             dependencies: Vec::new(),
         });
         Ty::Var(id)
+    }
+
+    pub(crate) fn fresh_parameter(&mut self, parameter: SymbolId, origin: Origin) -> Ty {
+        let ty = self.fresh(origin);
+        let Ty::Var(id) = ty else { unreachable!() };
+        self.variables[id].parameter = Some((self.variables[id].owner, parameter));
+        ty
     }
 
     /// Represent unavailable information caused by an already recorded external
@@ -197,6 +213,7 @@ impl TypeResolver {
         };
         self.variables[variable].dependencies.push(cause);
         Ty::Unknown(Unknown {
+            parameter: None,
             variable,
             causes: vec![cause],
         })
@@ -308,7 +325,7 @@ impl TypeResolver {
                 .clone();
             let substitutions: BTreeMap<_, _> = type_parameters
                 .iter()
-                .map(|p| (*p, self.fresh(origin.clone())))
+                .map(|p| (*p, self.fresh_parameter(*p, origin.clone())))
                 .collect();
             let signature = &self.signatures[&symbol];
             Ty::function(
@@ -393,6 +410,7 @@ impl TypeResolver {
                 };
                 self.variables[slot].dependencies.push(id);
                 let result = Ty::Unknown(Unknown {
+                    parameter: None,
                     variable: slot,
                     causes: vec![id],
                 });
@@ -448,6 +466,7 @@ impl TypeResolver {
         }
         let owner = self.origins.push(origin.clone());
         Ty::Var(self.variables.push(Variable {
+            parameter: None,
             binding: Some(ty),
             provenance,
             owner,
@@ -463,6 +482,15 @@ impl TypeResolver {
     /// Panics if an input type belongs to another body.
     pub fn equal(&mut self, expected: &Ty, actual: &Ty, origin: Origin) -> Outcome {
         self.equal_with_provenance(expected, actual, origin, Provenance::default())
+    }
+
+    /// Attach the source of a known type without introducing an equality.
+    /// Structural projections and aliases carry this evidence just like inferred facts.
+    pub(crate) fn declared(&mut self, ty: Ty, origin: Origin) -> Ty {
+        self.validate(&ty);
+        let current = self.origins.push(origin.clone());
+        let provenance = self.establish(&ty, Provenance::default(), current);
+        self.carry_provenance(ty, provenance, &origin)
     }
 
     fn equal_with_provenance(
@@ -486,12 +514,13 @@ impl TypeResolver {
         ) {
             Ok(outcome) => outcome,
             Err(conflict) => {
-                // Capture the conflicting leaf before rolling back tentative bindings.
+                // Freeze the comparison before rolling back tentative bindings.
+                // Its path locates the conflict without discarding enclosing types.
                 let id = self.diagnostics.next_id();
                 let payload = match conflict.reason {
                     ConflictReason::Mismatch => DiagnosticPayload::Mismatch {
-                        expected: self.output(&conflict.expected, Some(id)),
-                        actual: self.output(&conflict.actual, Some(id)),
+                        expected: self.output(expected, Some(id)),
+                        actual: self.output(actual, Some(id)),
                     },
                     ConflictReason::InfiniteType => DiagnosticPayload::InfiniteType {
                         expected: self.output(&conflict.expected, Some(id)),
@@ -640,6 +669,11 @@ impl TypeResolver {
         current: OriginId,
     ) -> Outcome {
         if let Ty::Var(target) = ty {
+            self.variables[*target].parameter = self.variables[*target]
+                .parameter
+                .into_iter()
+                .chain(self.variables[id].parameter)
+                .min_by_key(|(origin, _)| *origin);
             self.variables[*target].owner =
                 self.variables[*target].owner.min(self.variables[id].owner);
         }
@@ -761,12 +795,15 @@ impl TypeResolver {
                     .collect(),
                 Box::new(self.output(result, fallback)),
             ),
-            Ty::Var(id) => {
-                Type::Unknown(self.unknowns.get(id).cloned().unwrap_or_else(|| Unknown {
+            Ty::Var(id) => Type::Unknown(self.unknowns.get(id).cloned().unwrap_or_else(|| {
+                Unknown {
+                    parameter: self.variables[*id]
+                        .parameter
+                        .map(|(_, parameter)| parameter),
                     variable: *id,
                     causes: vec![fallback.expect("unresolved type must have a diagnostic")],
-                }))
-            }
+                }
+            })),
         }
     }
 
@@ -784,6 +821,7 @@ impl TypeResolver {
                     id,
                     Unknown {
                         variable: id,
+                        parameter: variable.parameter.map(|(_, parameter)| parameter),
                         causes: variable.dependencies.clone(),
                     },
                 );
@@ -809,6 +847,8 @@ impl TypeResolver {
                 id,
                 payload: DiagnosticPayload::CannotInfer {
                     holes: group.variables.len(),
+                    inferred: None,
+                    annotation: None,
                 },
                 origin: self.origins[group.origin].clone(),
                 inference: None,
@@ -819,10 +859,68 @@ impl TypeResolver {
                     slot,
                     Unknown {
                         variable: slot,
+                        parameter: self.variables[slot]
+                            .parameter
+                            .map(|(_, parameter)| parameter),
                         causes: vec![id],
                     },
                 );
             }
+        }
+        // Freeze annotation contexts only after every hole has its own cause.
+        // Otherwise a different definition's unresolved component could be
+        // incorrectly attributed to the diagnostic currently being emitted.
+        let contexts: Vec<_> = self
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| {
+                if matches!(diagnostic.payload, DiagnosticPayload::CannotInfer { .. }) {
+                    self.expressions
+                        .get(&diagnostic.origin.expression)
+                        .map(|ty| (diagnostic.id, self.output(ty, None)))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (id, ty) in contexts {
+            self.diagnostics.set_inference_context(id, ty);
+        }
+        let sites: Vec<_> = self
+            .annotation_sites
+            .iter()
+            .map(|(site, ty)| (site, self.output(ty, None)))
+            .collect();
+        let suggestions: Vec<_> = self
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| {
+                let DiagnosticPayload::CannotInfer { holes, .. } = &diagnostic.payload else {
+                    return None;
+                };
+                sites.iter().find_map(|(site, ty)| {
+                    let missing: BTreeSet<_> = ty
+                        .unknown_paths(diagnostic.id)
+                        .iter()
+                        .filter_map(|path| match ty.at_path(path) {
+                            Some(Type::Unknown(unknown)) => Some(unknown.variable),
+                            _ => None,
+                        })
+                        .collect();
+                    (missing.len() == *holes).then(|| {
+                        (
+                            diagnostic.id,
+                            crate::AnnotationSuggestion {
+                                site: (*site).clone(),
+                                ty: ty.clone(),
+                            },
+                        )
+                    })
+                })
+            })
+            .collect();
+        for (id, suggestion) in suggestions {
+            self.diagnostics.set_annotation_suggestion(id, suggestion);
         }
         TypingResult {
             expression_types: self

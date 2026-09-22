@@ -55,9 +55,60 @@ pub enum Type {
     Unknown(Unknown),
 }
 
+impl Type {
+    /// Structural locations whose unavailable information is owned by this error.
+    pub(crate) fn unknown_paths(&self, cause: DiagnosticId) -> Vec<Vec<TypePath>> {
+        fn visit(
+            ty: &Type,
+            cause: DiagnosticId,
+            path: &mut Vec<TypePath>,
+            paths: &mut Vec<Vec<TypePath>>,
+        ) {
+            match ty {
+                Type::Unknown(unknown) if unknown.causes.contains(&cause) => {
+                    paths.push(path.clone())
+                }
+                Type::Vec(element) => {
+                    path.push(TypePath::Element);
+                    visit(element, cause, path, paths);
+                    path.pop();
+                }
+                Type::Fn(parameters, result) => {
+                    for (index, parameter) in parameters.iter().enumerate() {
+                        path.push(TypePath::Parameter(index));
+                        visit(parameter, cause, path, paths);
+                        path.pop();
+                    }
+                    path.push(TypePath::Return);
+                    visit(result, cause, path, paths);
+                    path.pop();
+                }
+                _ => {}
+            }
+        }
+        let mut paths = Vec::new();
+        visit(self, cause, &mut Vec::new(), &mut paths);
+        paths
+    }
+
+    /// Select a component of a frozen type. An empty path selects the whole type;
+    /// a path incompatible with its structure has no component.
+    #[must_use]
+    pub fn at_path(&self, path: &[TypePath]) -> Option<&Self> {
+        path.iter().try_fold(self, |ty, step| match (ty, step) {
+            (Self::Vec(element), TypePath::Element) => Some(element.as_ref()),
+            (Self::Fn(parameters, _), TypePath::Parameter(index)) => parameters.get(*index),
+            (Self::Fn(_, result), TypePath::Return) => Some(result.as_ref()),
+            _ => None,
+        })
+    }
+}
+
 /// A distinct unavailable type hole and the errors accounting for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unknown {
+    /// Original generic binder, if this hole came from instantiation.
+    pub(crate) parameter: Option<SymbolId>,
     /// Original variable identity; distinct holes can share the same cause.
     pub(crate) variable: TyVarId,
     /// Existing diagnostics that account for this unavailable information.
@@ -89,6 +140,8 @@ pub enum OriginKind {
     Return,
     /// Initializer checked against an explicit type annotation.
     Annotation,
+    /// A written type establishes a fact independently of an initializer or use.
+    Declaration,
     /// The call expression itself, used for arity and non-callable failures.
     Call,
     /// Conditional expression required to be Bool.
@@ -148,11 +201,12 @@ pub enum DiagnosticKind {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticPayload {
-    /// Incompatible concrete or rigid leaf types.
+    /// Incompatible types, including their full enclosing structure.
+    /// The diagnostic's path identifies the conflicting component in both types.
     Mismatch {
-        /// Type required by the failed equality.
+        /// Full required type, frozen at failure before rollback.
         expected: Type,
-        /// Type supplied by the checked expression.
+        /// Full supplied type, frozen at failure before rollback.
         actual: Type,
     },
     /// An equality that would create a recursive type.
@@ -178,7 +232,30 @@ pub enum DiagnosticPayload {
     CannotInfer {
         /// Number of distinct unresolved representatives owned by the definition.
         holes: usize,
+        /// Final shape of the defining expression, if recorded by the producer.
+        /// Unknown identities and causes distinguish these holes from other errors.
+        inferred: Option<Type>,
+        /// A local annotation that can supply every missing type in this request.
+        annotation: Option<AnnotationSuggestion>,
     },
+}
+
+/// Source location for an annotation on an unannotated local binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnotationSite {
+    pub name: String,
+    /// Identifier after which `: Type` can be inserted.
+    pub name_span: Span,
+    /// Declaration shown in the edit preview.
+    pub declaration_span: Span,
+}
+
+/// A source edit target paired with its own full type, which can differ from
+/// the type of an inner constructor that originally owned the missing hole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnotationSuggestion {
+    pub site: AnnotationSite,
+    pub ty: Type,
 }
 
 impl DiagnosticPayload {
@@ -190,12 +267,12 @@ impl DiagnosticPayload {
             Self::InfiniteType { .. } => DiagnosticKind::InfiniteType,
             Self::NotCallable { .. } => DiagnosticKind::NotCallable,
             Self::Arity { expected, actual } => DiagnosticKind::Arity { expected, actual },
-            Self::CannotInfer { holes } => DiagnosticKind::CannotInfer { holes },
+            Self::CannotInfer { holes, .. } => DiagnosticKind::CannotInfer { holes },
         }
     }
 }
 
-/// One step from the compared outer type to a conflicting component.
+/// One step from an outer type to a component, for conflicts or annotation holes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TypePath {
     /// Vector element type.
@@ -215,7 +292,7 @@ pub struct TypeDiagnostic {
     pub payload: DiagnosticPayload,
     /// Requirement that failed, or definition that needs an annotation.
     pub origin: Origin,
-    /// The first establishment of the conflicting type fact, if it was inferred.
+    /// The first establishment of the conflicting type fact, inferred or declared.
     /// A diagnostic has at most one inference explanation by construction.
     pub inference: Option<Box<InferenceEvidence>>,
     /// Structural route to the conflicting leaf; empty for an outer-type failure.
@@ -230,7 +307,7 @@ impl TypeDiagnostic {
     }
 }
 
-/// One accepted requirement which first established the conflicting type fact.
+/// The accepted requirement or declaration that established the conflicting type fact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InferenceEvidence {
     /// Establishment site, retaining declaration context and the source subject.

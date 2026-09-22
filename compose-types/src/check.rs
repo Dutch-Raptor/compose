@@ -60,7 +60,12 @@ impl FileCheckResult {
         let mut diagnostics: Vec<_> = self
             .diagnostics
             .values()
-            .map(CheckDiagnostic::to_source_diagnostic)
+            .map(|diagnostic| match diagnostic {
+                CheckDiagnostic::Frontend(d) => d.clone(),
+                CheckDiagnostic::Typing(d) => {
+                    d.to_source_diagnostic_with_symbols(&self.resolution.symbol_table)
+                }
+            })
             .collect();
         diagnostics.sort_by_key(|d| d.span.range().map(|r| (r.start, r.end)));
         diagnostics
@@ -268,7 +273,7 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
         new: resolver.register_builtin("Vec::new", SymbolKind::Function),
         push: resolver.register_builtin("Vec::push", SymbolKind::Function),
     };
-    let element = resolver.register_builtin("Vec::Item", SymbolKind::Type);
+    let element = resolver.register_builtin_parameter("Item");
     let resolution = resolver.resolve();
     let mut checker = Checker {
         ids: &ids,

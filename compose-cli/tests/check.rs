@@ -75,3 +75,18 @@ fn runtime_file_execution_is_independent_of_the_initial_static_subset() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn check_and_infer_render_generic_parameter_names() {
+    let file = File::new("fn broken<T>(value: T) -> T { 5 }");
+    for command in ["check", "infer"] {
+        let output = file.run(command);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("expected T, found Int"), "{stderr}");
+        assert!(!stderr.contains("SymbolId("), "{stderr}");
+        if command == "infer" {
+            assert!(stderr.contains("type `T`"), "{stderr}");
+        }
+    }
+}

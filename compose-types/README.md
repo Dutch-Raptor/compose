@@ -90,14 +90,57 @@ the first incompatible component and explains the required fact's establishment,
 falling back to the supplied fact when the required type was not inferred.
 
 Diagnostics expose their primary origin, structural path, at most one
-`InferenceEvidence`, and a `DiagnosticPayload` enum. Declaration requirements and
+`InferenceEvidence`, and a `DiagnosticPayload` enum. A written local or parameter
+type establishes its own evidence at the annotation, independently of whether an
+initializer matches. That evidence travels through the same component provenance
+as inferred facts, including aliases, method receiver matching, and function result
+projection. Diagnostics describe it as a declared type rather than claiming that a
+later use inferred a component's type. Declaration requirements and
 call sites are separate structured context: return inference can point to the
 return annotation, and incorrect arguments can label the function or method name.
 Each payload requires exactly the data
 its variant needs: compared types for mismatch/infinite-type errors, a callee
 type for non-callable errors, counts for arity errors, or an unresolved-hole count.
 Use `diagnostic.kind()` for classification, or match `diagnostic.payload` for its
-data; there are no optional expected/actual fields to validate. `Unknown::causes` contains opaque
+data; there are no optional expected/actual fields to validate. Mismatch payloads
+retain the full types frozen at failure, before rollback or later inference.
+`Type::at_path(&diagnostic.path)` selects the conflicting component. Rendering
+uses that component in the headline and shows the full expected/found types when
+the conflict is nested. Structural paths remain machine-readable, not prose.
+File diagnostics and CLI inference output resolve generic parameter names through
+the file's symbol table. `display_with_symbols` provides the same formatting for
+`Type` and `DeclaredType`; semantic equality continues to use symbol identities.
+Standalone formatting without resolution information retains debug identities.
+Annotation requests retain the defining expression's final type shape in the
+source label. They render their own holes as `{unknown}`, preserving
+known structure and keeping unrelated error holes as `Unknown`. The placeholder
+is diagnostic notation: replace it with a concrete type in an annotation. `_`
+is reserved for future local type-inference syntax. Hole identity and diagnostic ownership remain
+structured, so future partial annotations can use the same information.
+Function declarations must still fully annotate their parameters and return type;
+future partial annotations are intended for local bindings, not function signatures.
+
+Unannotated locals register their identifier and declaration spans as possible
+annotation sites, without changing inference. A request suggests the first binding
+whose final type includes all its missing holes. The fix inserts `: Type` after
+that binding's identifier and previews the declaration using its full type, even
+when the originating hole belongs to an inner constructor. No insertion is offered
+for already annotated bindings, missing function signatures, or types still blocked
+by another error. Bare expressions retain a general annotation hint.
+
+`compose_syntax::Fix` carries plain patches plus an optional `FixSnippet` for one
+interactive patch. `Snippet` records UTF-8 ranges and positive tab stops; repeated
+occurrences of the same missing type use linked placeholders. Placeholders copy the originating generic parameter name (for example, `Item`
+or `T`), falling back to `{unknown}` for unnamed holes. Inferred-type labels
+still use `{unknown}`. `to_lsp_snippet()` encodes selection, escaping, and tab stops. These
+fixes require user input and must not be treated as complete automatic repairs.
+There is no LSP server in this repository yet. A future adapter must negotiate
+[`workspace.workspaceEdit.snippetEditSupport`](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.18/types/textDocumentEdit.md)
+before sending a `SnippetTextEdit`; unsupported clients can show the plain suggestion
+without promising cursor selection. Interactive snippets only operate in the active
+editor, as described by the [LSP snippet edit contract](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.18/types/textEdit.md).
+
+`Unknown::causes` contains opaque
 `DiagnosticId`s. Follow local causes with `result.diagnostics[id]`, or use
 `FileCheckResult::diagnostics` for file-wide lookup, including declaration errors
 imported into multiple bodies. `TypingResult::external_errors` identifies those

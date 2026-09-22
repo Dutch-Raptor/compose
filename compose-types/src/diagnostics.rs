@@ -1,6 +1,8 @@
+use crate::display::{FormatType, TypeDisplay, parameter};
 use crate::storage::{IdStore, SessionId};
-use crate::{DiagnosticId, DiagnosticPayload, OriginKind, Type, TypeDiagnostic, TypePath};
+use crate::{DiagnosticId, DiagnosticPayload, OriginKind, Type, TypeDiagnostic};
 use compose_library::SourceDiagnostic;
+use compose_resolve::symbol::SymbolTable;
 use compose_syntax::Label;
 use std::fmt;
 use std::ops::Index;
@@ -31,6 +33,25 @@ impl Diagnostics {
 
     pub(crate) fn next_id(&self) -> DiagnosticId {
         self.entries.next_id()
+    }
+
+    pub(crate) fn set_inference_context(&mut self, id: DiagnosticId, ty: Type) {
+        let DiagnosticPayload::CannotInfer { inferred, .. } = &mut self.entries[id].payload else {
+            unreachable!("only annotation requests have inference contexts");
+        };
+        *inferred = Some(ty);
+    }
+
+    pub(crate) fn set_annotation_suggestion(
+        &mut self,
+        id: DiagnosticId,
+        suggestion: crate::AnnotationSuggestion,
+    ) {
+        let DiagnosticPayload::CannotInfer { annotation, .. } = &mut self.entries[id].payload
+        else {
+            unreachable!("only annotation requests have suggestions");
+        };
+        *annotation = Some(suggestion);
     }
 
     pub(crate) fn push(&mut self, diagnostic: TypeDiagnostic) {
@@ -85,22 +106,63 @@ impl<'a> IntoIterator for &'a Diagnostics {
 
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_type(f, None, None)
+    }
+}
+
+impl Type {
+    /// Display source names using the owning file's symbols. Without a matching
+    /// symbol, retain its debug identity for standalone solver clients.
+    #[must_use]
+    pub fn display_with_symbols<'a>(
+        &'a self,
+        symbols: Option<&'a SymbolTable>,
+    ) -> impl fmt::Display + 'a {
+        self.display(symbols, None)
+    }
+
+    fn display<'a>(
+        &'a self,
+        symbols: Option<&'a SymbolTable>,
+        hole: Option<DiagnosticId>,
+    ) -> impl fmt::Display + 'a {
+        TypeDisplay {
+            value: self,
+            symbols,
+            hole,
+        }
+    }
+}
+
+impl FormatType for Type {
+    fn fmt_type(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        symbols: Option<&SymbolTable>,
+        hole: Option<DiagnosticId>,
+    ) -> fmt::Result {
         match self {
             Self::Int => f.write_str("Int"),
             Self::Bool => f.write_str("Bool"),
             Self::Unit => f.write_str("()"),
-            Self::Unknown(_) => f.write_str("Unknown"),
-            Self::Param(id) => write!(f, "{id:?}"),
-            Self::Vec(element) => write!(f, "Vec<{element}>"),
+            Self::Unknown(unknown) => {
+                f.write_str(if hole.is_some_and(|id| unknown.causes().contains(&id)) {
+                    "{unknown}"
+                } else {
+                    "Unknown"
+                })
+            }
+            Self::Param(id) => parameter(*id, f, symbols),
+            Self::Vec(element) => write!(f, "Vec<{}>", element.display(symbols, hole)),
             Self::Fn(parameters, result) => {
                 f.write_str("Fn(")?;
                 for (index, parameter) in parameters.iter().enumerate() {
                     if index > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "{parameter}")?;
+                    write!(f, "{}", parameter.display(symbols, hole))?;
                 }
-                write!(f, ") -> {result}")
+                write!(f, ") -> {}", result.display(symbols, hole))
             }
         }
     }
@@ -110,19 +172,38 @@ impl TypeDiagnostic {
     /// Presentation only: every recorded failure is converted, never filtered.
     #[must_use]
     pub fn to_source_diagnostic(&self) -> SourceDiagnostic {
+        self.render(None)
+    }
+
+    /// Render with source names from the owning file's resolution result.
+    #[must_use]
+    pub fn to_source_diagnostic_with_symbols(&self, symbols: &SymbolTable) -> SourceDiagnostic {
+        self.render(Some(symbols))
+    }
+
+    fn render(&self, symbols: Option<&SymbolTable>) -> SourceDiagnostic {
         let message = match &self.payload {
             DiagnosticPayload::Mismatch { expected, actual } => {
-                format!("expected {expected}, found {actual}")
+                let expected = expected.at_path(&self.path).expect("valid mismatch path");
+                let actual = actual.at_path(&self.path).expect("valid mismatch path");
+                format!(
+                    "expected {}, found {}",
+                    expected.display_with_symbols(symbols),
+                    actual.display_with_symbols(symbols)
+                )
             }
             DiagnosticPayload::InfiniteType { .. } => "type would contain itself".to_owned(),
             DiagnosticPayload::NotCallable { actual } => {
-                format!("cannot call a value of type {actual}")
+                format!(
+                    "cannot call a value of type {}",
+                    actual.display_with_symbols(symbols)
+                )
             }
             DiagnosticPayload::Arity { expected, actual } => {
                 format!("expected {expected} arguments, found {actual}")
             }
-            DiagnosticPayload::CannotInfer { holes: 1 } => "cannot infer type".to_owned(),
-            DiagnosticPayload::CannotInfer { holes } => {
+            DiagnosticPayload::CannotInfer { holes: 1, .. } => "cannot infer type".to_owned(),
+            DiagnosticPayload::CannotInfer { holes, .. } => {
                 format!("cannot infer {holes} types at this definition")
             }
         };
@@ -139,7 +220,9 @@ impl TypeDiagnostic {
                 OriginKind::Condition => "condition must be Bool",
                 OriginKind::Assignment => "incompatible assignment",
                 OriginKind::Annotation => "initializer does not match this annotation",
-                OriginKind::Definition | OriginKind::Call => "type requirement originates here",
+                OriginKind::Definition | OriginKind::Call | OriginKind::Declaration => {
+                    "type requirement originates here"
+                }
             }
             .into(),
         );
@@ -150,14 +233,26 @@ impl TypeDiagnostic {
                 |subject| format!("`{}`", subject.name),
             );
             let message = match (&origin.kind, &origin.requirement) {
+                (OriginKind::Declaration, Some(requirement)) => {
+                    format!(
+                        "type declared as `{}` here",
+                        requirement.ty.display_with_symbols(symbols)
+                    )
+                }
                 (OriginKind::Return, Some(requirement)) => format!(
                     "this return infers {subject} as `{}` to match the declared return type",
-                    requirement.ty
+                    requirement.ty.display_with_symbols(symbols)
                 ),
                 (OriginKind::Annotation, Some(requirement)) => {
-                    format!("this annotation infers {subject} as `{}`", requirement.ty)
+                    format!(
+                        "this annotation infers {subject} as `{}`",
+                        requirement.ty.display_with_symbols(symbols)
+                    )
                 }
-                _ => format!("type inferred as `{}` here", inference.inferred),
+                _ => format!(
+                    "type inferred as `{}` here",
+                    inference.inferred.display_with_symbols(symbols)
+                ),
             };
             diagnostic
                 .labels
@@ -179,32 +274,127 @@ impl TypeDiagnostic {
                 .labels
                 .push(Label::secondary(call.callee, message));
         }
-        if matches!(self.payload, DiagnosticPayload::CannotInfer { .. }) {
-            diagnostic
-                .hints
-                .push("add a type annotation at this definition".into());
+        if let DiagnosticPayload::CannotInfer {
+            inferred,
+            annotation,
+            ..
+        } = &self.payload
+        {
+            let paths = inferred
+                .as_ref()
+                .map(|ty| ty.unknown_paths(self.id))
+                .unwrap_or_default();
+            if let Some(ty) = inferred.as_ref().filter(|_| !paths.is_empty()) {
+                diagnostic.label_message = Some(
+                    format!(
+                        "partially inferred type: `{}`",
+                        ty.display(symbols, Some(self.id))
+                    )
+                    .into(),
+                );
+            } else {
+                diagnostic.label_message = Some("type annotation needed here".into());
+            }
+            let fix = annotation.as_ref().and_then(|suggestion| {
+                let snippet = annotation_snippet(&suggestion.ty, self.id, symbols)?;
+                let mut builder = compose_syntax::FixBuilder::new(
+                    format!("give `{}` an explicit type", suggestion.site.name),
+                    suggestion.site.declaration_span,
+                );
+                builder
+                    .insert_snippet_after(&suggestion.site.name_span, snippet)
+                    .ok()?;
+                diagnostic.labels.push(Label::secondary(
+                    suggestion.site.name_span,
+                    "add a type annotation to this binding",
+                ));
+                Some(builder.build())
+            });
+            if let Some(fix) = fix {
+                diagnostic.fixes.push(fix);
+            } else {
+                diagnostic
+                    .hints
+                    .push("add a type annotation at this definition".into());
+            }
         }
         if !self.path.is_empty() {
-            let path: Vec<_> = self
-                .path
-                .iter()
-                .map(|part| match part {
-                    TypePath::Element => "vector element".to_owned(),
-                    TypePath::Parameter(index) => format!("function parameter {}", index + 1),
-                    TypePath::Return => "function return".to_owned(),
-                })
-                .collect();
-            diagnostic
-                .notes
-                .push(format!("conflict within {}", path.join(" / ")).into());
+            if let DiagnosticPayload::Mismatch { expected, actual } = &self.payload {
+                // Align the types after the source renderer's `note: ` prefix.
+                diagnostic.notes.push(
+                    format!(
+                        "expected type `{}`\n         found type `{}`",
+                        expected.display_with_symbols(symbols),
+                        actual.display_with_symbols(symbols)
+                    )
+                    .into(),
+                );
+            }
         }
         diagnostic
     }
 }
 
+fn annotation_snippet(
+    ty: &Type,
+    cause: DiagnosticId,
+    symbols: Option<&SymbolTable>,
+) -> Option<compose_syntax::Snippet> {
+    use std::{collections::BTreeMap, num::NonZeroU32};
+    fn write(
+        ty: &Type,
+        cause: DiagnosticId,
+        symbols: Option<&SymbolTable>,
+        snippet: &mut compose_syntax::Snippet,
+        holes: &mut BTreeMap<crate::TyVarId, NonZeroU32>,
+    ) -> Option<()> {
+        match ty {
+            Type::Unknown(unknown) => {
+                if unknown.causes() != [cause] {
+                    return None;
+                }
+                let next = NonZeroU32::new(u32::try_from(holes.len() + 1).ok()?)?;
+                let tab_stop = *holes.entry(unknown.variable).or_insert(next);
+                let name = unknown
+                    .parameter
+                    .and_then(|id| symbols?.get(id))
+                    .map_or("{unknown}", |symbol| symbol.name.as_str());
+                snippet.push_placeholder(tab_stop, name);
+            }
+            Type::Vec(element) => {
+                snippet.push_text("Vec<");
+                write(element, cause, symbols, snippet, holes)?;
+                snippet.push_text(">");
+            }
+            Type::Fn(parameters, result) => {
+                snippet.push_text("Fn(");
+                for (index, parameter) in parameters.iter().enumerate() {
+                    if index > 0 {
+                        snippet.push_text(", ");
+                    }
+                    write(parameter, cause, symbols, snippet, holes)?;
+                }
+                snippet.push_text(") -> ");
+                write(result, cause, symbols, snippet, holes)?;
+            }
+            Type::Param(id) => snippet.push_text(&symbols?.get(*id)?.name),
+            _ => snippet.push_text(&ty.to_string()),
+        }
+        Some(())
+    }
+    let mut snippet = compose_syntax::Snippet::default();
+    snippet.push_text(": ");
+    write(ty, cause, symbols, &mut snippet, &mut BTreeMap::new())?;
+    Some(snippet)
+}
+
 /// Written requirements are context, distinct from the single inference site.
 fn add_requirement_label(diagnostic: &mut SourceDiagnostic, origin: &crate::Origin) {
     if let Some(requirement) = &origin.requirement {
+        // The establishment label already describes a declaration at this span.
+        if requirement.span == origin.span {
+            return;
+        }
         let message = match origin.kind {
             OriginKind::Return => "declared return type",
             OriginKind::Annotation => "type annotation",

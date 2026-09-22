@@ -15,7 +15,9 @@ mod span;
 pub mod test_utils;
 
 pub use file::FileId;
-pub use fix::{Fix, FixBuilder, FixDisplay};
+pub use fix::{
+    Fix, FixBuilder, FixDisplay, FixSnippet, Snippet, SnippetFixError, SnippetPlaceholder,
+};
 pub use kind::*;
 pub use lexer::Lexer;
 pub use node::Label;

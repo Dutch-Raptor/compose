@@ -1,14 +1,15 @@
 #![doc = include_str!("../README.md")]
 mod diagnostics;
+mod display;
 mod model;
 mod solver;
 mod storage;
 
 pub use diagnostics::Diagnostics;
 pub use model::{
-    Argument, Branch, CallSite, CallableKind, Completion, DiagnosticKind, DiagnosticPayload,
-    InferenceEvidence, InferenceSubject, Origin, OriginKind, Outcome, Signature, Ty, Type,
-    TypeDiagnostic, TypePath, TypeRequirement, Unknown,
+    AnnotationSite, AnnotationSuggestion, Argument, Branch, CallSite, CallableKind, Completion,
+    DiagnosticKind, DiagnosticPayload, InferenceEvidence, InferenceSubject, Origin, OriginKind,
+    Outcome, Signature, Ty, Type, TypeDiagnostic, TypePath, TypeRequirement, Unknown,
 };
 pub use solver::{TypeResolver, TypingResult};
 pub use storage::{DiagnosticId, TyVarId};

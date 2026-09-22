@@ -134,6 +134,15 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         id
     }
 
+    /// Allocate a builtin's generic binder without exposing it as a global type.
+    pub fn register_builtin_parameter(&mut self, name: &str) -> SymbolId {
+        let id = self.symbol_ids.next();
+        let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
+        symbol.with_kind(SymbolKind::Type);
+        self.symbol_table.insert(symbol);
+        id
+    }
+
     pub fn set_emit_diagnostics(&mut self, emit_diagnostics: bool) {
         self.emit_diagnostics = emit_diagnostics;
     }
