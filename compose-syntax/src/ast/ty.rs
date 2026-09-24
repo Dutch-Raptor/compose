@@ -33,7 +33,7 @@ impl<'a> Type<'a> {
         {
             return TypeForm::Unit;
         }
-        let Some(name) = self.0.children().find_map(SyntaxNode::cast::<Ident>) else {
+        let Some(name) = self.try_ident() else {
             return TypeForm::Missing;
         };
         let args = self.args();
@@ -55,8 +55,15 @@ impl<'a> Type<'a> {
             }
         }
     }
+    /// Returns the annotation name, using a placeholder if parser recovery omitted it.
+    /// Use [`Self::try_ident`] when handling incomplete syntax.
     pub fn ident(self) -> Ident<'a> {
-        self.0.cast_first()
+        self.try_ident().unwrap_or_default()
+    }
+
+    /// Returns the annotation name, if the parser produced one.
+    pub fn try_ident(self) -> Option<Ident<'a>> {
+        self.0.try_cast_first()
     }
 
     pub fn args(self) -> Option<TypeArgs<'a>> {

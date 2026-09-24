@@ -2,6 +2,10 @@
 
 ## Language
 
+**Language core**:
+The primitives and interfaces defined by Compose itself for its language semantics.
+Libraries extend the available types and implement core interfaces.
+
 **Body inference**:
 Compose's determination of types inside one function using its declared parameter
 and return types and the requirements of its body; checking other function bodies
@@ -42,3 +46,7 @@ conditional's result.
 A Compose function's declared parameter and return types with invalid or missing
 annotation parts left unavailable. Known parts remain usable by callers; unavailable
 parts retain the declaration's originating error rather than creating use-site errors.
+
+**Loop result**:
+The value a Compose loop produces when it completes normally. `while` and `for`
+produce Unit regardless of iteration count or the values produced by their bodies.

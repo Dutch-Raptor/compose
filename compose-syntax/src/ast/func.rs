@@ -41,8 +41,15 @@ impl<'a> FnItem<'a> {
         crate::ast::documentation(self.0)
     }
 
+    /// Returns the function name, using a placeholder if parser recovery omitted it.
+    /// Use [`Self::try_name`] when handling incomplete syntax.
     pub fn name(self) -> Ident<'a> {
-        self.0.cast_first()
+        self.try_name().unwrap_or_default()
+    }
+
+    /// Returns the function name, if the parser produced one.
+    pub fn try_name(self) -> Option<Ident<'a>> {
+        self.0.try_cast_first()
     }
 
     pub fn type_args(self) -> TypeArgs<'a> {
@@ -57,8 +64,15 @@ impl<'a> FnItem<'a> {
         self.0.children().rev().find_map(SyntaxNode::cast)
     }
 
+    /// Returns the function body, using a placeholder if parser recovery omitted it.
+    /// Use [`Self::try_body`] when handling incomplete syntax.
     pub fn body(self) -> CodeBlock<'a> {
-        self.0.cast_first()
+        self.try_body().unwrap_or_default()
+    }
+
+    /// Returns the function body, if the parser produced one.
+    pub fn try_body(self) -> Option<CodeBlock<'a>> {
+        self.0.try_cast_first()
     }
 }
 

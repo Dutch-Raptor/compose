@@ -13,7 +13,7 @@ use compose_syntax::ast::ty::{Type, TypeForm};
 use compose_syntax::ast::{
     Arg, AstNode, Code, DestructuringItem, Expr, FnItem, Ident, ParamKind, Pattern, Statement,
 };
-use compose_syntax::{Label, Span, SyntaxNode};
+use compose_syntax::{Label, Span};
 pub use compose_typeinfo::SymbolId;
 use compose_utils::id::IdStore;
 use compose_utils::{defer, trace_fn, trace_log};
@@ -775,11 +775,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     fn declare_fn_item(&mut self, item: FnItem<'_>) {
-        let Some(name) = item
-            .to_untyped()
-            .children()
-            .find_map(SyntaxNode::cast::<Ident<'_>>)
-        else {
+        let Some(name) = item.try_name() else {
             return;
         };
         let function_expr_id = self.expr_id(name.span());

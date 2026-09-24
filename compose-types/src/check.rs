@@ -8,7 +8,7 @@ use compose_library::{SourceDiagnostic, World};
 use compose_resolve::symbol::{SymbolKind, SymbolOrigin};
 use compose_resolve::{ExprId, ExprIdTable, NameResolver, ResolutionResult, SymbolId};
 use compose_syntax::ast::ty::{Type as AstType, TypeForm};
-use compose_syntax::ast::{AstNode, Expr, FnItem, Ident, ParamKind, Pattern};
+use compose_syntax::ast::{AstNode, Expr, FnItem, ParamKind, Pattern};
 use compose_syntax::{Span, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -108,7 +108,12 @@ impl Checker<'_> {
         self.errors
             .push(SourceDiagnostic::error(span, message.into()))
     }
-    pub(crate) fn missing(&mut self, node: &SyntaxNode, message: &str) -> DeclaredType {
+    pub(crate) fn missing<'a, Node: AstNode<'a>>(
+        &mut self,
+        node: Node,
+        message: &str,
+    ) -> DeclaredType {
+        let node = node.to_untyped();
         // A parser-owned hole keeps its original cause rather than being diagnosed again.
         if let Some(cause) = node
             .errors()
@@ -127,7 +132,7 @@ impl Checker<'_> {
     ) -> DeclaredType {
         match annotation.form() {
             TypeForm::Unit => DeclaredType::Unit,
-            TypeForm::Missing => self.missing(annotation.to_untyped(), "missing type annotation"),
+            TypeForm::Missing => self.missing(annotation, "missing type annotation"),
             TypeForm::Function { parameters, result } => DeclaredType::Fn(
                 parameters
                     .items()
@@ -135,7 +140,7 @@ impl Checker<'_> {
                     .collect(),
                 Box::new(match result {
                     Some(ty) => self.annotation(ty, generics),
-                    None => self.missing(annotation.to_untyped(), "missing function result type"),
+                    None => self.missing(annotation, "missing function result type"),
                 }),
             ),
             TypeForm::Named { name, arguments } => {
@@ -143,7 +148,7 @@ impl Checker<'_> {
                     return DeclaredType::Error(*cause);
                 }
                 let Some(symbol) = self.symbol(name.span()) else {
-                    return self.missing(annotation.to_untyped(), "unresolved type");
+                    return self.missing(annotation, "unresolved type");
                 };
                 let args: Vec<_> = arguments
                     .into_iter()
@@ -180,11 +185,7 @@ impl Checker<'_> {
     }
 
     fn collect(&mut self, item: FnItem<'_>) {
-        let Some(name) = item
-            .to_untyped()
-            .children()
-            .find_map(SyntaxNode::cast::<Ident<'_>>)
-        else {
+        let Some(name) = item.try_name() else {
             return;
         };
         let Some(symbol) = self.symbol(name.span()) else {
@@ -225,17 +226,14 @@ impl Checker<'_> {
                 match param.type_annotation() {
                     Some(ty) => self.annotation(ty, &generics),
                     None => {
-                        self.missing(param.to_untyped(), "parameter requires a type annotation")
+                        self.missing(param, "parameter requires a type annotation")
                     }
                 }
             })
             .collect();
         let result = match item.return_type() {
             Some(ty) => self.annotation(ty, &generics),
-            None => self.missing(
-                name.to_untyped(),
-                "function requires a return type annotation",
-            ),
+            None => self.missing(name, "function requires a return type annotation"),
         };
         self.signatures.insert(
             symbol,
@@ -322,11 +320,13 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
             checker.roots.insert(unresolved.expr_id, cause);
         }
     }
+    
     let mut items = Vec::new();
     functions(source.root_node(), &mut items);
     for item in &items {
         checker.collect(*item);
     }
+    
     let mut bodies = BTreeMap::new();
     crate::body::check_module(&mut checker, source.root_node(), &mut bodies);
     for item in items {

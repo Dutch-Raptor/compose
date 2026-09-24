@@ -3,12 +3,14 @@ use crate::check::Checker;
 use crate::{
     Argument, Completion, Origin, OriginKind, Ty, TypeRequirement, TypeResolver, TypingResult,
 };
+use compose_error_codes::E0004_MUTATE_IMMUTABLE_VARIABLE;
+use compose_library::SourceDiagnostic;
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::ast::{
     Arg, AssignOp, AstNode, BinOp, CodeBlock, Condition, Conditional, Expr, FnItem, FuncCall,
     Ident, LetBinding, ParamKind, Pattern, Statement, UnOp, body_is_malformed, code_statements,
 };
-use compose_syntax::{Span, SyntaxNode};
+use compose_syntax::{Label, Span, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Capability of an expression independently of its inferred type.
@@ -19,10 +21,18 @@ enum Access {
     Unavailable,
 }
 
-/// A local binding retains completion as well as its declared access mode.
+/// A binding retains completion, access mode, and any local assignment trace.
 struct Binding {
     value: Completion,
     mutable: bool,
+    immutable_local: Option<ImmutableLocal>,
+}
+
+/// Source trace needed to explain a later write to an immutable local.
+struct ImmutableLocal {
+    declaration: Span,
+    first_assignment: Option<Span>,
+    uninitialized: bool,
 }
 /// One module/function body. Resolved symbols provide scope identity; this map
 /// intentionally contains no enclosing function's locals.
@@ -70,16 +80,48 @@ impl<'a, 'b> Body<'a, 'b> {
         result
     }
     fn bind(&mut self, name: Ident<'_>, value: Completion, mutable: bool) {
+        self.bind_with_trace(name, value, mutable, None);
+    }
+    fn bind_local(
+        &mut self,
+        name: Ident<'_>,
+        value: Completion,
+        mutable: bool,
+        uninitialized: bool,
+    ) {
+        let immutable_local = (!mutable).then_some(ImmutableLocal {
+            declaration: name.span(),
+            first_assignment: None,
+            uninitialized,
+        });
+        self.bind_with_trace(name, value, mutable, immutable_local);
+    }
+    fn bind_with_trace(
+        &mut self,
+        name: Ident<'_>,
+        value: Completion,
+        mutable: bool,
+        immutable_local: Option<ImmutableLocal>,
+    ) {
         if let Some(id) = self.file.symbol(name.span()) {
             if let Completion::Value(ty) = &value {
                 self.solver.bind_symbol(id, ty.clone());
             }
             self.solver
                 .record_completion(self.file.id(name.span()), value.clone());
-            self.bindings.insert(id, Binding { value, mutable });
+            self.bindings.insert(
+                id,
+                Binding {
+                    value,
+                    mutable,
+                    immutable_local,
+                },
+            );
         }
     }
     fn let_binding(&mut self, binding: LetBinding<'_>) -> Completion {
+        let initial_value = binding.initial_value();
+        let uninitialized = initial_value.is_none();
         let annotation = binding.type_annotation().map(|ty| {
             let declared = self.file.annotation(ty, &self.generics);
             let lowered = declared.lower(
@@ -96,7 +138,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 },
             )
         });
-        let value = match binding.initial_value() {
+        let value = match initial_value {
             Some(expr) => self.expr(expr),
             None => Completion::Value(self.error(
                 binding.span(),
@@ -109,10 +151,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 "only simple local bindings are supported",
             );
             for name in binding.pattern().bindings() {
-                self.bind(
+                self.bind_local(
                     name,
                     Completion::Value(unavailable.clone()),
                     binding.is_mut(),
+                    uninitialized,
                 );
             }
             return if matches!(value, Completion::NoNormalValue) {
@@ -122,7 +165,7 @@ impl<'a, 'b> Body<'a, 'b> {
             };
         };
         let Completion::Value(actual) = value else {
-            self.bind(name, Completion::NoNormalValue, binding.is_mut());
+            self.bind_local(name, Completion::NoNormalValue, binding.is_mut(), uninitialized);
             return Completion::NoNormalValue;
         };
         let can_annotate = annotation.is_none();
@@ -167,7 +210,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 ty.clone(),
             );
         }
-        self.bind(name, Completion::Value(ty), binding.is_mut());
+        self.bind_local(name, Completion::Value(ty), binding.is_mut(), uninitialized);
         Completion::Value(Ty::Unit)
     }
     fn return_origin(&self, expression: Option<Expr<'_>>, fallback: Span) -> Origin {
@@ -190,12 +233,7 @@ impl<'a, 'b> Body<'a, 'b> {
             Statement::Assign(assign) => {
                 let lhs = self.expr(assign.lhs());
                 let rhs = self.expr(assign.rhs());
-                if !is_place(assign.lhs()) || self.access(assign.lhs()) == Access::ReadOnly {
-                    self.file.error(
-                        assign.lhs().span(),
-                        "assignment requires a mutable local binding",
-                    );
-                }
+                self.check_assignment(assign.lhs(), assign.lhs().span());
                 if let (Completion::Value(expected), Completion::Value(actual)) = (lhs, rhs) {
                     if assign.op() == AssignOp::Assign {
                         self.solver.equal(
@@ -266,6 +304,52 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             Expr::Parenthesized(par) => self.access(par.expr()),
             _ => Access::Mutable,
+        }
+    }
+    fn place_symbol(&self, expr: Expr<'_>) -> Option<SymbolId> {
+        match expr {
+            Expr::Ident(name) => self.file.symbol(name.span()),
+            Expr::Parenthesized(paren) => self.place_symbol(paren.expr()),
+            _ => None,
+        }
+    }
+    fn check_assignment(&mut self, lhs: Expr<'_>, assignment_span: Span) {
+        if !is_place(lhs) {
+            self.file
+                .error(lhs.span(), "assignment requires a mutable local binding");
+            return;
+        }
+
+        let immutable_local = if let Some(symbol) = self.place_symbol(lhs) {
+            if let Some(binding) = self.bindings.get_mut(&symbol) {
+                if binding.mutable {
+                    return;
+                }
+                if let Some(local) = binding.immutable_local.as_mut() {
+                    if local.uninitialized && local.first_assignment.is_none() {
+                        local.first_assignment = Some(assignment_span);
+                        return;
+                    }
+                    Some((local.declaration, local.first_assignment))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some((declaration, first_assignment)) = immutable_local {
+            self.file.errors.push(immutable_assignment_diagnostic(
+                assignment_span,
+                declaration,
+                first_assignment,
+            ));
+        } else if self.access(lhs) == Access::ReadOnly {
+            self.file
+                .error(lhs.span(), "assignment requires a mutable local binding");
         }
     }
     fn builtin(&mut self, symbol: SymbolId, span: Span) -> Ty {
@@ -566,11 +650,7 @@ pub(crate) fn check_function(
     item: FnItem<'_>,
     bodies: &mut BTreeMap<ExprId, TypingResult>,
 ) {
-    let Some(name) = item
-        .to_untyped()
-        .children()
-        .find_map(SyntaxNode::cast::<Ident<'_>>)
-    else {
+    let Some(name) = item.try_name() else {
         return;
     };
     let Some(symbol) = file.symbol(name.span()) else {
@@ -579,11 +659,7 @@ pub(crate) fn check_function(
     let Some(signature) = file.signatures.get(&symbol).cloned() else {
         return;
     };
-    let Some(block) = item
-        .to_untyped()
-        .children()
-        .find_map(SyntaxNode::cast::<CodeBlock<'_>>)
-    else {
+    let Some(block) = item.try_body() else {
         return;
     };
     if body_is_malformed(block.to_untyped()) {
@@ -601,6 +677,7 @@ pub(crate) fn check_function(
         span: annotation.annotation_span(),
         ty: signature.result.clone(),
     });
+
     for (param, ty) in item.params().children().zip(&signature.parameters) {
         let lowered = ty.lower(
             &mut body.solver,
@@ -654,6 +731,35 @@ fn result_expression(node: &SyntaxNode) -> Option<Expr<'_>> {
 }
 fn result_span(node: &SyntaxNode) -> Span {
     result_expression(node).map_or_else(|| node.span(), |expr| expr.span())
+}
+
+fn immutable_assignment_diagnostic(
+    assignment: Span,
+    declaration: Span,
+    first_assignment: Option<Span>,
+) -> SourceDiagnostic {
+    let diagnostic = SourceDiagnostic::error(
+        assignment,
+        "cannot reassign to a variable declared as immutable",
+    )
+    .with_code(&E0004_MUTATE_IMMUTABLE_VARIABLE)
+    .with_label(Label::secondary(
+        declaration,
+        "was defined as immutable here",
+    ))
+    .with_note("variables are immutable by default")
+    .with_hint("make the variable mutable by writing `let mut`");
+
+    if let Some(first_assignment) = first_assignment {
+        diagnostic
+            .with_label(Label::secondary(
+                first_assignment,
+                "first assignment occurred here",
+            ))
+            .with_label_message("cannot reassign an immutable variable")
+    } else {
+        diagnostic.with_label_message("is immutable")
+    }
 }
 
 fn is_place(expr: Expr<'_>) -> bool {
