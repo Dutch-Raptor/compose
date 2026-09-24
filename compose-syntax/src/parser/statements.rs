@@ -96,7 +96,7 @@ pub fn break_statement(p: &mut Parser) {
 
 pub fn let_binding(p: &mut Parser) {
     trace_fn!("parse_let_binding");
-    let m = p.marker();
+    let m = p.before_doc_comments();
     p.eat_if(SyntaxKind::PubKW);
     p.assert(SyntaxKind::LetKW);
 

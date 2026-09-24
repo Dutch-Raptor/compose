@@ -1,0 +1,12 @@
+{
+  "name": "tree-sitter-compose",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Compose syntax highlighting grammar",
+  "license": "Apache-2.0",
+  "tree-sitter": [{
+    "scope": "source.compose",
+    "file-types": ["cmps"],
+    "highlights": "../editors/zed/languages/compose/highlights.scm"
+  }]
+}

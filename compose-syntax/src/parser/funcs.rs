@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 pub fn fn_item(p: &mut Parser) {
     trace_fn!("fn_item");
-    let m = p.marker();
+    let m = p.before_doc_comments();
 
     p.assert(SyntaxKind::FnKw);
 

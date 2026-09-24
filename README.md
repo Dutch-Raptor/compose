@@ -24,6 +24,12 @@ For more thorough documentation about the language, embedding the language in yo
 
 # CLI Quick start
 
+## Zed editor support
+
+See [Compose for Zed](editors/zed/README.md) for syntax highlighting, live
+diagnostics, quick fixes, hover types, definitions, and references in `.cmps` files.
+The [Compose language server](compose-lsp/README.md) also works with other LSP clients.
+
 If you want to try out Compose, the easiest way is to use the CLI.
 
 The `compose` CLI lets you run Compose programs, explore them interactively, and inspect errors.

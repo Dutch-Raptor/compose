@@ -1,0 +1,18 @@
+[package]
+name = "compose-lsp"
+version.workspace = true
+edition.workspace = true
+description = "Language server for the Compose programming language"
+
+[dependencies]
+compose-library.workspace = true
+compose-resolve.workspace = true
+compose-syntax.workspace = true
+compose-types.workspace = true
+lsp-server = "0.7.9"
+lsp-types = "0.97.0"
+serde = "1.0"
+serde_json = "1.0"
+
+[lints]
+workspace = true

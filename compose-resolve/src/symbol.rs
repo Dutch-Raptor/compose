@@ -34,6 +34,8 @@ impl SymbolTable {
 #[derive(Debug, Clone)]
 pub struct Symbol {
     pub name: EcoString,
+    /// Documentation comments attached to this symbol's declaration.
+    pub documentation: Option<EcoString>,
     pub symbol_id: SymbolId,
     pub module_id: ModuleId,
     /// The expression Id of the expression that declared this symbol
@@ -51,6 +53,7 @@ impl Symbol {
     ) -> Self {
         Self {
             name,
+            documentation: None,
             symbol_id,
             module_id,
             symbol_origin,
@@ -71,6 +74,11 @@ impl Symbol {
 
     pub fn with_kind(&mut self, symbol_kind: SymbolKind) -> &mut Self {
         self.symbol_kind = symbol_kind;
+        self
+    }
+
+    pub fn with_documentation(&mut self, documentation: Option<EcoString>) -> &mut Self {
+        self.documentation = documentation;
         self
     }
 }

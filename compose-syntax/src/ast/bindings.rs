@@ -9,6 +9,10 @@ node! {
 }
 
 impl<'a> LetBinding<'a> {
+    pub fn documentation(self) -> Option<ecow::EcoString> {
+        crate::ast::documentation(self.0)
+    }
+
     pub fn has_initial_value(self) -> bool {
         self.0.children().any(|n| n.kind() == SyntaxKind::Eq)
     }

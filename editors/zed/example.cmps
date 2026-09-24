@@ -1,0 +1,6 @@
+fn identity<T>(value: T) -> T {
+    value
+}
+
+let answer: Int = identity(1);
+let first = 1; let second = first;

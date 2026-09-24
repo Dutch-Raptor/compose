@@ -1,0 +1,18 @@
+id = "compose"
+name = "Compose"
+version = "0.1.0"
+schema_version = 1
+authors = ["Dutch-Raptor"]
+description = "Syntax highlighting and language server support for Compose"
+repository = "https://github.com/Dutch-Raptor/compose"
+
+[grammars.compose]
+repository = "@GRAMMAR_REPOSITORY@"
+rev = "@GRAMMAR_REV@"
+
+[language_servers.compose-lsp]
+name = "Compose LSP"
+languages = ["Compose"]
+
+[language_servers.compose-lsp.language_ids]
+Compose = "compose"

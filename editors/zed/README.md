@@ -1,0 +1,89 @@
+# Compose for Zed (local development extension)
+
+This extension recognizes `.cmps` files and starts `compose-lsp`. It provides
+diagnostics, quick fixes, hover types, go to definition, and find references through
+the language server. The companion Tree-sitter grammar adds syntax highlighting,
+bracket matching, and indentation.
+
+## Setup
+
+1. From the Compose repository root, run
+   `cargo install --path compose-lsp --debug --locked`, then
+   `node editors/zed/prepare.mjs`. Installing puts the server in Cargo's executable
+   directory so Zed can discover it on PATH. `cargo build` alone does not do this.
+   The Node script snapshots the generated grammar
+   into a local Git repository and generates `extension.toml` with its local URL.
+   This manifest and snapshot are intentionally ignored by Git; repeat preparation
+   after moving the checkout or updating the grammar.
+2. If Cargo's executable directory is on Zed's PATH, no binary setting is needed.
+   Otherwise, or if you prefer `cargo build -p compose-lsp` instead of installing,
+   merge the following into Zed's settings, replacing the path with the absolute
+   path to your built executable:
+
+   ```json
+   {
+     "lsp": {
+       "compose-lsp": {
+         "binary": {
+           "path": "C:/path/to/compose/target/debug/compose-lsp.exe"
+         }
+       }
+     }
+   }
+   ```
+
+   On macOS/Linux, use `/path/to/compose/target/debug/compose-lsp`.
+3. In Zed's Extensions view, select **Install Dev Extension** and choose this
+   `editors/zed` directory. Rust must be installed through rustup. Current Zed
+   builds the extension for `wasm32-wasip2`; if necessary run
+   `rustup target add wasm32-wasip2` first.
+4. Open [example.cmps](example.cmps). Zed should identify the language as Compose
+   and start the server. Hover over `answer` to see `Int`. Use **Go To Definition** and
+   **Find All References** actions on `identity` or `value`.
+5. Delete the semicolon between the two `let` statements on the final line.
+   The diagnostic should appear immediately; open code actions at that error
+   and apply the suggested semicolon fix. Replace `identity(1)` with
+   `identity(true)` to see the `Int` annotation produce a type error.
+
+After code changes, repeat the install command (or rebuild when using an explicit
+binary path), then use **Restart Language Server** in Zed. On Windows, stop the
+running server first if replacing its executable reports that the file is in use.
+The `binary.arguments` and `binary.env` settings are also passed through by
+the launcher; this server currently needs no arguments.
+
+## Extension development
+
+The extension is a standalone Cargo workspace so its WASM build stays separate
+from the native compiler:
+
+```sh
+cargo build --manifest-path editors/zed/Cargo.toml --target wasm32-wasip2 --release --locked
+```
+
+Zed handles the final development-extension installation. If it cannot find the
+server, check the absolute binary path or restart Zed after changing PATH. If the
+file language is not Compose, select it manually from the language selector.
+If highlighting works but no LSP features appear, check Zed's log for
+`Compose LSP was not found`: the grammar can load even when the executable is
+missing. Install the server as in step 1, then run **Restart Language Server**
+with a Compose file active. Reinstalling the extension alone will not install
+the language-server executable.
+
+The highlighting grammar lives in `tree-sitter-compose`; the compiler's Rust
+parser remains authoritative for diagnostics. It covers keywords, strings,
+numbers, comments, operators, function names, and bracket groups, without requiring
+complete code while typing. After grammar edits, run `tree-sitter generate
+--no-bindings` from that directory, then run `node tree-sitter-compose/test/verify.mjs`
+and `node editors/zed/prepare.mjs` from the repository root. The checked-in generated
+parser means installing the extension does not require the Tree-sitter CLI.
+
+On Windows setups where Node cannot resolve a junction, add
+`--preserve-symlinks --preserve-symlinks-main` to the Node commands. Building the
+grammar inside Zed may require its supported C-to-WASM toolchain (wasi-sdk).
+For future publication, replace the grammar placeholders in `extension.toml.in`
+with a public Git repository and pinned revision, and set `path = "tree-sitter-compose"`
+when referencing this repository. Automatic language-server downloads are not
+implemented; the extension launches the local executable.
+
+See Zed's [development extension instructions](https://zed.dev/docs/extensions/developing-extensions)
+and [language extension API](https://docs.rs/zed_extension_api/0.7.0/zed_extension_api/trait.Extension.html).

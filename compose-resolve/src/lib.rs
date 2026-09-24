@@ -784,7 +784,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         };
         let function_expr_id = self.expr_id(name.span());
         self.bind_ident_lexical(name, SymbolOrigin::Local(function_expr_id))
-            .with_kind(SymbolKind::Function);
+            .with_kind(SymbolKind::Function)
+            .with_documentation(item.documentation());
     }
 
     fn resolve_code(&mut self, items: Vec<FnItem<'_>>, statements: Vec<Statement<'_>>) {
@@ -854,6 +855,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         match statement {
             Statement::Expr(expr) => self.resolve_expression(expr),
             Statement::Let(let_binding) => {
+                let documentation = let_binding.documentation();
                 if let Some(init) = let_binding.initial_value() {
                     self.resolve_expression(init);
                 }
@@ -867,7 +869,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     self.bind_ident_lexical(
                         binding,
                         SymbolOrigin::Local(self.expr_id(binding.span())),
-                    );
+                    )
+                    .with_documentation(documentation.clone());
                 }
             }
             Statement::Assign(assign) => {

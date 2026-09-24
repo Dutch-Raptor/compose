@@ -128,7 +128,7 @@ pub enum SyntaxKind {
 
 impl SyntaxKind {
     pub(crate) fn is_trivia(&self) -> bool {
-        matches!(self, Self::WhiteSpace | Self::Comment)
+        matches!(self, Self::WhiteSpace | Self::Comment | Self::DocComment)
     }
 }
 

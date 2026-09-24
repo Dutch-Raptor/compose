@@ -1,1 +1,3 @@
-fn foo<T>(a: T, b: Foo<T>) -> Baz<T, Foo> { a + b }
+let v = Vec::new();
+
+v.push(true);

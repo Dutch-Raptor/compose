@@ -537,8 +537,6 @@ impl<'s> Parser<'s> {
     }
 
     pub(crate) fn last_node(&self) -> Option<&SyntaxNode> {
-        // Wrapping can move the current token's leading trivia inside a node;
-        // the lexer's trivia count is no longer an index into this vector.
         self.nodes
             .iter()
             .rev()
@@ -612,6 +610,40 @@ impl<'s> Parser<'s> {
         Marker(self.nodes.len().saturating_sub(self.token.n_trivia))
     }
 
+    /// A marker before doc comments immediately leading the current token.
+    /// Blank lines and ordinary comments break the association.
+    pub(crate) fn before_doc_comments(&self) -> Marker {
+        let leading_start = self.nodes.len().saturating_sub(self.token.n_trivia);
+        let mut start = self.nodes.len();
+        let mut found_doc = false;
+
+        for index in (leading_start..self.nodes.len()).rev() {
+            let node = &self.nodes[index];
+            match node.kind() {
+                SyntaxKind::DocComment => {
+                    found_doc = true;
+                    start = index;
+                }
+                SyntaxKind::WhiteSpace => {
+                    let breaks = newline_count(node.text());
+                    if breaks > 1 {
+                        break;
+                    }
+                    if found_doc {
+                        start = index;
+                    }
+                }
+                _ => break,
+            }
+        }
+
+        if found_doc {
+            Marker(start)
+        } else {
+            self.marker()
+        }
+    }
+
     fn had_leading_newline(&self) -> bool {
         self.token.newline
     }
@@ -650,7 +682,10 @@ impl<'s> Parser<'s> {
     }
 
     pub(crate) fn wrap(&mut self, from: Marker, kind: SyntaxKind) {
-        let to = self.marker().0;
+        // The lexer has already placed trivia leading the current token in
+        // `nodes`. Keep it outside this node so it can lead the next syntax
+        // item (and so doc comments remain attachable to that item).
+        let to = self.before_trivia().0;
         let from = from.0.min(to);
 
         let children = self.nodes.drain(from..to).collect();
@@ -728,6 +763,24 @@ impl<'s> Parser<'s> {
     fn current_start(&self) -> MemoKey {
         self.token.start
     }
+}
+
+fn newline_count(text: &str) -> usize {
+    let mut chars = text.chars().peekable();
+    let mut count = 0;
+    while let Some(character) = chars.next() {
+        match character {
+            '\r' => {
+                count += 1;
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+            }
+            '\n' => count += 1,
+            _ => {}
+        }
+    }
+    count
 }
 
 type MemoKey = usize;

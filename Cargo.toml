@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "compose-cli",
+    "compose-lsp",
     "compose-eval",
     "compose-library",
     "compose-typeinfo",
@@ -16,6 +17,8 @@ members = [
     "compose-doc",
     "compose-codespan-reporting",
     "compose-types", "compose-resolve"]
+
+exclude = ["editors/zed"]
 
 default-members = [
     "compose-cli",

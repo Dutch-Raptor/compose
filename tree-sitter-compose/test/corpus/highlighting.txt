@@ -1,0 +1,36 @@
+==================
+Ranges, floats, and keyword fields
+==================
+let café = [1..3, 1..=3, 1.0e-2, 1.e2];
+café.if(true, false)
+---
+(source_file
+  (identifier) (operator)
+  (brackets (number) (operator) (number) (number) (operator) (number) (number) (number))
+  (identifier) (field (identifier)) (parentheses (boolean) (boolean)))
+
+==================
+Comments and escaped multiline strings
+==================
+/// Documentation
+// fn ignored()
+/* "ignored" /* no nesting */
+"first\"line
+second\n";
+---
+(source_file
+  (doc_comment) (line_comment) (block_comment)
+  (string (string_content) (escape_sequence) (string_content) (escape_sequence)))
+
+==================
+Functions, generics, closures and maps
+==================
+pub fn identity<T>(value: T) -> T { value }
+let f = (x) => #{key: x};
+---
+(source_file
+  (identifier) (operator) (identifier) (operator)
+  (parentheses (identifier) (identifier)) (operator) (identifier)
+  (braces (identifier))
+  (identifier) (operator) (parentheses (identifier)) (operator) (operator)
+  (braces (identifier) (identifier)))

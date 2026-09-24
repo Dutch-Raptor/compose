@@ -1,0 +1,6 @@
+# Local outputs from prepare.mjs and Zed's dev-extension build/install flow.
+/extension.wasm
+/grammars/
+/grammar-repository/
+/extension.toml
+/target/
