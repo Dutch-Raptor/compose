@@ -199,6 +199,14 @@ pub fn eval_source_range(
     }
 
     for node in nodes {
+        if let Some(class) = node.cast::<compose_syntax::ast::ClassDecl>()
+            && let Err(err) = class.eval(vm)
+        {
+            return build_err(&syntax_warnings, vm, err);
+        }
+    }
+
+    for node in nodes {
         let Some(statement) = node.cast::<compose_syntax::ast::Statement>() else {
             continue;
         };

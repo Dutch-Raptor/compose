@@ -30,6 +30,7 @@ impl Comparison for Value {
             (Value::Vec(left), Value::Vec(right)) => left.equals(right, heap),
             (Value::Map(left), Value::Map(right)) => left.equals(right, heap),
             (Value::Module(left), Value::Module(right)) => Ok(left == right),
+            (Value::Class(left), Value::Class(right)) => Ok(left == right),
 
             // Mismatched Value variants are never equal.
             // We spell out every variant explicitly (instead of using `_`) so that
@@ -45,6 +46,7 @@ impl Comparison for Value {
             | (Value::Vec(_), _)
             | (Value::Map(_), _)
             | (Value::Module(_), _)
+            | (Value::Class(_), _)
             | (Value::Int(_), _) => Ok(false),
         }
     }

@@ -47,14 +47,15 @@ impl ast::FuncCall<'_> {
         let target = target_expr.eval(vm)?;
 
         let callee_binding = {
-            let res = target.value.ty().scope().try_get(&field);
+            let target_type = target.value.ty();
+            let res = target_type.scope().try_get(&field);
 
             match res {
-                Ok(binding) => binding,
+                Ok(binding) => binding.clone(),
                 Err(err) => {
                     let value_scope = Value::scope();
                     match value_scope.try_get(&field) {
-                        Ok(binding) => binding,
+                        Ok(binding) => binding.clone(),
                         Err(mut err2) => {
                             err2.possible_misspellings.extend(err.possible_misspellings);
                             return Err(err2.with_item(UnboundItem::FieldOrMethod(Some(

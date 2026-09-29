@@ -18,12 +18,30 @@ impl Access for ast::Expr<'_> {
             Self::Ident(i) => i.access(vm),
             Self::Unary(u) => u.access(vm),
             Self::IndexAccess(i) => i.access(vm),
+            Self::FieldAccess(field) => field.access(vm),
             Self::Parenthesized(p) => p.access(vm),
             _ => {
                 let _ = self.eval(vm)?; // evaluate the expression to make sure errors are reported correctly
                 bail!(self.span(), "cannot mutate a temporary value")
             }
         }
+    }
+}
+
+impl Access for ast::FieldAccess<'_> {
+    fn access<'a>(self, vm: &'a mut Machine) -> SourceResult<&'a mut Value> {
+        let target = self.target().eval(vm)?;
+        let Value::Class(class) = target.value else {
+            bail!(self.target().span(), "cannot assign to this field")
+        };
+        let Some(value) = class.field_mut(&mut vm.heap, self.field().as_str()) else {
+            bail!(
+                self.field().span(),
+                "unknown field `{}`",
+                self.field().as_str()
+            )
+        };
+        Ok(value)
     }
 }
 

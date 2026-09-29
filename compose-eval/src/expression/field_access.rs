@@ -10,6 +10,13 @@ impl Eval for ast::FieldAccess<'_> {
         let field = self.field();
         let field_span = field.span();
 
+        if let compose_library::Value::Class(class) = &target.value {
+            let Some(value) = class.field(&vm.heap, field.as_str()).cloned() else {
+                return Err(format!("unknown field `{}`", field.as_str())).at(field_span);
+            };
+            return Ok(target.with_value(value));
+        }
+
         target
             .value
             .field(&field, field_span, vm.sink_mut())

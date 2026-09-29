@@ -30,6 +30,7 @@ pub enum Value {
     Range(RangeValue),
     Map(MapValue),
     Module(Module),
+    Class(ClassValue),
 }
 
 #[scope]
@@ -54,6 +55,7 @@ impl Value {
             Value::Range(v) => Value::Range(v),
             Value::Map(v) => Value::Map(v.shallow_clone(vm)),
             Value::Module(v) => Value::Module(v.clone()),
+            Value::Class(v) => Value::Class(v.clone()),
         })
     }
 
@@ -86,6 +88,7 @@ impl Value {
             Value::Range(_) => Type::of::<RangeValue>(),
             Value::Map(_) => Type::of::<MapValue>(),
             Value::Module(_) => Type::of::<Module>(),
+            Value::Class(value) => value.ty(),
         }
     }
 }
@@ -127,6 +130,7 @@ impl Value {
             | Value::Range(_)
             | Value::Map(_)
             | Value::Module(_)) => other,
+            Value::Class(value) => Value::Class(value),
         }
     }
 
@@ -224,6 +228,7 @@ impl fmt::Display for Value {
             Value::Range(v) => write!(f, "{:?}", v),
             Value::Map(v) => write!(f, "{:?}", v),
             Value::Module(v) => write!(f, "{}", v.name()),
+            Value::Class(v) => write!(f, "{} instance", v.ty().name()),
         }
     }
 }
@@ -243,6 +248,7 @@ impl Repr for Value {
             Value::Range(r) => r.repr(vm),
             Value::Map(m) => m.repr(vm),
             Value::Module(m) => m.name().clone(),
+            Value::Class(v) => eco_format!("{} instance", v.ty().name()),
         }
     }
 }

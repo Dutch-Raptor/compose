@@ -135,3 +135,19 @@ fn mutating_native_methods_do_not_require_mutable_bindings() {
     "#,
     );
 }
+
+#[test]
+fn class_assignment_aliases_heap_identity_and_fields_mutate_in_place() {
+    let value = assert_eval(
+        r#"
+        class Rect { h: Int, w: Int }
+        let original = Rect { h: 2, w: 3 };
+        let alias = original;
+        alias.w = 7;
+        assert::eq(original, alias);
+        assert::eq(original.w, 7);
+        original.w
+    "#,
+    );
+    assert_eq!(value, Value::Int(7));
+}

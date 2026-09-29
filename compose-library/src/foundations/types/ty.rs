@@ -11,14 +11,38 @@ use compose_typeinfo::{
     DefinitionKind, MethodDefinition, Receiver, SymbolId, TypeDefinition, TypeName,
 };
 use compose_utils::Static;
-use ecow::eco_format;
+use ecow::{EcoString, eco_format};
 use std::fmt::Display;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 /// A runtime type value backed by stable native metadata.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 #[ty(cast, name = "type")]
-pub struct Type(Static<NativeTypeData>);
+pub struct Type(TypeData);
+
+#[derive(Clone, Debug)]
+enum TypeData {
+    Native(Static<NativeTypeData>),
+    Class(Arc<ClassTypeData>),
+}
+
+#[derive(Debug)]
+struct ClassTypeData {
+    identity: TypeName,
+    name: EcoString,
+    fields: Vec<EcoString>,
+    scope: Scope,
+}
+
+impl PartialEq for Type {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (TypeData::Native(left), TypeData::Native(right)) => left == right,
+            (TypeData::Class(left), TypeData::Class(right)) => left.identity == right.identity,
+            _ => false,
+        }
+    }
+}
 
 impl Type {
     /// Obtain the shared runtime type value for a native implementation.
@@ -26,15 +50,33 @@ impl Type {
         T::ty()
     }
 
+    pub fn class(name: EcoString, fields: Vec<EcoString>) -> Self {
+        Self(TypeData::Class(Arc::new(ClassTypeData {
+            identity: TypeName::new(name.as_str()),
+            name,
+            fields,
+            scope: Scope::new_lexical(),
+        })))
+    }
+
+    pub fn class_fields(&self) -> Option<&[EcoString]> {
+        match &self.0 {
+            TypeData::Class(data) => Some(&data.fields),
+            TypeData::Native(_) => None,
+        }
+    }
+
     /// Expose associated runtime bindings.
-    pub fn scope(&self) -> &'static Scope {
-        &self.0.0.scope
+    pub fn scope(&self) -> &Scope {
+        match &self.0 {
+            TypeData::Native(data) => &data.0.scope,
+            TypeData::Class(data) => &data.scope,
+        }
     }
 
     /// Read a member while checking access at the caller's span.
     pub fn field(&self, field: &str, access_span: Span, sink: &mut Sink) -> StrResult<&Value> {
-        self.0
-            .scope
+        self.scope()
             .get(field)
             .map(|b| b.read_checked(access_span, sink))
             .ok_or_else(|| eco_format!("no field or method `{}` on type `{}`", field, self))
@@ -47,16 +89,18 @@ impl Type {
         access_span: Span,
         sink: &mut Sink,
     ) -> Result<&Value, UnBoundError> {
-        self.0
-            .scope
+        self.scope()
             .try_get(path)
             .map_err(|e| e.with_item(UnboundItem::AssociatedFieldOrFunction(self.name().into())))
             .map(|b| b.read_checked(access_span, sink))
     }
 
     /// Return the source-visible runtime type name.
-    pub fn name(&self) -> &'static str {
-        self.0.name
+    pub fn name(&self) -> &str {
+        match &self.0 {
+            TypeData::Native(data) => data.0.name,
+            TypeData::Class(data) => data.name.as_str(),
+        }
     }
 }
 
@@ -81,7 +125,7 @@ pub struct NativeTypeData {
 
 impl Display for Type {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0.name)
+        write!(f, "{}", self.name())
     }
 }
 
@@ -162,7 +206,7 @@ pub trait NativeType {
 
 impl From<&'static NativeTypeData> for Type {
     fn from(data: &'static NativeTypeData) -> Self {
-        Self(Static(data))
+        Self(TypeData::Native(Static(data)))
     }
 }
 

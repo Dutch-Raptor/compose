@@ -9,8 +9,12 @@ impl Eval for CodeBlock<'_> {
         let mut result = Evaluated::unit();
 
         let statements = self.statements();
+        let classes: Vec<_> = self.classes().collect();
 
         vm.in_lexical_scope(|vm| {
+            for class in classes {
+                class.eval(vm)?;
+            }
             for statement in statements {
                 result = statement.eval(vm)?;
                 if vm.flow.is_some() {

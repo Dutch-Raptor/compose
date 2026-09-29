@@ -111,6 +111,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 | Value::Range(_)
                 | Value::Map(_)
                 | Value::Box(_)
+                | Value::Class(_)
                 | Value::Int(_) => SymbolKind::Static,
                 Value::Func(_) => SymbolKind::Function,
                 Value::Type(_) => SymbolKind::Type,

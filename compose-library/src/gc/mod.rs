@@ -269,6 +269,7 @@ impl Trace for Value {
             Value::Range(r) => r.visit_refs(f),
             Value::Map(m) => m.visit_refs(f),
             Value::Module(m) => m.visit_refs(f),
+            Value::Class(value) => value.visit_refs(f),
         }
     }
 }

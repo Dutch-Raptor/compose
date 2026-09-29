@@ -1,5 +1,6 @@
 pub mod bool;
 pub mod boxed;
+pub mod class;
 pub mod func;
 pub mod int;
 pub mod map;
@@ -11,6 +12,7 @@ pub mod vector;
 
 pub use crate::foundations::module::Module;
 pub use boxed::Boxed;
+pub use class::ClassValue;
 pub use func::Func;
 pub use map::{Map, MapValue};
 pub use range::{Range, RangeImpl, RangeValue};
