@@ -1,4 +1,5 @@
 use crate::SyntaxNode;
+use crate::ast::ClassLiteral;
 use crate::ast::atomics::Unit;
 use crate::ast::control_flow::Conditional;
 use crate::ast::map::MapLiteral;
@@ -46,6 +47,7 @@ pub enum Expr<'a> {
     IndexAccess(IndexAccess<'a>),
     MatchExpression(MatchExpression<'a>),
     IsExpression(IsExpression<'a>),
+    ClassLiteral(ClassLiteral<'a>),
 }
 
 impl<'a> AstNode<'a> for Expr<'a> {
@@ -77,6 +79,7 @@ impl<'a> AstNode<'a> for Expr<'a> {
                 Some(Self::MatchExpression(MatchExpression::from_untyped(node)?))
             }
             SyntaxKind::IsExpression => Some(Self::IsExpression(IsExpression::from_untyped(node)?)),
+            SyntaxKind::ClassLiteral => Some(Self::ClassLiteral(ClassLiteral::from_untyped(node)?)),
             _ => None,
         }
     }
@@ -105,6 +108,7 @@ impl<'a> AstNode<'a> for Expr<'a> {
             Self::IndexAccess(index_access) => index_access.to_untyped(),
             Self::MatchExpression(match_expression) => match_expression.to_untyped(),
             Self::IsExpression(is_expression) => is_expression.to_untyped(),
+            Self::ClassLiteral(literal) => literal.to_untyped(),
         }
     }
 }

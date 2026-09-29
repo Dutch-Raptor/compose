@@ -1,6 +1,7 @@
 use crate::fix::FixBuilder;
 use crate::kind::SyntaxKind;
 use crate::parser::Parser;
+use crate::parser::classes::class_decl;
 use crate::parser::expressions::{code_expr_prec, code_expression};
 use crate::parser::funcs::fn_item;
 use crate::parser::ty::parse_type;
@@ -58,6 +59,11 @@ pub(super) fn item(p: &mut Parser) {
 
     if p.at(SyntaxKind::FnKw) {
         fn_item(p);
+        return;
+    }
+
+    if p.at(SyntaxKind::ClassKW) {
+        class_decl(p);
         return;
     }
 
@@ -165,7 +171,8 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
 
         // Expect the end of an expression. Either a semicolon or a newline.
         let last_node = p.last_node();
-        let is_definition_item = last_node.is_some_and(|node| node.kind() == SyntaxKind::FnItem);
+        let is_definition_item = last_node
+            .is_some_and(|node| matches!(node.kind(), SyntaxKind::FnItem | SyntaxKind::ClassDecl));
         if !is_definition_item
             && !p.end()
             && !p.eat_if(SyntaxKind::Semicolon)

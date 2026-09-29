@@ -1,3 +1,4 @@
+mod classes;
 mod control_flow;
 mod expressions;
 mod funcs;

@@ -302,6 +302,7 @@ fn keyword(ident: &str) -> Option<SyntaxKind> {
     Some(match ident {
         "as" => SyntaxKind::AsKW,
         "break" => SyntaxKind::BreakKW,
+        "class" => SyntaxKind::ClassKW,
         "continue" => SyntaxKind::ContinueKW,
         "else" => SyntaxKind::ElseKW,
         "enum" => SyntaxKind::EnumKW,

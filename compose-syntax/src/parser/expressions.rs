@@ -1,5 +1,6 @@
 use crate::ast::{AssignOp, BinOp};
 use crate::kind::SyntaxKind;
+use crate::parser::classes::class_literal;
 use crate::parser::control_flow::{conditional, for_loop, while_loop};
 use crate::parser::funcs::lambda;
 use crate::parser::pattern::{match_expr, pattern};
@@ -62,6 +63,18 @@ pub fn code_expr_prec(p: &mut Parser, ctx: ExprContext, min_prec: Precedence) {
                 p.wrap(m, SyntaxKind::FuncCall);
                 continue;
             }
+        }
+
+        if p.at(SyntaxKind::LeftBrace)
+            && !p.had_leading_newline()
+            && matches!(p[m].kind(), SyntaxKind::Ident | SyntaxKind::PathAccess)
+        {
+            if Precedence::Call < min_prec {
+                break;
+            }
+            class_literal(p);
+            p.wrap(m, SyntaxKind::ClassLiteral);
+            continue;
         }
 
         let at_field_or_index = p.at(SyntaxKind::Dot) || p.at(SyntaxKind::LeftBracket);

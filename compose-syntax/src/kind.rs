@@ -125,6 +125,11 @@ pub enum SyntaxKind {
     FnKw,
     TypeArgs,
     FnItem,
+    ClassKW,
+    ClassDecl,
+    ClassField,
+    ClassLiteral,
+    ClassLiteralField,
 }
 
 impl SyntaxKind {
@@ -273,6 +278,11 @@ impl SyntaxKind {
             SyntaxKind::FnKw => "fn",
             SyntaxKind::TypeArgs => "type params",
             SyntaxKind::FnItem => "function",
+            SyntaxKind::ClassKW => "class",
+            SyntaxKind::ClassDecl => "class declaration",
+            SyntaxKind::ClassField => "class field",
+            SyntaxKind::ClassLiteral => "class literal",
+            SyntaxKind::ClassLiteralField => "class literal field",
         }
     }
 
@@ -335,6 +345,7 @@ impl SyntaxKind {
                 | Self::PubKW
                 | Self::MatchKW
                 | Self::FnKw
+                | Self::ClassKW
         )
     }
 }

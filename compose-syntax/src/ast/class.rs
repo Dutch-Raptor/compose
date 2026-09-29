@@ -1,0 +1,126 @@
+use crate::SyntaxNode;
+use crate::ast::macros::node;
+use crate::ast::ty::{Type, TypeArgs};
+use crate::ast::{Expr, Ident};
+use crate::kind::SyntaxKind;
+
+node! {
+    struct ClassDecl
+}
+
+impl<'a> ClassDecl<'a> {
+    pub fn name(self) -> Ident<'a> {
+        self.0.cast_first()
+    }
+
+    pub fn type_args(self) -> Option<TypeArgs<'a>> {
+        self.0.children().find_map(SyntaxNode::cast)
+    }
+
+    pub fn fields(self) -> impl DoubleEndedIterator<Item = ClassField<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+}
+
+node! {
+    struct ClassField
+}
+
+impl<'a> ClassField<'a> {
+    pub fn name(self) -> Ident<'a> {
+        self.0.cast_first()
+    }
+
+    pub fn ty(self) -> Type<'a> {
+        self.0.cast_last()
+    }
+
+    pub fn is_public(self) -> bool {
+        self.0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::PubKW)
+    }
+}
+
+node! {
+    struct ClassLiteral
+}
+
+impl<'a> ClassLiteral<'a> {
+    pub fn target(self) -> Expr<'a> {
+        self.0.cast_first()
+    }
+
+    pub fn fields(self) -> impl DoubleEndedIterator<Item = ClassLiteralField<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+}
+
+node! {
+    struct ClassLiteralField
+}
+
+impl<'a> ClassLiteralField<'a> {
+    pub fn name(self) -> Ident<'a> {
+        self.0.cast_first()
+    }
+
+    pub fn value(self) -> Expr<'a> {
+        self.0.cast_last()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::{AstNode, Code};
+
+    #[test]
+    fn parses_generic_field_only_class_declarations() {
+        let source =
+            crate::Source::from_string("class.cmps", "class Pair<T> { pub left: T, right: T }");
+        assert!(
+            source.root_node().errors().is_empty(),
+            "{:#?}",
+            source.root_node()
+        );
+        let class = source
+            .root_node()
+            .cast::<Code>()
+            .unwrap()
+            .classes()
+            .next()
+            .unwrap();
+        assert_eq!(class.name().as_str(), "Pair");
+        assert_eq!(class.type_args().unwrap().items().count(), 1);
+        let fields: Vec<_> = class.fields().collect();
+        assert_eq!(fields.len(), 2);
+        assert!(fields[0].is_public());
+        assert!(!fields[1].is_public());
+    }
+
+    #[test]
+    fn parses_explicit_and_shorthand_class_literal_fields() {
+        let source = crate::Source::from_string("literal.cmps", "Pair { left: 1, right }");
+        assert!(
+            source.root_node().errors().is_empty(),
+            "{:#?}",
+            source.root_node()
+        );
+        let statement = source
+            .root_node()
+            .cast::<Code>()
+            .unwrap()
+            .statements()
+            .next()
+            .unwrap();
+        let crate::ast::Statement::Expr(Expr::ClassLiteral(literal)) = statement else {
+            panic!("class literal")
+        };
+        let fields: Vec<_> = literal.fields().collect();
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].name().as_str(), "left");
+        assert_eq!(fields[1].name().as_str(), "right");
+        assert_eq!(fields[1].value().to_text(), "right");
+    }
+}
