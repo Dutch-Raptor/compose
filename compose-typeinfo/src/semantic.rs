@@ -39,7 +39,7 @@ pub struct FunctionParameter<T> {
 
 impl<T: PartialEq> PartialEq for FunctionParameter<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.mutable == other.mutable && self.ty == other.ty
+        self.ty == other.ty
     }
 }
 

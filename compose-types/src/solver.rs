@@ -647,15 +647,6 @@ impl TypeResolver {
                 for (index, (a, b)) in a.iter().zip(b).enumerate() {
                     let mut child = path.clone();
                     child.push(TypePath::Parameter(index));
-                    if a.mutable != b.mutable {
-                        return Err(Box::new(Conflict {
-                            reason: ConflictReason::Mismatch,
-                            expected,
-                            actual,
-                            establishment,
-                            path: child,
-                        }));
-                    }
                     if self.unify(
                         &a.ty,
                         &b.ty,

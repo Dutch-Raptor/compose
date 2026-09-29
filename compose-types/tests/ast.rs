@@ -173,6 +173,20 @@ fn annotations_assignment_and_small_operator_surface() {
 }
 
 #[test]
+fn mutable_parameters_only_allow_local_rebinding() {
+    assert_valid(
+        "fn replace(mut current: Int, replacement: Int) -> Int { current = replacement; current } let original = 1; let result = replace(original, 2);",
+    );
+}
+
+#[test]
+fn parameter_mutability_is_not_part_of_function_type_identity() {
+    assert_valid(
+        "fn replace(mut value: Int) -> Int { value = 2; value } fn apply(f: Fn(Int) -> Int) -> Int { f(1) } let result = apply(replace);",
+    );
+}
+
+#[test]
 fn signatures_are_independent_and_generic_references_instantiate_freshly() {
     assert_valid("let a = id(4); let b = id(true); fn id<T>(x: T) -> T { x }");
     assert_valid("fn recur(x: Int) -> Int { recur(x) }");

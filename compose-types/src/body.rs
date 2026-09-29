@@ -676,20 +676,14 @@ impl<'a, 'b> Body<'a, 'b> {
         };
         let callee = self.callee(call.callee(), call.span());
         let mut arguments = Vec::new();
-        let mut argument_access = Vec::new();
         let mut all_types_available = callee.type_for_check().is_some();
         let mut completes_normally = callee.completes_normally();
         for (index, arg) in call.args().items().enumerate() {
-            let (value, access) = match arg {
-                Arg::Pos(expr) => (self.expr(expr), self.access(expr)),
+            let value = match arg {
+                Arg::Pos(expr) => self.expr(expr),
                 Arg::Named(named) => {
                     self.expr(named.expr());
-                    (
-                        Completion::Value(
-                            self.error(arg.span(), "named arguments are not supported"),
-                        ),
-                        Access::Unavailable,
-                    )
+                    Completion::Value(self.error(arg.span(), "named arguments are not supported"))
                 }
             };
             completes_normally &= value.completes_normally();
@@ -698,7 +692,6 @@ impl<'a, 'b> Body<'a, 'b> {
                     ty: ty.clone(),
                     origin: self.file.origin(arg.span(), OriginKind::Argument { index }),
                 });
-                argument_access.push((access, arg.span()));
             } else {
                 all_types_available = false;
             }
@@ -708,18 +701,6 @@ impl<'a, 'b> Body<'a, 'b> {
         };
         if !all_types_available {
             return Completion::NoNormalValue;
-        }
-        if let Ty::Fn(parameters, _) = self.solver.head(callee_ty) {
-            for (parameter, (access, span)) in parameters.iter().zip(argument_access.iter()) {
-                if parameter.mutable && *access == Access::ReadOnly {
-                    let requirement = match parameter.name.as_deref() {
-                        Some("self") => "method receiver",
-                        Some(name) => name,
-                        None => "argument",
-                    };
-                    self.file.error(*span, format!("{requirement} requires a mutable binding"));
-                }
-            }
         }
         let ty = self.solver.call(
             callee_ty,
