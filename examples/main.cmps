@@ -1,2 +1,20 @@
-let x = foo(a c = d)
-let y = if true {"was true"} else {"was false"}
+fn map<T, U>(f: Fn(T) -> U, x: T) -> U {
+    f(x)
+}
+
+let  v = map(String::len, "hello");
+
+
+fn unreachable_branch(b: Bool) -> Int {
+    if ({return 4}) {
+        5
+    } else {
+        return 4;
+    }
+}
+
+fn unreachable() -> Int {
+    return 4;
+    let v = "hello";
+    v
+}

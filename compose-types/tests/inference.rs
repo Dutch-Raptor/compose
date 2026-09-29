@@ -75,25 +75,25 @@ fn conflict_blames_the_later_assignment_and_preserves_earlier_inference() {
 fn a_failed_function_match_rolls_back_nested_parameter_inference() {
     let mut body = TypeResolver::new();
     let element = body.fresh(origin(1));
-    let actual = Ty::function(vec![Ty::vector(element.clone())], Ty::Bool);
-    let expected = Ty::function(vec![Ty::vector(Ty::Int)], Ty::Unit);
+    let actual = Ty::function(vec![vector_type(element.clone())], Ty::Bool);
+    let expected = Ty::function(vec![vector_type(Ty::Int)], Ty::Unit);
     assert_eq!(
         body.equal(&expected, &actual, origin(2)),
         compose_types::Outcome::Conflicting
     );
     assert_eq!(
         body.equal(
-            &Ty::vector(element.clone()),
-            &Ty::vector(Ty::Bool),
+            &vector_type(element.clone()),
+            &vector_type(Ty::Bool),
             origin(3)
         ),
         compose_types::Outcome::Satisfied
     );
-    body.record_expression(ExprId::new(1), Ty::vector(element));
+    body.record_expression(ExprId::new(1), vector_type(element));
     let result = body.finish();
     assert_eq!(
         result.expression_types[&ExprId::new(1)],
-        Type::Vec(Box::new(Type::Bool))
+        vector_type(Type::Bool)
     );
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(
@@ -109,7 +109,7 @@ fn recursive_types_are_rejected_without_corrupting_later_inference() {
     let b = body.fresh(origin(2));
     body.equal(&a, &b, origin(3));
     assert_eq!(
-        body.equal(&b, &Ty::vector(a), origin(4)),
+        body.equal(&b, &vector_type(a), origin(4)),
         compose_types::Outcome::Conflicting
     );
     body.equal(&b, &Ty::Int, origin(5));
@@ -130,7 +130,7 @@ fn missing_types_are_owned_by_the_earliest_definition_without_equating_distinct_
     body.equal(&second, &first, origin(3));
     let independent = body.fresh(origin(90));
     body.record_expression(ExprId::new(1), Ty::function(vec![first], independent));
-    body.record_expression(ExprId::new(2), Ty::vector(second));
+    body.record_expression(ExprId::new(2), vector_type(second));
     let result = body.finish();
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(result.diagnostics.as_slice()[0].origin, origin(90));
@@ -142,7 +142,7 @@ fn missing_types_are_owned_by_the_earliest_definition_without_equating_distinct_
     let Type::Fn(parameters, ret) = &result.expression_types[&ExprId::new(1)] else {
         panic!("function shape lost")
     };
-    let Type::Unknown(parameter) = &parameters[0] else {
+    let Type::Unknown(parameter) = &parameters[0].ty else {
         panic!("expected unknown")
     };
     let Type::Unknown(ret) = ret.as_ref() else {
@@ -152,7 +152,7 @@ fn missing_types_are_owned_by_the_earliest_definition_without_equating_distinct_
     assert_eq!(parameter.causes(), ret.causes());
     assert_eq!(
         result.expression_types[&ExprId::new(2)],
-        Type::Vec(Box::new(parameters[0].clone()))
+        vector_type(parameters[0].ty.clone())
     );
 }
 
@@ -162,20 +162,20 @@ fn generic_references_are_fresh_but_a_bound_constructor_is_monomorphic() {
     let mut body = TypeResolver::new();
     body.declare(
         symbol(1),
-        Signature::new(vec![symbol(10)], vec![], Ty::vector(Ty::Param(symbol(10)))),
+        Signature::new(vec![symbol(10)], vec![], vector_type(Ty::Param(symbol(10)))),
     );
     let make = body.reference(symbol(1), &origin(1));
     body.bind_symbol(symbol(2), make.clone());
     let a = body.call(&make, &[], &origin(2));
     let b = body.call(&make, &[], &origin(3));
-    body.equal(&a, &Ty::vector(Ty::Int), origin(4));
+    body.equal(&a, &vector_type(Ty::Int), origin(4));
     assert_eq!(
-        body.equal(&b, &Ty::vector(Ty::Bool), origin(5)),
+        body.equal(&b, &vector_type(Ty::Bool), origin(5)),
         compose_types::Outcome::Conflicting
     );
     let independent = body.reference(symbol(1), &origin(6));
     let c = body.call(&independent, &[], &origin(7));
-    body.equal(&c, &Ty::vector(Ty::Bool), origin(8));
+    body.equal(&c, &vector_type(Ty::Bool), origin(8));
     // A wrong argument cannot erase the independently known return type.
     let value = body.call(
         &Ty::function(vec![Ty::Int], Ty::Int),
@@ -187,11 +187,11 @@ fn generic_references_are_fresh_but_a_bound_constructor_is_monomorphic() {
     assert_eq!(result.diagnostics.len(), 2);
     assert_eq!(
         result.binding_types[&symbol(2)],
-        Type::Fn(vec![], Box::new(Type::Vec(Box::new(Type::Int))))
+        Type::Fn(vec![], Box::new(vector_type(Type::Int)))
     );
     assert_eq!(
         result.expression_types[&ExprId::new(7)],
-        Type::Vec(Box::new(Type::Bool))
+        vector_type(Type::Bool)
     );
     assert_eq!(result.expression_types[&ExprId::new(10)], Type::Int);
 }
@@ -200,19 +200,19 @@ fn generic_references_are_fresh_but_a_bound_constructor_is_monomorphic() {
 fn unused_generic_bodies_are_checked_with_rigid_parameters() {
     use compose_types::Signature;
     let t = Ty::Param(symbol(20));
-    let signature = Signature::new(vec![symbol(20)], vec![], Ty::vector(t.clone()));
+    let signature = Signature::new(vec![symbol(20)], vec![], vector_type(t.clone()));
     let mut good = TypeResolver::for_function(&signature);
     let element = good.fresh(origin(1));
-    good.record_expression(ExprId::new(1), Ty::vector(element.clone()));
+    good.record_expression(ExprId::new(1), vector_type(element.clone()));
     assert_eq!(
-        good.check_return(&Ty::vector(element), origin(2)),
+        good.check_return(&vector_type(element), origin(2)),
         compose_types::Outcome::Satisfied
     );
     let result = good.finish();
     assert!(result.is_valid());
     assert_eq!(
         result.expression_types[&ExprId::new(1)],
-        Type::Vec(Box::new(Type::Param(symbol(20))))
+        vector_type(Type::Param(symbol(20)))
     );
     let mut bad = TypeResolver::for_function(&Signature::new(vec![symbol(20)], vec![], t));
     assert_eq!(
@@ -232,7 +232,9 @@ fn an_error_dependency_does_not_freeze_a_generic_result() {
         symbol(2),
         Signature::new(
             vec![symbol(10)],
-            vec![Ty::Param(symbol(10))],
+            vec![compose_typeinfo::FunctionParameter::positional(Ty::Param(
+                symbol(10),
+            ))],
             Ty::Param(symbol(10)),
         ),
     );
@@ -255,8 +257,8 @@ fn nested_unavailable_components_remain_inferable_in_either_constraint_order() {
         let mut body = TypeResolver::new();
         let unknown = body.call(&Ty::Bool, &[], &origin(1));
         let result = body.fresh(origin(2));
-        let partial = Ty::vector(Ty::vector(unknown));
-        let complete = Ty::vector(Ty::vector(Ty::Int));
+        let partial = vector_type(vector_type(unknown));
+        let complete = vector_type(vector_type(Ty::Int));
         let values = if unknown_first {
             [partial, complete]
         } else {
@@ -270,7 +272,7 @@ fn nested_unavailable_components_remain_inferable_in_either_constraint_order() {
         assert_eq!(result.diagnostics.len(), 1);
         assert_eq!(
             result.expression_types[&ExprId::new(2)],
-            Type::Vec(Box::new(Type::Vec(Box::new(Type::Int))))
+            vector_type(vector_type(Type::Int))
         );
         assert!(matches!(
             result.expression_types[&ExprId::new(1)],
@@ -427,8 +429,8 @@ fn unknown_branches_are_isolated_and_conditions_are_checked_independently() {
     for reverse in [false, true] {
         let mut body = TypeResolver::new();
         let unknown = body.call(&Ty::Bool, &[], &origin(1));
-        let partial = Branch::value(Ty::vector(unknown), origin(2));
-        let known = Branch::value(Ty::vector(Ty::Int), origin(3));
+        let partial = Branch::value(vector_type(unknown), origin(2));
+        let known = Branch::value(vector_type(Ty::Int), origin(3));
         let (then, otherwise) = if reverse {
             (known, partial)
         } else {
@@ -448,7 +450,7 @@ fn unknown_branches_are_isolated_and_conditions_are_checked_independently() {
         );
         assert_eq!(
             result.expression_types[&ExprId::new(5)],
-            Type::Vec(Box::new(Type::Int))
+            vector_type(Type::Int)
         );
     }
 }
@@ -458,20 +460,20 @@ fn early_and_final_returns_obey_the_same_constraint_precedence() {
     use compose_types::Signature;
     for early in [false, true] {
         let mut body =
-            TypeResolver::for_function(&Signature::new(vec![], vec![], Ty::vector(Ty::Bool)));
+            TypeResolver::for_function(&Signature::new(vec![], vec![], vector_type(Ty::Bool)));
         let element = body.fresh(origin(1));
         let mut ret = origin(2);
         ret.kind = OriginKind::Return;
         if early {
-            body.check_return(&Ty::vector(element.clone()), ret.clone());
+            body.check_return(&vector_type(element.clone()), ret.clone());
         }
         let mut push = origin(3);
         push.kind = OriginKind::Argument { index: 0 };
         body.equal(&element, &Ty::Int, push.clone());
         if !early {
-            body.check_return(&Ty::vector(element.clone()), ret.clone());
+            body.check_return(&vector_type(element.clone()), ret.clone());
         }
-        body.record_expression(ExprId::new(1), Ty::vector(element));
+        body.record_expression(ExprId::new(1), vector_type(element));
         let result = body.finish();
         assert_eq!(result.diagnostics.len(), 1);
         assert_eq!(
@@ -480,7 +482,7 @@ fn early_and_final_returns_obey_the_same_constraint_precedence() {
         );
         assert_eq!(
             result.expression_types[&ExprId::new(1)],
-            Type::Vec(Box::new(if early { Type::Bool } else { Type::Int }))
+            vector_type(if early { Type::Bool } else { Type::Int })
         );
     }
 }
@@ -488,10 +490,11 @@ fn early_and_final_returns_obey_the_same_constraint_precedence() {
 #[test]
 fn constructor_return_inference_and_cross_branch_inference_fill_blanks() {
     use compose_types::{Argument, Branch, Signature};
-    let mut body = TypeResolver::for_function(&Signature::new(vec![], vec![], Ty::vector(Ty::Int)));
+    let mut body =
+        TypeResolver::for_function(&Signature::new(vec![], vec![], vector_type(Ty::Int)));
     body.declare(
         symbol(1),
-        Signature::new(vec![symbol(10)], vec![], Ty::vector(Ty::Param(symbol(10)))),
+        Signature::new(vec![symbol(10)], vec![], vector_type(Ty::Param(symbol(10)))),
     );
     let constructor = body.reference(symbol(1), &origin(1));
     let vector = body.call(&constructor, &[], &origin(2));
@@ -499,19 +502,19 @@ fn constructor_return_inference_and_cross_branch_inference_fill_blanks() {
     let element = body.fresh(origin(4));
     body.if_expression(
         Argument::new(Ty::Bool, origin(5)),
-        Branch::value(Ty::vector(element), origin(6)),
-        Some(Branch::value(Ty::vector(Ty::Bool), origin(7))),
+        Branch::value(vector_type(element), origin(6)),
+        Some(Branch::value(vector_type(Ty::Bool), origin(7))),
         &origin(8),
     );
     let result = body.finish();
     assert!(result.is_valid());
     assert_eq!(
         result.expression_types[&ExprId::new(2)],
-        Type::Vec(Box::new(Type::Int))
+        vector_type(Type::Int)
     );
     assert_eq!(
         result.expression_types[&ExprId::new(8)],
-        Type::Vec(Box::new(Type::Bool))
+        vector_type(Type::Bool)
     );
 }
 
@@ -521,20 +524,20 @@ fn ordinary_calls_establish_types_in_order_and_keep_successful_arguments() {
     let mut body = TypeResolver::new();
     let element = body.fresh(origin(1));
     let callee = Ty::function(
-        vec![Ty::vector(element.clone()), element, Ty::Int],
+        vec![vector_type(element.clone()), element, Ty::Int],
         Ty::Unit,
     );
     let vector = body.fresh(origin(2));
     body.call(
         &callee,
         &[
-            Argument::new(Ty::vector(vector.clone()), origin(3)),
+            Argument::new(vector_type(vector.clone()), origin(3)),
             Argument::new(Ty::Int, origin(4)),
             Argument::new(Ty::Bool, origin(5)),
         ],
         &origin(6),
     );
-    body.record_expression(ExprId::new(2), Ty::vector(vector));
+    body.record_expression(ExprId::new(2), vector_type(vector));
     let result = body.finish();
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(
@@ -543,7 +546,7 @@ fn ordinary_calls_establish_types_in_order_and_keep_successful_arguments() {
     );
     assert_eq!(
         result.expression_types[&ExprId::new(2)],
-        Type::Vec(Box::new(Type::Int))
+        vector_type(Type::Int)
     );
 }
 
@@ -556,8 +559,10 @@ fn unresolved_error_dependencies_propagate_without_annotation_cascades() {
         symbol(1),
         Signature::new(
             vec![symbol(2)],
-            vec![Ty::Param(symbol(2))],
-            Ty::vector(Ty::Param(symbol(2))),
+            vec![compose_typeinfo::FunctionParameter::positional(Ty::Param(
+                symbol(2),
+            ))],
+            vector_type(Ty::Param(symbol(2))),
         ),
     );
     let wrap = body.reference(symbol(1), &origin(2));
@@ -566,13 +571,13 @@ fn unresolved_error_dependencies_propagate_without_annotation_cascades() {
     body.call(&wrap, &[Argument::new(first, origin(6))], &origin(7));
     let result = body.finish();
     assert_eq!(result.diagnostics.len(), 1);
-    let Type::Vec(outer) = &result.expression_types[&ExprId::new(7)] else {
+    let Type::App(_, outer) = &result.expression_types[&ExprId::new(7)] else {
         panic!("outer shape lost")
     };
-    let Type::Vec(inner) = outer.as_ref() else {
+    let Type::App(_, inner) = &outer[0] else {
         panic!("inner shape lost")
     };
-    let Type::Unknown(hole) = inner.as_ref() else {
+    let Type::Unknown(hole) = &inner[0] else {
         panic!("missing hole")
     };
     assert_eq!(hole.causes(), &[result.diagnostics.as_slice()[0].id]);
@@ -653,7 +658,7 @@ fn signatures_cannot_depend_on_body_inference() {
     let variable = body.fresh(origin(1));
     body.declare(
         symbol(1),
-        compose_types::Signature::new(vec![], vec![], Ty::vector(variable)),
+        compose_types::Signature::new(vec![], vec![], vector_type(variable)),
     );
 }
 
@@ -706,7 +711,7 @@ fn rejected_function_value_leaves_its_hole_unresolved_at_the_definition() {
     let Type::Fn(parameters, ret) = &result.binding_types[&symbol(1)] else {
         panic!("function structure should survive");
     };
-    assert!(matches!(parameters[0], Type::Unknown(_)));
+    assert!(matches!(parameters[0].ty, Type::Unknown(_)));
     assert_eq!(**ret, Type::Bool);
     assert_eq!(result.expression_types[&ExprId::new(3)], Type::Int);
 }
@@ -719,7 +724,10 @@ fn a_generic_apply_body_checks_without_concrete_usages() {
     let function = Ty::function(vec![t.clone()], u.clone());
     let signature = Signature::new(
         vec![symbol(1), symbol(2)],
-        vec![function.clone(), t.clone()],
+        vec![
+            compose_typeinfo::FunctionParameter::positional(function.clone()),
+            compose_typeinfo::FunctionParameter::positional(t.clone()),
+        ],
         u,
     );
     let mut body = TypeResolver::for_function(&signature);
@@ -772,16 +780,50 @@ fn imported_errors_keep_the_original_cause_without_body_diagnostic_cascades() {
     let unknown = body.import_error(cause, origin(2));
     let slot = body.fresh(origin(3));
     body.equal(&slot, &unknown, origin(4));
-    body.bind_symbol(symbol(1), Ty::vector(slot));
+    body.bind_symbol(symbol(1), vector_type(slot));
     let result = body.finish();
     assert!(!result.is_valid());
     assert!(result.diagnostics.is_empty());
     assert!(result.external_errors.contains(&cause));
-    let Type::Vec(element) = &result.binding_types[&symbol(1)] else {
+    let Type::App(_, element) = &result.binding_types[&symbol(1)] else {
         unreachable!()
     };
-    let Type::Unknown(hole) = element.as_ref() else {
+    let Type::Unknown(hole) = &element[0] else {
         unreachable!()
     };
     assert_eq!(hole.causes(), &[cause]);
+}
+
+fn vector_type<V, E>(
+    element: compose_typeinfo::TypeExpr<V, E>,
+) -> compose_typeinfo::TypeExpr<V, E> {
+    compose_typeinfo::TypeExpr::app(<compose_library::foundations::types::VecValue as compose_library::foundations::types::NativeType>::identity(), vec![element])
+}
+
+#[test]
+fn nominal_arguments_share_inference_without_equating_distinct_declarations() {
+    use compose_types::Outcome;
+    let pair = compose_typeinfo::TypeName::new("Pair");
+    let other = compose_typeinfo::TypeName::new("Pair");
+    let mut body = TypeResolver::new();
+    let a = body.fresh(origin(1));
+    let b = body.fresh(origin(2));
+    let actual = Ty::App(pair.clone(), vec![a.clone(), b.clone()]);
+    assert_eq!(
+        body.equal(&Ty::App(other, vec![Ty::Int, Ty::Bool]), &actual, origin(3)),
+        Outcome::Conflicting
+    );
+    assert_eq!(
+        body.equal(
+            &Ty::App(pair.clone(), vec![Ty::Int, Ty::Bool]),
+            &actual,
+            origin(4)
+        ),
+        Outcome::Satisfied
+    );
+    body.record_expression(ExprId::new(5), actual);
+    assert_eq!(
+        body.finish().expression_types[&ExprId::new(5)],
+        Type::App(pair, vec![Type::Int, Type::Bool])
+    );
 }

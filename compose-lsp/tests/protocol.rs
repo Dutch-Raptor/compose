@@ -133,7 +133,7 @@ fn live_diagnostics_quick_fix_and_close() {
     assert_eq!(action["kind"], "quickfix");
     let edit = &action["edit"]["documentChanges"][0];
     assert_eq!(edit["textDocument"]["version"], 1);
-    assert_eq!(edit["edits"][0]["newText"], "let value = 1 ;");
+    assert_eq!(edit["edits"][0]["newText"], "let value = 1;");
     client.notify("textDocument/didChange", json!({
         "textDocument": {"uri": URI, "version": 2},
         "contentChanges": [{"range": edit["edits"][0]["range"], "text": edit["edits"][0]["newText"]}]

@@ -14,6 +14,14 @@ impl From<NonZeroU64> for SymbolId {
 }
 
 impl SymbolId {
+    /// Fresh binder for a native declaration, disjoint from resolver-local symbols.
+    pub fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 63);
+        Self(
+            NonZeroU64::new(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                .expect("symbol space exhausted"),
+        )
+    }
     pub fn new(id: u64) -> Option<Self> {
         NonZeroU64::new(id).map(Self)
     }

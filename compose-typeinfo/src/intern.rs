@@ -29,32 +29,34 @@ impl fmt::Display for Name {
     }
 }
 
-/// A resolver-agnostic name for a concrete type: Array, Option, MyStruct, etc.
+/// A nominal identity with a display spelling; cloning preserves identity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TypeName(Name);
+pub struct TypeName {
+    /// Process-local identity, independent of the display name.
+    identity: u64,
+    /// Diagnostic spelling; never used alone to establish type equality.
+    name: Name,
+}
 
 impl TypeName {
-    /// Construct a standard-library/runtime type name.
+    /// Allocate a fresh identity, even when another type has the same spelling.
     pub fn new(name: impl Into<EcoString>) -> Self {
-        Self::std(name)
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            identity: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            name: Name::std(name),
+        }
     }
 
-    pub fn source(symbol: SymbolId) -> Self {
-        Self(Name::source(symbol))
-    }
-
-    pub fn std(name: impl Into<EcoString>) -> Self {
-        Self(Name::std(name))
-    }
-
+    /// Borrow the display name associated with this identity.
     pub fn name(&self) -> &Name {
-        &self.0
+        &self.name
     }
 }
 
 impl fmt::Display for TypeName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        write!(f, "{}", self.name)
     }
 }
 
@@ -76,6 +78,7 @@ impl InterfaceName {
         Self(Name::std(name))
     }
 
+    /// Borrow the display name associated with this identity.
     pub fn name(&self) -> &Name {
         &self.0
     }

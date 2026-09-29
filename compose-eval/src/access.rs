@@ -41,7 +41,7 @@ impl Access for ast::IndexAccess<'_> {
         let target = self.target().access(vm)?;
 
         match target {
-            Value::Array(arr) => {
+            Value::Vec(arr) => {
                 let index_as_int = index.cast::<usize>().at(index_span)?;
 
                 // We use `heap_ref()` to extract the underlying heap reference without

@@ -30,7 +30,14 @@ pub fn parse_type(p: &mut Parser) {
         let parameters = p.marker();
         p.eat();
         while !p.current().is_terminator() {
+            let parameter = p.marker();
+            p.eat_if(SyntaxKind::MutKW);
+            if p.at(SyntaxKind::Ident) && p.peek_at(SyntaxKind::Colon) {
+                p.eat();
+                p.expect(SyntaxKind::Colon);
+            }
             parse_type(p);
+            p.wrap(parameter, SyntaxKind::FunctionTypeParameter);
             if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
                 p.insert_error_before("expected a comma between function parameter types");
             }

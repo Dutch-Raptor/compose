@@ -4,7 +4,7 @@ mod trigger;
 use crate::Value;
 use crate::gc::trigger::{GcTriggerPolicy, SimplePolicy};
 use compose_library::foundations::iterator::Iter;
-use compose_library::foundations::types::{Array, Map};
+use compose_library::foundations::types::{Map, Vector};
 use compose_library::gc::trigger::GcData;
 use slotmap::{SlotMap, new_key_type};
 use std::fmt::Debug;
@@ -265,7 +265,7 @@ impl Trace for Value {
             Value::Type(ty) => ty.visit_refs(f),
             Value::Iterator(i) => i.visit_refs(f),
             Value::Box(b) => f(b.key()),
-            Value::Array(a) => a.visit_refs(f),
+            Value::Vec(a) => a.visit_refs(f),
             Value::Range(r) => r.visit_refs(f),
             Value::Map(m) => m.visit_refs(f),
             Value::Module(m) => m.visit_refs(f),
@@ -301,7 +301,7 @@ use crate::diag::StrResult;
 
 impl_heap_obj!(Value, Value);
 impl_heap_obj!(Iter, Iter);
-impl_heap_obj!(Array, Array);
+impl_heap_obj!(Vector, Vector);
 impl_heap_obj!(Map, Map);
 
 heap_enum! {
@@ -309,7 +309,7 @@ heap_enum! {
     pub enum HeapItem {
         Value(Value),
         Iter(Iter),
-        Array(Array),
+        Vector(Vector),
         Map(Map)
     }
 }

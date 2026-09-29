@@ -44,7 +44,7 @@ fn predicate_hint(value: &Value) -> Option<&'static str> {
     match value {
         Value::Int(_) => Some("did you mean to write a comparison like `x == 1` or `x > 1`?"),
         Value::Str(_) => Some("did you mean to compare it, like `x == \"hello\"`?"),
-        Value::Array(_) => {
+        Value::Vec(_) => {
             Some("did you mean to check the contents, e.g., `x.contains(...)` or `x.len() > 0`?")
         }
         _ => None,

@@ -186,22 +186,22 @@ compose_doc! {
 
     ### 6️⃣ Loops as Expressions
 
-    Both `while` and `for` loops can also be used as expressions. You can return a value from a loop using `break`:
+    Both `while` and `for` evaluate to `unit`. Use a bare `break` to exit early and
+    update a surrounding binding when you need to retain a result:
 
     ```compose
-    let result = {
-        let mut i = 0;
-        while (true) {
-            if (i == 5) {
-                break i * 2; // returns 10
-            };
-            i = i + 1;
+    let mut result = 0;
+    let mut i = 0;
+    let completed = while (true) {
+        if (i == 5) {
+            result = i * 2;
+            break;
         };
+        i = i + 1;
     };
     assert::eq(result, 10);
+    assert::eq(completed, ());
     ```
-
-    If no `break` with value occurs, the result of the loop is `unit`.
 
     ---
 
@@ -239,7 +239,7 @@ compose_doc! {
     | Function call      | ✅                 | `add(1, 2)`                        |
     | Block `{ ... }`    | ✅                 | `{ let x = 2; x + 1 }`             |
     | `if`/`else`        | ✅                 | `if (x > 0) { "yes" } else { "no" }` |
-    | `while` / `for`    | ✅ via `break`     | `while (cond) { break 5; }`          |
+    | `while` / `for`    | Unit only          | `while (cond) { break; }`            |
     | Closure            | ✅                 | `(x) => x + 1`                     |
 
     In Compose, the idea is simple: **if it does something, it probably returns something too.**

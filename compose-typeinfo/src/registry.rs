@@ -1,85 +1,726 @@
-use crate::{InterfaceName, InterfaceTable, Ty, TypeName};
-use ecow::EcoString;
-use std::collections::HashMap;
+//! Validated declarations supplied by a library, independent of runtime backing.
+use crate::semantic::DeclaredType;
+use crate::{CallableSignature, DefinitionKind, Receiver, SymbolId, TypeDefinition, TypeName};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
+
+/// A library export pairing a declaration with its annotation template.
+#[derive(Debug, Clone)]
+pub struct RegisteredType {
+    definition: TypeDefinition,
+    ty: DeclaredType,
+}
+
+impl RegisteredType {
+    /// The nominal shape and checked members of this export.
+    #[must_use]
+    pub const fn definition(&self) -> &TypeDefinition {
+        &self.definition
+    }
+
+    /// The type expression produced when this export appears in an annotation.
+    #[must_use]
+    pub const fn ty(&self) -> &DeclaredType {
+        &self.ty
+    }
+}
+
+/// One location inside a declaration, from its export toward the invalid leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclarationPath {
+    /// The annotation template exported for a type name.
+    TypeTemplate,
+    /// A generic binder by declaration order.
+    TypeParameter(usize),
+    /// A struct or variant field.
+    Field(String),
+    /// An enum variant.
+    Variant(String),
+    /// A declared method.
+    Method(String),
+    /// A callable parameter by declaration order.
+    Parameter(usize),
+    /// A callable result.
+    Result,
+    /// A nominal type argument.
+    TypeArgument(usize),
+    /// The temporary collection-literal and iteration intrinsic.
+    VectorIntrinsic,
+}
+
+/// Why a library declaration could not be made safe for checker consumption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclarationErrorKind {
+    /// Two declarations use the same source-visible export name.
+    DuplicateExport,
+    /// Two exported types reuse one nominal identity.
+    DuplicateTypeIdentity,
+    /// A generic binder identity occurs more than once in one binder list.
+    DuplicateBinder,
+    /// Two generic binders have the same source-visible spelling.
+    DuplicateBinderName(String),
+    /// A type refers to a generic binder outside its declaration scope.
+    UnboundParameter(SymbolId),
+    /// A nominal application refers to no definition in this registry.
+    UnknownType(TypeName),
+    /// A nominal application supplies the wrong number of arguments.
+    WrongTypeArity {
+        /// Number of parameters declared by the nominal definition.
+        expected: usize,
+        /// Number of arguments supplied by the application.
+        actual: usize,
+    },
+    /// Two fields in the same record or variant have the same name.
+    DuplicateField(String),
+    /// Two variants in the same enum have the same name.
+    DuplicateVariant(String),
+    /// Two methods on the same type have the same name.
+    DuplicateMethod(String),
+    /// An instance method has no first receiver parameter.
+    MissingReceiver,
+    /// An instance method's first parameter is not the registered owner type.
+    ReceiverOwnerMismatch,
+    /// Receiver access disagrees with the first parameter's mutable-place requirement.
+    ReceiverMutabilityMismatch,
+    /// A type export's annotation template does not describe its definition.
+    TypeTemplateMismatch,
+    /// The configured Vec intrinsic does not identify a registered nominal type.
+    InvalidVectorIntrinsic,
+}
+
+/// A structured, source-independent declaration failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclarationError {
+    /// Source-visible export containing the failure.
+    pub export: String,
+    /// Structural route from the export to the invalid declaration part.
+    pub path: Vec<DeclarationPath>,
+    /// Machine-readable reason for rejection.
+    pub kind: DeclarationErrorKind,
+}
+
+impl fmt::Display for DeclarationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid declaration `{}`", self.export)?;
+        for part in &self.path {
+            match part {
+                DeclarationPath::TypeTemplate => f.write_str(" type template")?,
+                DeclarationPath::TypeParameter(index) => write!(f, " type parameter {index}")?,
+                DeclarationPath::Field(name) => write!(f, " field `{name}`")?,
+                DeclarationPath::Variant(name) => write!(f, " variant `{name}`")?,
+                DeclarationPath::Method(name) => write!(f, " method `{name}`")?,
+                DeclarationPath::Parameter(index) => write!(f, " parameter {index}")?,
+                DeclarationPath::Result => f.write_str(" result")?,
+                DeclarationPath::TypeArgument(index) => write!(f, " type argument {index}")?,
+                DeclarationPath::VectorIntrinsic => f.write_str(" Vec intrinsic")?,
+            }
+        }
+        f.write_str(": ")?;
+        match &self.kind {
+            DeclarationErrorKind::DuplicateExport => f.write_str("duplicate export"),
+            DeclarationErrorKind::DuplicateTypeIdentity => {
+                f.write_str("nominal identity is already exported")
+            }
+            DeclarationErrorKind::DuplicateBinder => f.write_str("duplicate generic binder"),
+            DeclarationErrorKind::DuplicateBinderName(name) => {
+                write!(f, "duplicate generic binder name `{name}`")
+            }
+            DeclarationErrorKind::UnboundParameter(parameter) => {
+                write!(f, "generic parameter {parameter:?} is not in scope")
+            }
+            DeclarationErrorKind::UnknownType(identity) => {
+                write!(f, "unknown nominal type `{identity}`")
+            }
+            DeclarationErrorKind::WrongTypeArity { expected, actual } => {
+                write!(f, "expected {expected} type arguments, found {actual}")
+            }
+            DeclarationErrorKind::DuplicateField(name) => write!(f, "duplicate field `{name}`"),
+            DeclarationErrorKind::DuplicateVariant(name) => {
+                write!(f, "duplicate variant `{name}`")
+            }
+            DeclarationErrorKind::DuplicateMethod(name) => {
+                write!(f, "duplicate method `{name}`")
+            }
+            DeclarationErrorKind::MissingReceiver => f.write_str("instance method has no receiver"),
+            DeclarationErrorKind::ReceiverOwnerMismatch => {
+                f.write_str("receiver does not have the enclosing type")
+            }
+            DeclarationErrorKind::ReceiverMutabilityMismatch => {
+                f.write_str("receiver mutability does not match its access mode")
+            }
+            DeclarationErrorKind::TypeTemplateMismatch => {
+                f.write_str("annotation template does not describe this type")
+            }
+            DeclarationErrorKind::InvalidVectorIntrinsic => {
+                f.write_str("Vec intrinsic is not a registered unary nominal type")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DeclarationError {}
 
 #[derive(Debug, Clone)]
-pub struct FunctionInfo {
-    pub name: EcoString,
-    pub ty: Ty,
+struct TypeDraft {
+    name: String,
+    definition: TypeDefinition,
+    ty: DeclaredType,
 }
 
 #[derive(Debug, Clone)]
-pub struct MethodInfo {
-    pub name: EcoString,
-    pub receiver: Ty,
-    pub ty: Ty,
-    pub mutates_self: bool,
+struct FunctionDraft {
+    name: String,
+    signature: CallableSignature,
 }
 
-#[derive(Debug, Clone)]
-pub struct FieldInfo {
-    pub name: EcoString,
-    pub ty: Ty,
+/// Collect declarations in any order, then validate and link them atomically.
+#[derive(Debug, Clone, Default)]
+pub struct TypeInfoBuilder {
+    types: Vec<TypeDraft>,
+    functions: Vec<FunctionDraft>,
+    vector: Option<TypeName>,
 }
 
-#[derive(Debug, Clone)]
-pub struct InterfaceInfo {
-    pub name: InterfaceName,
-    pub methods: Vec<MethodInfo>,
+impl TypeInfoBuilder {
+    /// Start an empty declaration set.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            types: Vec::new(),
+            functions: Vec::new(),
+            vector: None,
+        }
+    }
+
+    /// Add a type draft. Validation is deferred so recursive declarations are possible.
+    pub fn add_type(
+        &mut self,
+        name: impl Into<String>,
+        definition: TypeDefinition,
+        ty: DeclaredType,
+    ) {
+        self.types.push(TypeDraft {
+            name: name.into(),
+            definition,
+            ty,
+        });
+    }
+
+    /// Add a free-function draft.
+    pub fn add_function(&mut self, name: impl Into<String>, signature: CallableSignature) {
+        self.functions.push(FunctionDraft {
+            name: name.into(),
+            signature,
+        });
+    }
+
+    /// Select the temporary nominal Vec identity used by literals and `for`.
+    pub fn set_vector(&mut self, identity: TypeName) {
+        self.vector = Some(identity);
+    }
+
+    /// Validate the complete graph and expose it through an immutable registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns every declaration error found after names and identities have been
+    /// indexed. No partial registry is produced.
+    pub fn finish(self) -> Result<TypeInfoRegistry, Vec<DeclarationError>> {
+        let mut errors = Vec::new();
+        let mut exports = BTreeSet::new();
+        let mut identities = HashMap::new();
+
+        for draft in &self.types {
+            if !exports.insert(draft.name.clone()) {
+                errors.push(error(&draft.name, DeclarationErrorKind::DuplicateExport));
+            }
+            if identities
+                .insert(
+                    draft.definition.identity.clone(),
+                    draft.definition.parameters.len(),
+                )
+                .is_some()
+            {
+                errors.push(error(
+                    &draft.name,
+                    DeclarationErrorKind::DuplicateTypeIdentity,
+                ));
+            }
+        }
+        for draft in &self.functions {
+            if !exports.insert(draft.name.clone()) {
+                errors.push(error(&draft.name, DeclarationErrorKind::DuplicateExport));
+            }
+        }
+
+        for draft in &self.types {
+            validate_type_draft(draft, &identities, &mut errors);
+        }
+        for draft in &self.functions {
+            validate_signature(
+                &draft.name,
+                &draft.signature,
+                &HashSet::new(),
+                &identities,
+                &mut Vec::new(),
+                &mut errors,
+            );
+        }
+        if let Some(vector) = self
+            .vector
+            .as_ref()
+            .filter(|vector| identities.get(*vector) != Some(&1))
+        {
+            errors.push(DeclarationError {
+                export: vector.to_string(),
+                path: vec![DeclarationPath::VectorIntrinsic],
+                kind: DeclarationErrorKind::InvalidVectorIntrinsic,
+            });
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        Ok(TypeInfoRegistry {
+            types: self
+                .types
+                .into_iter()
+                .map(|draft| {
+                    (
+                        draft.name,
+                        RegisteredType {
+                            definition: draft.definition,
+                            ty: draft.ty,
+                        },
+                    )
+                })
+                .collect(),
+            functions: self
+                .functions
+                .into_iter()
+                .map(|draft| (draft.name, draft.signature))
+                .collect(),
+            vector: self.vector,
+        })
+    }
 }
 
+/// The checked surface supplied by a World's replaceable library.
+///
+/// Instances can only be produced by validating a complete [`TypeInfoBuilder`].
 #[derive(Debug, Clone, Default)]
 pub struct TypeInfoRegistry {
-    functions: HashMap<EcoString, FunctionInfo>,
-    methods: HashMap<TypeName, Vec<MethodInfo>>,
-    fields: HashMap<TypeName, Vec<FieldInfo>>,
-    interfaces: HashMap<InterfaceName, InterfaceInfo>,
-    interface_table: InterfaceTable,
+    types: BTreeMap<String, RegisteredType>,
+    functions: BTreeMap<String, CallableSignature>,
+    vector: Option<TypeName>,
 }
 
 impl TypeInfoRegistry {
-    pub fn register_function(&mut self, name: impl Into<EcoString>, ty: Ty) {
-        let name = name.into();
-        self.functions
-            .insert(name.clone(), FunctionInfo { name, ty });
+    /// Create a builder pre-populated from this valid registry.
+    #[must_use]
+    pub fn to_builder(&self) -> TypeInfoBuilder {
+        TypeInfoBuilder {
+            types: self
+                .types
+                .iter()
+                .map(|(name, registered)| TypeDraft {
+                    name: name.clone(),
+                    definition: registered.definition.clone(),
+                    ty: registered.ty.clone(),
+                })
+                .collect(),
+            functions: self
+                .functions
+                .iter()
+                .map(|(name, signature)| FunctionDraft {
+                    name: name.clone(),
+                    signature: signature.clone(),
+                })
+                .collect(),
+            vector: self.vector.clone(),
+        }
     }
 
-    pub fn function(&self, name: &str) -> Option<&FunctionInfo> {
+    /// Type exports in deterministic source-name order.
+    pub fn types(&self) -> impl Iterator<Item = (&str, &RegisteredType)> {
+        self.types
+            .iter()
+            .map(|(name, registered)| (name.as_str(), registered))
+    }
+
+    /// Free-function exports in deterministic source-name order.
+    pub fn functions(&self) -> impl Iterator<Item = (&str, &CallableSignature)> {
+        self.functions
+            .iter()
+            .map(|(name, signature)| (name.as_str(), signature))
+    }
+
+    /// Look up one type export.
+    #[must_use]
+    pub fn type_by_name(&self, name: &str) -> Option<&RegisteredType> {
+        self.types.get(name)
+    }
+
+    /// Look up one free-function export.
+    #[must_use]
+    pub fn function(&self, name: &str) -> Option<&CallableSignature> {
         self.functions.get(name)
     }
 
-    pub fn register_method(&mut self, type_name: TypeName, method: MethodInfo) {
-        self.methods.entry(type_name).or_default().push(method);
+    /// Temporary identity used for Vec literals and Vec-only iteration.
+    #[must_use]
+    pub const fn vector(&self) -> Option<&TypeName> {
+        self.vector.as_ref()
     }
 
-    pub fn methods(&self, type_name: &TypeName) -> &[MethodInfo] {
-        self.methods
-            .get(type_name)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+    /// Atomically add a type to an existing valid registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns all errors in the combined declaration graph. On failure, this
+    /// registry is unchanged.
+    pub fn register_type(
+        &mut self,
+        name: impl Into<String>,
+        definition: TypeDefinition,
+        ty: DeclaredType,
+    ) -> Result<(), Vec<DeclarationError>> {
+        let mut builder = self.to_builder();
+        builder.add_type(name, definition, ty);
+        *self = builder.finish()?;
+        Ok(())
     }
 
-    pub fn register_field(&mut self, type_name: TypeName, field: FieldInfo) {
-        self.fields.entry(type_name).or_default().push(field);
+    /// Atomically add a free function to an existing valid registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns all errors in the combined declaration graph. On failure, this
+    /// registry is unchanged.
+    pub fn register_function(
+        &mut self,
+        name: impl Into<String>,
+        signature: CallableSignature,
+    ) -> Result<(), Vec<DeclarationError>> {
+        let mut builder = self.to_builder();
+        builder.add_function(name, signature);
+        *self = builder.finish()?;
+        Ok(())
+    }
+}
+
+fn error(export: &str, kind: DeclarationErrorKind) -> DeclarationError {
+    DeclarationError {
+        export: export.into(),
+        path: Vec::new(),
+        kind,
+    }
+}
+
+fn validate_type_draft(
+    draft: &TypeDraft,
+    identities: &HashMap<TypeName, usize>,
+    errors: &mut Vec<DeclarationError>,
+) {
+    let owner_scope = validate_binder_ids(&draft.name, &draft.definition.parameters, &[], errors);
+
+    let template_ok = match &draft.ty {
+        DeclaredType::App(identity, arguments) => {
+            identity == &draft.definition.identity
+                && arguments.len() == draft.definition.parameters.len()
+                && arguments
+                    .iter()
+                    .zip(&draft.definition.parameters)
+                    .all(|(argument, parameter)| {
+                        matches!(argument, DeclaredType::Param(id) if id == parameter)
+                    })
+        }
+        DeclaredType::Int | DeclaredType::Bool | DeclaredType::Str | DeclaredType::Unit => {
+            draft.definition.parameters.is_empty()
+                && matches!(draft.definition.kind, DefinitionKind::Native)
+        }
+        _ => false,
+    };
+    if !template_ok {
+        errors.push(DeclarationError {
+            export: draft.name.clone(),
+            path: vec![DeclarationPath::TypeTemplate],
+            kind: DeclarationErrorKind::TypeTemplateMismatch,
+        });
+    }
+    validate_type(
+        &draft.name,
+        &draft.ty,
+        &owner_scope,
+        identities,
+        &mut vec![DeclarationPath::TypeTemplate],
+        errors,
+    );
+
+    match &draft.definition.kind {
+        DefinitionKind::Native => {}
+        DefinitionKind::Struct(fields) => validate_fields(
+            &draft.name,
+            fields,
+            &owner_scope,
+            identities,
+            &mut Vec::new(),
+            errors,
+        ),
+        DefinitionKind::Enum(variants) => {
+            let mut names = BTreeSet::new();
+            for variant in variants {
+                let mut path = vec![DeclarationPath::Variant(variant.name.clone())];
+                if !names.insert(&variant.name) {
+                    errors.push(DeclarationError {
+                        export: draft.name.clone(),
+                        path: path.clone(),
+                        kind: DeclarationErrorKind::DuplicateVariant(variant.name.clone()),
+                    });
+                }
+                validate_fields(
+                    &draft.name,
+                    &variant.fields,
+                    &owner_scope,
+                    identities,
+                    &mut path,
+                    errors,
+                );
+            }
+        }
     }
 
-    pub fn fields(&self, type_name: &TypeName) -> &[FieldInfo] {
-        self.fields.get(type_name).map(Vec::as_slice).unwrap_or(&[])
+    let mut methods = BTreeSet::new();
+    for method in &draft.definition.methods {
+        let mut path = vec![DeclarationPath::Method(method.name.clone())];
+        if !methods.insert(&method.name) {
+            errors.push(DeclarationError {
+                export: draft.name.clone(),
+                path: path.clone(),
+                kind: DeclarationErrorKind::DuplicateMethod(method.name.clone()),
+            });
+        }
+        validate_signature(
+            &draft.name,
+            &method.signature,
+            &HashSet::new(),
+            identities,
+            &mut path,
+            errors,
+        );
+        validate_receiver(draft, method.receiver, &method.signature, &path, errors);
     }
+}
 
-    pub fn register_interface(&mut self, interface: InterfaceInfo) {
-        self.interfaces.insert(interface.name.clone(), interface);
+fn validate_fields(
+    export: &str,
+    fields: &[crate::FieldDefinition],
+    scope: &HashSet<SymbolId>,
+    identities: &HashMap<TypeName, usize>,
+    path: &mut Vec<DeclarationPath>,
+    errors: &mut Vec<DeclarationError>,
+) {
+    let mut names = BTreeSet::new();
+    for field in fields {
+        path.push(DeclarationPath::Field(field.name.clone()));
+        if !names.insert(&field.name) {
+            errors.push(DeclarationError {
+                export: export.into(),
+                path: path.clone(),
+                kind: DeclarationErrorKind::DuplicateField(field.name.clone()),
+            });
+        }
+        validate_type(export, &field.ty, scope, identities, path, errors);
+        path.pop();
     }
+}
 
-    pub fn interface(&self, name: &InterfaceName) -> Option<&InterfaceInfo> {
-        self.interfaces.get(name)
+fn validate_signature(
+    export: &str,
+    signature: &CallableSignature,
+    enclosing: &HashSet<SymbolId>,
+    identities: &HashMap<TypeName, usize>,
+    path: &mut Vec<DeclarationPath>,
+    errors: &mut Vec<DeclarationError>,
+) {
+    let ids: Vec<_> = signature
+        .type_parameters
+        .iter()
+        .map(|parameter| parameter.id)
+        .collect();
+    let mut scope = enclosing.clone();
+    scope.extend(validate_binder_ids(export, &ids, path, errors));
+    let mut names = BTreeSet::new();
+    for (index, parameter) in signature.type_parameters.iter().enumerate() {
+        if !names.insert(&parameter.name) {
+            let mut parameter_path = path.clone();
+            parameter_path.push(DeclarationPath::TypeParameter(index));
+            errors.push(DeclarationError {
+                export: export.into(),
+                path: parameter_path,
+                kind: DeclarationErrorKind::DuplicateBinderName(parameter.name.clone()),
+            });
+        }
     }
-
-    pub fn interface_table(&self) -> &InterfaceTable {
-        &self.interface_table
+    for (index, parameter) in signature.parameters.iter().enumerate() {
+        path.push(DeclarationPath::Parameter(index));
+        validate_type(export, &parameter.ty, &scope, identities, path, errors);
+        path.pop();
     }
+    path.push(DeclarationPath::Result);
+    validate_type(export, &signature.result, &scope, identities, path, errors);
+    path.pop();
+}
 
-    pub fn interface_table_mut(&mut self) -> &mut InterfaceTable {
-        &mut self.interface_table
+fn validate_binder_ids(
+    export: &str,
+    ids: &[SymbolId],
+    path: &[DeclarationPath],
+    errors: &mut Vec<DeclarationError>,
+) -> HashSet<SymbolId> {
+    let mut scope = HashSet::new();
+    for (index, id) in ids.iter().copied().enumerate() {
+        if !scope.insert(id) {
+            let mut binder_path = path.to_vec();
+            binder_path.push(DeclarationPath::TypeParameter(index));
+            errors.push(DeclarationError {
+                export: export.into(),
+                path: binder_path,
+                kind: DeclarationErrorKind::DuplicateBinder,
+            });
+        }
+    }
+    scope
+}
+
+fn validate_type(
+    export: &str,
+    ty: &DeclaredType,
+    scope: &HashSet<SymbolId>,
+    identities: &HashMap<TypeName, usize>,
+    path: &mut Vec<DeclarationPath>,
+    errors: &mut Vec<DeclarationError>,
+) {
+    match ty {
+        DeclaredType::Int | DeclaredType::Bool | DeclaredType::Str | DeclaredType::Unit => {}
+        DeclaredType::Param(parameter) => {
+            if !scope.contains(parameter) {
+                errors.push(DeclarationError {
+                    export: export.into(),
+                    path: path.clone(),
+                    kind: DeclarationErrorKind::UnboundParameter(*parameter),
+                });
+            }
+        }
+        DeclaredType::App(identity, arguments) => {
+            match identities.get(identity) {
+                None => errors.push(DeclarationError {
+                    export: export.into(),
+                    path: path.clone(),
+                    kind: DeclarationErrorKind::UnknownType(identity.clone()),
+                }),
+                Some(expected) if *expected != arguments.len() => {
+                    errors.push(DeclarationError {
+                        export: export.into(),
+                        path: path.clone(),
+                        kind: DeclarationErrorKind::WrongTypeArity {
+                            expected: *expected,
+                            actual: arguments.len(),
+                        },
+                    });
+                }
+                Some(_) => {}
+            }
+            for (index, argument) in arguments.iter().enumerate() {
+                path.push(DeclarationPath::TypeArgument(index));
+                validate_type(export, argument, scope, identities, path, errors);
+                path.pop();
+            }
+        }
+        DeclaredType::Fn(parameters, result) => {
+            for (index, parameter) in parameters.iter().enumerate() {
+                path.push(DeclarationPath::Parameter(index));
+                validate_type(export, &parameter.ty, scope, identities, path, errors);
+                path.pop();
+            }
+            path.push(DeclarationPath::Result);
+            validate_type(export, result, scope, identities, path, errors);
+            path.pop();
+        }
+        DeclaredType::Unknown(_) | DeclaredType::Var(_) => {
+            unreachable!("DeclaredType has uninhabited variable and error leaves")
+        }
+    }
+}
+
+fn validate_receiver(
+    draft: &TypeDraft,
+    receiver: Receiver,
+    signature: &CallableSignature,
+    path: &[DeclarationPath],
+    errors: &mut Vec<DeclarationError>,
+) {
+    if receiver == Receiver::Associated {
+        return;
+    }
+    let Some(first) = signature.parameters.first() else {
+        errors.push(DeclarationError {
+            export: draft.name.clone(),
+            path: path.to_vec(),
+            kind: DeclarationErrorKind::MissingReceiver,
+        });
+        return;
+    };
+    if !receiver_matches(draft, signature, &first.ty) {
+        let mut receiver_path = path.to_vec();
+        receiver_path.push(DeclarationPath::Parameter(0));
+        errors.push(DeclarationError {
+            export: draft.name.clone(),
+            path: receiver_path,
+            kind: DeclarationErrorKind::ReceiverOwnerMismatch,
+        });
+    }
+    if first.mutable != (receiver == Receiver::Mutable) {
+        let mut receiver_path = path.to_vec();
+        receiver_path.push(DeclarationPath::Parameter(0));
+        errors.push(DeclarationError {
+            export: draft.name.clone(),
+            path: receiver_path,
+            kind: DeclarationErrorKind::ReceiverMutabilityMismatch,
+        });
+    }
+}
+
+fn receiver_matches(
+    draft: &TypeDraft,
+    signature: &CallableSignature,
+    receiver: &DeclaredType,
+) -> bool {
+    match (&draft.ty, receiver) {
+        (DeclaredType::Int, DeclaredType::Int)
+        | (DeclaredType::Bool, DeclaredType::Bool)
+        | (DeclaredType::Str, DeclaredType::Str)
+        | (DeclaredType::Unit, DeclaredType::Unit) => true,
+        (DeclaredType::App(left, template_args), DeclaredType::App(right, receiver_args)) => {
+            let binders: HashSet<_> = signature
+                .type_parameters
+                .iter()
+                .map(|parameter| parameter.id)
+                .collect();
+            let receiver_parameters: Option<HashSet<_>> = receiver_args
+                .iter()
+                .map(|argument| match argument {
+                    DeclaredType::Param(parameter) if binders.contains(parameter) => {
+                        Some(*parameter)
+                    }
+                    _ => None,
+                })
+                .collect();
+            left == right
+                && template_args.len() == receiver_args.len()
+                && receiver_parameters
+                    .is_some_and(|parameters| parameters.len() == receiver_args.len())
+        }
+        _ => false,
     }
 }

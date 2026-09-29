@@ -1,3 +1,4 @@
+use crate::model::SignatureValidity;
 use crate::storage::{IdStore, OriginId, SessionId};
 use crate::{
     Argument, Branch, Completion, DiagnosticId, DiagnosticPayload, Diagnostics, InferenceEvidence,
@@ -236,7 +237,7 @@ impl TypeResolver {
     pub fn record_completion(&mut self, expression: ExprId, completion: Completion) {
         match completion {
             Completion::Value(ty) => self.record_expression(expression, ty),
-            Completion::NoNormalValue => {
+            Completion::NoNormalValue | Completion::UnreachableValue(_) => {
                 self.expressions.remove(&expression);
                 self.non_completing.insert(expression);
             }
@@ -244,7 +245,8 @@ impl TypeResolver {
     }
 
     /// The producer checks branch bodies first; this emits only their join equalities.
-    /// Returning arms contribute no equality. A missing else fixes the result to unit.
+    /// Dead syntactic tails contribute type equalities but not normal completion.
+    /// A missing else fixes the result to unit.
     /// Branch origins are retained; the enclosing origin is borrowed.
     ///
     /// # Panics
@@ -263,25 +265,24 @@ impl TypeResolver {
         let completes = implicit_else
             || branches
                 .iter()
-                .any(|b| matches!(b.completion, Completion::Value(_)));
-        let completion = if completes {
-            let result = if implicit_else {
-                Ty::Unit
-            } else {
-                self.fresh(origin.clone())
-            };
-            for (index, branch) in branches.into_iter().enumerate() {
-                if let Completion::Value(value) = branch.completion {
-                    let mut source = branch.origin;
-                    source.kind = OriginKind::BranchResult {
-                        conditional: origin.expression,
-                        index,
-                        implicit_else,
-                    };
-                    self.equal(&result, &value, source);
-                }
+                .any(|b| b.completion.completes_normally());
+        let mut result = implicit_else.then_some(Ty::Unit);
+        for (index, branch) in branches.into_iter().enumerate() {
+            if let Some(value) = branch.completion.type_for_check() {
+                let expected = result.get_or_insert_with(|| self.fresh(origin.clone()));
+                let mut source = branch.origin;
+                source.kind = OriginKind::BranchResult {
+                    conditional: origin.expression,
+                    index,
+                    implicit_else,
+                };
+                self.equal(expected, value, source);
             }
-            Completion::Value(result)
+        }
+        let completion = if completes {
+            Completion::Value(result.expect("a completing branch establishes a type"))
+        } else if let Some(result) = result {
+            Completion::UnreachableValue(result)
         } else {
             Completion::NoNormalValue
         };
@@ -328,11 +329,17 @@ impl TypeResolver {
                 .map(|p| (*p, self.fresh_parameter(*p, origin.clone())))
                 .collect();
             let signature = &self.signatures[&symbol];
-            Ty::function(
+            Ty::function_with_parameters(
                 signature
                     .parameters
                     .iter()
-                    .map(|parameter| Self::instantiate(parameter, &substitutions))
+                    .map(|parameter| {
+                        compose_typeinfo::FunctionParameter::new(
+                            parameter.name.clone(),
+                            parameter.mutable,
+                            Self::instantiate(&parameter.ty, &substitutions),
+                        )
+                    })
                     .collect(),
                 Self::instantiate(&signature.result, &substitutions),
             )
@@ -344,11 +351,22 @@ impl TypeResolver {
     fn instantiate(ty: &Ty, substitutions: &BTreeMap<SymbolId, Ty>) -> Ty {
         match ty {
             Ty::Param(id) => substitutions.get(id).cloned().unwrap_or_else(|| ty.clone()),
-            Ty::Vec(element) => Ty::vector(Self::instantiate(element, substitutions)),
-            Ty::Fn(parameters, result) => Ty::function(
+            Ty::App(name, args) => Ty::App(
+                name.clone(),
+                args.iter()
+                    .map(|t| Self::instantiate(t, substitutions))
+                    .collect(),
+            ),
+            Ty::Fn(parameters, result) => Ty::function_with_parameters(
                 parameters
                     .iter()
-                    .map(|p| Self::instantiate(p, substitutions))
+                    .map(|parameter| {
+                        compose_typeinfo::FunctionParameter::new(
+                            parameter.name.clone(),
+                            parameter.mutable,
+                            Self::instantiate(&parameter.ty, substitutions),
+                        )
+                    })
                     .collect(),
                 Self::instantiate(result, substitutions),
             ),
@@ -373,11 +391,15 @@ impl TypeResolver {
             Ty::Var(_) => {
                 let parameters: Vec<_> = arguments
                     .iter()
-                    .map(|a| self.fresh(a.origin.clone()))
+                    .map(|a| {
+                        compose_typeinfo::FunctionParameter::positional(
+                            self.fresh(a.origin.clone()),
+                        )
+                    })
                     .collect();
                 let result = self.fresh(origin.clone());
                 self.equal(
-                    &Ty::function(parameters.clone(), result.clone()),
+                    &Ty::function_with_parameters(parameters.clone(), result.clone()),
                     callee,
                     origin.clone(),
                 );
@@ -423,7 +445,7 @@ impl TypeResolver {
                 let mut argument_origin = argument.origin.clone();
                 argument_origin.call_site = origin.call_site;
                 self.equal_with_provenance(
-                    expected,
+                    &expected.ty,
                     &argument.ty,
                     argument_origin,
                     provenance.component(TypePath::Parameter(index)),
@@ -431,7 +453,7 @@ impl TypeResolver {
             }
         } else {
             self.equal_with_provenance(
-                &Ty::function(parameters, result.clone()),
+                &Ty::function_with_parameters(parameters, result.clone()),
                 &Ty::function(
                     arguments.iter().map(|a| a.ty.clone()).collect(),
                     result.clone(),
@@ -443,6 +465,11 @@ impl TypeResolver {
         let result = self.carry_provenance(result, provenance.component(TypePath::Return), origin);
         self.record_expression(origin.expression, result.clone());
         result
+    }
+
+    /// Resolve leading variables for member discovery without adding constraints.
+    pub(crate) fn head(&self, ty: &Ty) -> Ty {
+        self.resolve(ty, &mut Provenance::default()).clone()
     }
 
     fn resolve<'a>(&'a self, ty: &'a Ty, provenance: &mut Provenance) -> &'a Ty {
@@ -595,26 +622,43 @@ impl TypeResolver {
                 };
                 Ok(self.bind_variable(*id, ty, inherited, current))
             }
-            (Ty::Vec(a), Ty::Vec(b)) => {
-                let mut path = path;
-                path.push(TypePath::Element);
-                self.unify(
-                    a,
-                    b,
-                    current,
-                    expected_provenance.component(TypePath::Element),
-                    actual_provenance.component(TypePath::Element),
-                    path,
-                )
+            (Ty::App(an, a), Ty::App(bn, b)) if an == bn && a.len() == b.len() => {
+                let mut outcome = Outcome::Satisfied;
+                for (index, (a, b)) in a.iter().zip(b).enumerate() {
+                    let step = TypePath::Argument(index);
+                    let mut child = path.clone();
+                    child.push(step);
+                    if self.unify(
+                        a,
+                        b,
+                        current,
+                        expected_provenance.component(step),
+                        actual_provenance.component(step),
+                        child,
+                    )? == Outcome::Blocked
+                    {
+                        outcome = Outcome::Blocked;
+                    }
+                }
+                Ok(outcome)
             }
             (Ty::Fn(a, ar), Ty::Fn(b, br)) if a.len() == b.len() => {
                 let mut outcome = Outcome::Satisfied;
                 for (index, (a, b)) in a.iter().zip(b).enumerate() {
                     let mut child = path.clone();
                     child.push(TypePath::Parameter(index));
+                    if a.mutable != b.mutable {
+                        return Err(Box::new(Conflict {
+                            reason: ConflictReason::Mismatch,
+                            expected,
+                            actual,
+                            establishment,
+                            path: child,
+                        }));
+                    }
                     if self.unify(
-                        a,
-                        b,
+                        &a.ty,
+                        &b.ty,
                         current,
                         expected_provenance.component(TypePath::Parameter(index)),
                         actual_provenance.component(TypePath::Parameter(index)),
@@ -700,15 +744,17 @@ impl TypeResolver {
         }
         provenance.establishment.get_or_insert(current);
         match ty {
-            Ty::Vec(element) => {
-                let child =
-                    self.establish(element, provenance.component(TypePath::Element), current);
-                provenance.components.insert(TypePath::Element, child);
+            Ty::App(_, args) => {
+                for (index, element) in args.iter().enumerate() {
+                    let step = TypePath::Argument(index);
+                    let child = self.establish(element, provenance.component(step), current);
+                    provenance.components.insert(step, child);
+                }
             }
             Ty::Fn(parameters, result) => {
                 for (index, parameter) in parameters.iter().enumerate() {
                     let path = TypePath::Parameter(index);
-                    let child = self.establish(parameter, provenance.component(path), current);
+                    let child = self.establish(&parameter.ty, provenance.component(path), current);
                     provenance.components.insert(path, child);
                 }
                 let child = self.establish(result, provenance.component(TypePath::Return), current);
@@ -722,9 +768,12 @@ impl TypeResolver {
     fn contains_unknown(ty: &Ty) -> bool {
         match ty {
             Ty::Unknown(_) => true,
-            Ty::Vec(element) => Self::contains_unknown(element),
+            Ty::App(_, args) => args.iter().any(Self::contains_unknown),
             Ty::Fn(parameters, result) => {
-                parameters.iter().any(Self::contains_unknown) || Self::contains_unknown(result)
+                parameters
+                    .iter()
+                    .any(|parameter| Self::contains_unknown(&parameter.ty))
+                    || Self::contains_unknown(result)
             }
             _ => false,
         }
@@ -738,11 +787,22 @@ impl TypeResolver {
                 self.depend_on(&slot, &unknown.causes);
                 slot
             }
-            Ty::Vec(element) => Ty::vector(self.learn_structure(element, current)),
-            Ty::Fn(parameters, result) => Ty::function(
+            Ty::App(name, args) => Ty::App(
+                name.clone(),
+                args.iter()
+                    .map(|t| self.learn_structure(t, current))
+                    .collect(),
+            ),
+            Ty::Fn(parameters, result) => Ty::function_with_parameters(
                 parameters
                     .iter()
-                    .map(|p| self.learn_structure(p, current))
+                    .map(|parameter| {
+                        compose_typeinfo::FunctionParameter::new(
+                            parameter.name.clone(),
+                            parameter.mutable,
+                            self.learn_structure(&parameter.ty, current),
+                        )
+                    })
                     .collect(),
                 self.learn_structure(result, current),
             ),
@@ -758,10 +818,14 @@ impl TypeResolver {
                 dependencies.sort_unstable();
                 dependencies.dedup();
             }
-            Ty::Vec(element) => self.depend_on(&element, causes),
+            Ty::App(_, args) => {
+                for arg in &args {
+                    self.depend_on(arg, causes);
+                }
+            }
             Ty::Fn(parameters, result) => {
                 for parameter in &parameters {
-                    self.depend_on(parameter, causes);
+                    self.depend_on(&parameter.ty, causes);
                 }
                 self.depend_on(&result, causes);
             }
@@ -772,9 +836,12 @@ impl TypeResolver {
     fn occurs(&self, variable: TyVarId, ty: &Ty) -> bool {
         match self.resolve(ty, &mut Provenance::default()) {
             Ty::Var(id) => *id == variable,
-            Ty::Vec(element) => self.occurs(variable, element),
+            Ty::App(_, args) => args.iter().any(|t| self.occurs(variable, t)),
             Ty::Fn(parameters, result) => {
-                parameters.iter().any(|t| self.occurs(variable, t)) || self.occurs(variable, result)
+                parameters
+                    .iter()
+                    .any(|parameter| self.occurs(variable, &parameter.ty))
+                    || self.occurs(variable, result)
             }
             _ => false,
         }
@@ -787,11 +854,21 @@ impl TypeResolver {
             Ty::Unit => Type::Unit,
             Ty::Param(id) => Type::Param(*id),
             Ty::Unknown(unknown) => Type::Unknown(unknown.clone()),
-            Ty::Vec(element) => Type::Vec(Box::new(self.output(element, fallback))),
+            Ty::App(name, args) => Type::App(
+                name.clone(),
+                args.iter().map(|t| self.output(t, fallback)).collect(),
+            ),
+            Ty::Str => Type::Str,
             Ty::Fn(parameters, result) => Type::Fn(
                 parameters
                     .iter()
-                    .map(|t| self.output(t, fallback))
+                    .map(|parameter| {
+                        compose_typeinfo::FunctionParameter::new(
+                            parameter.name.clone(),
+                            parameter.mutable,
+                            self.output(&parameter.ty, fallback),
+                        )
+                    })
                     .collect(),
                 Box::new(self.output(result, fallback)),
             ),
@@ -900,7 +977,7 @@ impl TypeResolver {
                 };
                 sites.iter().find_map(|(site, ty)| {
                     let missing: BTreeSet<_> = ty
-                        .unknown_paths(diagnostic.id)
+                        .unknown_paths(|u| u.causes.contains(&diagnostic.id))
                         .iter()
                         .filter_map(|path| match ty.at_path(path) {
                             Some(Type::Unknown(unknown)) => Some(unknown.variable),
@@ -943,10 +1020,14 @@ impl TypeResolver {
         match ty {
             Ty::Var(id) => self.variables.validate(*id),
             Ty::Unknown(unknown) => self.variables.validate(unknown.variable),
-            Ty::Vec(element) => self.validate(element),
+            Ty::App(_, args) => {
+                for arg in args {
+                    self.validate(arg);
+                }
+            }
             Ty::Fn(parameters, result) => {
                 for parameter in parameters {
-                    self.validate(parameter);
+                    self.validate(&parameter.ty);
                 }
                 self.validate(result);
             }

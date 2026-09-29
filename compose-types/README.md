@@ -8,6 +8,12 @@ lowering.
 The [static typing specification](../docs/static-typing-spec.md) defines the
 language behavior and acceptance cases.
 
+Type structure and function signatures live in `compose-typeinfo`.
+`Ty`, completed `Type`, and portable `DeclaredType` are phase-specific aliases of
+`TypeExpr<V, E>`: completed and declared types use an uninhabited variable type.
+Nominal applications use `App(declaration_identity, arguments)`; names alone never
+establish equality. The solver carries inference and diagnostic state separately.
+
 ```rust
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::{FileId, Span};
@@ -19,10 +25,14 @@ let new_symbol = SymbolId::new(1).expect("nonzero symbol");
 let item_parameter = SymbolId::new(2).expect("nonzero symbol");
 
 // fn foo() -> Vec<Int> { Vec::new() }
-let foo = Signature::new(vec![], vec![], Ty::vector(Ty::Int));
+fn vector_type<V, E>(element: compose_typeinfo::TypeExpr<V, E>) -> compose_typeinfo::TypeExpr<V, E> {
+    compose_typeinfo::TypeExpr::app(<compose_library::foundations::types::VecValue as compose_library::foundations::types::NativeType>::identity(), vec![element])
+}
+
+let foo = Signature::new(vec![], vec![], vector_type(Ty::Int));
 let mut body = TypeResolver::for_function(&foo);
 body.declare(new_symbol, Signature::new(
-    vec![item_parameter], vec![], Ty::vector(Ty::Param(item_parameter)),
+    vec![item_parameter], vec![], vector_type(Ty::Param(item_parameter)),
 ));
 let constructor = body.reference(new_symbol, &source(1, 23..31, OriginKind::Definition));
 let vector = body.call(&constructor, &[], &source(2, 23..33, OriginKind::Call));
@@ -30,7 +40,7 @@ body.check_return(&vector, source(3, 23..33, OriginKind::Return));
 
 let result = body.finish();
 assert!(result.is_valid());
-assert_eq!(result.expression_types[&ExprId::new(2)], Type::Vec(Box::new(Type::Int)));
+assert_eq!(result.expression_types[&ExprId::new(2)], vector_type(Type::Int));
 ```
 
 ## Producer contract
@@ -50,9 +60,13 @@ assert_eq!(result.expression_types[&ExprId::new(2)], Type::Vec(Box::new(Type::In
 - Use `call` for already selected callables. Each argument is its own transaction.
   The solver performs no method lookup, overload resolution, import selection,
   or AST lowering; the file adapter supplies resolved builtins and operations.
+  The adapter also checks mutable-place requirements on callable parameters,
+  because those depend on source-expression access rather than the value type.
 - Check branch bodies, then supply their `Completion` to `if_expression`.
-  Value-producing arms emit ordinary equality constraints with branch provenance.
-  Returning arms have `NoNormalValue`; an absent else requires `()`.
+  Every available syntactic result type emits an ordinary equality constraint
+  with branch provenance, including an unreachable tail. `NoNormalValue` arms
+  have no result type; `UnreachableValue` retains a dead tail's type while
+  recording that it cannot complete. An absent else requires `()`.
   A producer represents a semicolon-discarded block's result as `Ty::Unit`.
 - Use `record_expression`/`record_completion` for expressions that should appear
   in output; calls, references, and conditionals record themselves. Register function
@@ -171,7 +185,7 @@ Counts and positional argument/branch indices remain documented `usize` values.
 
 `FileCheckResult` retains the expression-ID table, name-resolution output,
 portable `DeclaredSignature`s, builtin member resolutions, per-body `TypingResult`s,
-and a file-wide diagnostic table. `DeclaredType::Error` refers to an existing
+and a file-wide diagnostic table. `DeclaredType::Unknown` refers to an existing
 error without transferring live inference variables between bodies. Only the
 invalid annotation leaf becomes unavailable; surrounding `Vec`/`Fn` structure
 and valid sibling annotations survive.
@@ -192,6 +206,21 @@ cargo run -p compose-cli -- infer examples/type_inference/errors/05_partial_sign
 `check` succeeds silently or emits diagnostics and returns a failing exit status.
 `infer` additionally renders partial expression types, including on erroneous
 files. Runtime `file` execution remains separate from the initial static subset.
+
+The core contains Bool, Int, and String, with Unit and function types intrinsic.
+Libraries supplied through `World` register nominal types and callable/member
+signatures. Vec is a registered nominal generic type, not a special solver variant.
+Its checked surface is `new`, `push`, `len`, and `is_empty`; temporary `[a, b]`
+literals infer a shared element type. Strings support literals, annotations,
+parameters/results, `len`, and `is_empty`. Vec homogeneity is enforced by checking;
+unchecked execution still stores boxed values.
+
+`while` and `for (item in vec)` return Unit, including when they run zero times or
+exit with bare `break`. Body results are discarded. `continue` and function return
+retain their destinations. Only a single for-binding and Vec iteration are checked;
+range iteration, destructuring, public iterator APIs, indexing, optional-result
+methods, and string operators remain outside the checked surface. Loop `else`,
+unconditional `loop`, and valued breaks are deferred.
 
 See [the integration specification](../docs/ast-typing-integration-spec.md) and
 [the example guide](../examples/type_inference/README.md). `tests/ast.rs` tests

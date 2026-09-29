@@ -331,8 +331,14 @@ fn full_mismatch_types_are_frozen_before_rollback_and_later_inference() {
     assert_eq!(
         result.diagnostics.as_slice()[0].payload,
         DiagnosticPayload::Mismatch {
-            expected: Type::Fn(vec![Type::Int], Box::new(Type::Bool)),
-            actual: Type::Fn(vec![Type::Int], Box::new(Type::Int)),
+            expected: Type::Fn(
+                vec![compose_typeinfo::FunctionParameter::positional(Type::Int)],
+                Box::new(Type::Bool),
+            ),
+            actual: Type::Fn(
+                vec![compose_typeinfo::FunctionParameter::positional(Type::Int)],
+                Box::new(Type::Int),
+            ),
         }
     );
     let rendered = fixture.render(only_diagnostic(&result));
@@ -516,7 +522,7 @@ fn infinite_type_payload_keeps_the_rejected_types_after_later_inference() {
     let variable = body.fresh(fixture.origin("definition", OriginKind::Definition));
     body.equal(
         &variable,
-        &Ty::vector(variable.clone()),
+        &vector_type(variable.clone()),
         fixture.origin("recursive", OriginKind::Assignment),
     );
     body.equal(
@@ -533,7 +539,7 @@ fn infinite_type_payload_keeps_the_rejected_types_after_later_inference() {
     else {
         unreachable!("recursive equality should preserve its unavailable variable");
     };
-    assert_eq!(*actual, Type::Vec(Box::new(Type::Unknown(hole.clone()))));
+    assert_eq!(*actual, vector_type(Type::Unknown(hole.clone())));
     assert_eq!(hole.causes(), &[error.id]);
     let diagnostic = only_diagnostic(&result);
     fixture.assert_labels(&diagnostic, "recursive", &[]);
@@ -724,4 +730,10 @@ fn projecting_a_known_function_result_preserves_its_establishment() {
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 1, "{errors:?}");
     fixture.assert_labels(&errors[0], "bad", &["definition"]);
+}
+
+fn vector_type<V, E>(
+    element: compose_typeinfo::TypeExpr<V, E>,
+) -> compose_typeinfo::TypeExpr<V, E> {
+    compose_typeinfo::TypeExpr::app(<compose_library::foundations::types::VecValue as compose_library::foundations::types::NativeType>::identity(), vec![element])
 }

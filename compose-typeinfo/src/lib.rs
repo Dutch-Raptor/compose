@@ -1,11 +1,16 @@
-pub mod bounds;
+//! Runtime-independent nominal declarations and phase-parameterized type expressions.
 pub mod ids;
 pub mod intern;
 pub mod registry;
-pub mod ty;
-
-pub use bounds::{InterfaceTable, PrimitiveTy};
+pub mod semantic;
 pub use ids::SymbolId;
 pub use intern::{InterfaceName, Name, TypeName};
-pub use registry::{FieldInfo, FunctionInfo, InterfaceInfo, MethodInfo, TypeInfoRegistry};
-pub use ty::{LiteralKind, Ty, TyVarGen, TypeId, TypeVar, TypeVarId};
+pub use registry::{
+    DeclarationError, DeclarationErrorKind, DeclarationPath, RegisteredType, TypeInfoBuilder,
+    TypeInfoRegistry,
+};
+pub use semantic::{
+    CallableSignature, DefinitionKind, FieldDefinition, FunctionParameter, FunctionSignature,
+    GenericParameter, MethodDefinition, Receiver, SymbolNames, TypeDefinition, TypeExpr, TypePath,
+    VariantDefinition,
+};

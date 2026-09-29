@@ -42,15 +42,10 @@ impl Eval for ast::Statement<'_> {
 
 impl Eval for BreakStatement<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
-        match self.value() {
-            None => {
-                vm.flow = Some(FlowEvent::Break(self.span(), None));
-            }
-            Some(expr) => {
-                let value = expr.eval(vm)?.value;
-                vm.flow = Some(FlowEvent::Break(self.span(), Some(value)))
-            }
+        if self.value().is_some() {
+            bail!(self.span(), "while and for do not support break values");
         }
+        vm.flow = Some(FlowEvent::Break(self.span(), None));
 
         Ok(Evaluated::unit())
     }

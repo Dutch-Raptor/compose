@@ -6,7 +6,7 @@ use compose_library::{Value, Vm};
 use compose_macros::{func, scope};
 use ecow::EcoString;
 
-#[func(scope)]
+#[func(scope, runtime_only)]
 pub fn assert(cond: bool, #[named] message: Option<EcoString>) -> StrResult<()> {
     if !cond {
         match message {
@@ -20,7 +20,7 @@ pub fn assert(cond: bool, #[named] message: Option<EcoString>) -> StrResult<()> 
 
 #[scope]
 impl assert {
-    #[func]
+    #[func(runtime_only)]
     pub fn eq(
         vm: &dyn Vm,
         left: Value,
@@ -41,7 +41,7 @@ impl assert {
         }
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn ne(
         vm: &dyn Vm,
         left: Value,

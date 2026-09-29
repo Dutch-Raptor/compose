@@ -15,7 +15,7 @@ use compose_library::{
     foundations::module::Module,
     foundations::scope::Scope,
     foundations::type_info::standard_type_info,
-    foundations::types::{ArrayValue, Boxed, Func, MapValue, RangeValue, Str, Type},
+    foundations::types::{Boxed, Func, MapValue, RangeValue, Str, Type, VecValue},
     gc::{Trace, UntypedRef},
 };
 use compose_typeinfo::TypeInfoRegistry;
@@ -49,7 +49,7 @@ impl Default for Library {
         global.define_type::<Boxed>();
         global.define_type::<Str>();
         global.define_type::<MapValue>();
-        global.define_type::<ArrayValue>();
+        global.define_type::<VecValue>();
         global.define_type::<RangeValue>();
 
         global.define("std", Module::new("std", global.clone()));
@@ -62,6 +62,27 @@ impl Default for Library {
 }
 
 impl Library {
+    /// Publish one native declaration to both execution and checking.
+    pub fn define_native_type<T: foundations::types::NativeType>(&mut self) {
+        let definition = T::definition();
+        let ty = T::type_expression(&definition);
+        self.type_info
+            .register_type(T::NAME, definition, ty)
+            .expect("native type declaration must be valid");
+        self.global.scope_mut().define_type::<T>();
+    }
+
+    /// Runtime-only functions remain explicitly absent from checked signatures.
+    pub fn define_native_function<T: foundations::types::func::NativeFunc>(&mut self) {
+        let data = T::data();
+        if let Some(signature) = data.signature() {
+            self.type_info
+                .register_function(data.name, signature.clone())
+                .expect("native function declaration must be valid");
+        }
+        self.global.scope_mut().define_func::<T>();
+    }
+
     pub fn empty() -> Self {
         Self {
             global: Module::new("std", Scope::new_lexical()),

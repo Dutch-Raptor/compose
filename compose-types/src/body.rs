@@ -1,5 +1,6 @@
 //! Source-ordered lowering into the AST-independent equality solver.
 use crate::check::Checker;
+use crate::declared::{InstantiateDeclaration, LowerDeclared};
 use crate::{
     Argument, Completion, Origin, OriginKind, Ty, TypeRequirement, TypeResolver, TypingResult,
 };
@@ -23,31 +24,44 @@ enum Access {
 
 /// A binding retains completion, access mode, and any local assignment trace.
 struct Binding {
+    /// Initializer completion and type, including non-completing initializers.
     value: Completion,
+    /// Whether assignments and mutable receivers are permitted.
     mutable: bool,
+    /// Trace used to explain writes to an immutable local.
     immutable_local: Option<ImmutableLocal>,
 }
 
 /// Source trace needed to explain a later write to an immutable local.
 struct ImmutableLocal {
+    /// The local binding's declaration site.
     declaration: Span,
+    /// The first write after a declaration without an initializer.
     first_assignment: Option<Span>,
+    /// Whether this binding still permits its first assignment.
     uninitialized: bool,
 }
 /// One module/function body. Resolved symbols provide scope identity; this map
 /// intentionally contains no enclosing function's locals.
 struct Body<'a, 'b> {
+    /// File-owned declarations and diagnostics; inference remains local.
     file: &'a mut Checker<'b>,
+    /// Constraints and recovery state for this body.
     solver: TypeResolver,
+    /// Locals keyed by resolved symbol identity.
     bindings: BTreeMap<SymbolId, Binding>,
     /// Own rigid generic binders, also used to validate local annotations.
     generics: BTreeSet<SymbolId>,
     /// Expected function result; None denotes the executable module body.
     result: Option<Ty>,
+    /// Enclosing loops in this body only; function boundaries reset legality.
+    loop_depth: usize,
     /// The declaration which supplies the expected result, retained for explanations.
     result_requirement: Option<TypeRequirement>,
 }
+
 impl<'a, 'b> Body<'a, 'b> {
+    /// Start an isolated module or function body with no enclosing locals.
     fn new(file: &'a mut Checker<'b>) -> Self {
         Self {
             file,
@@ -55,33 +69,54 @@ impl<'a, 'b> Body<'a, 'b> {
             bindings: BTreeMap::new(),
             generics: BTreeSet::new(),
             result: None,
+            loop_depth: 0,
             result_requirement: None,
         }
     }
+
+    /// Report one frontend failure and retain its cause in a recovery type.
     fn error(&mut self, span: Span, message: &str) -> Ty {
         let cause = self.file.error(span, message);
         self.solver
             .import_error(cause, self.file.origin(span, OriginKind::Definition))
     }
+
+    /// Check statements in source order, preserving typeable tails after an exit.
     fn block(&mut self, node: &SyntaxNode) -> Completion {
         let mut result = Completion::Value(Ty::Unit);
-        for entry in code_statements(node) {
+        let entries: Vec<_> = code_statements(node).into_iter().collect();
+        let last = entries.len().saturating_sub(1);
+        for (index, entry) in entries.into_iter().enumerate() {
             let value = self.statement(entry.statement);
-            if matches!(result, Completion::Value(_)) {
-                result = if entry.discarded && matches!(value, Completion::Value(_)) {
-                    Completion::Value(Ty::Unit)
+            if result.completes_normally() {
+                result = if entry.discarded {
+                    if value.completes_normally() {
+                        Completion::Value(Ty::Unit)
+                    } else {
+                        Completion::NoNormalValue
+                    }
                 } else {
                     value
                 };
+            } else if index == last && !entry.discarded {
+                result = value
+                    .type_for_check()
+                    .cloned()
+                    .map(Completion::UnreachableValue)
+                    .unwrap_or(Completion::NoNormalValue);
             }
         }
         self.solver
             .record_completion(self.file.id(node.span()), result.clone());
         result
     }
+
+    /// Record a resolved binding without an assignment trace.
     fn bind(&mut self, name: Ident<'_>, value: Completion, mutable: bool) {
         self.bind_with_trace(name, value, mutable, None);
     }
+
+    /// Record a local binding together with its declaration for write diagnostics.
     fn bind_local(
         &mut self,
         name: Ident<'_>,
@@ -96,6 +131,8 @@ impl<'a, 'b> Body<'a, 'b> {
         });
         self.bind_with_trace(name, value, mutable, immutable_local);
     }
+
+    /// Associate a resolved symbol with completion, access, and assignment state.
     fn bind_with_trace(
         &mut self,
         name: Ident<'_>,
@@ -104,7 +141,7 @@ impl<'a, 'b> Body<'a, 'b> {
         immutable_local: Option<ImmutableLocal>,
     ) {
         if let Some(id) = self.file.symbol(name.span()) {
-            if let Completion::Value(ty) = &value {
+            if let Some(ty) = value.type_for_check() {
                 self.solver.bind_symbol(id, ty.clone());
             }
             self.solver
@@ -119,6 +156,8 @@ impl<'a, 'b> Body<'a, 'b> {
             );
         }
     }
+
+    /// Check initialization and annotation before exposing the local binding.
     fn let_binding(&mut self, binding: LetBinding<'_>) -> Completion {
         let initial_value = binding.initial_value();
         let uninitialized = initial_value.is_none();
@@ -158,14 +197,19 @@ impl<'a, 'b> Body<'a, 'b> {
                     uninitialized,
                 );
             }
-            return if matches!(value, Completion::NoNormalValue) {
-                value
-            } else {
+            return if value.completes_normally() {
                 Completion::Value(Ty::Unit)
+            } else {
+                Completion::NoNormalValue
             };
         };
-        let Completion::Value(actual) = value else {
-            self.bind_local(name, Completion::NoNormalValue, binding.is_mut(), uninitialized);
+        let Some(actual) = value.type_for_check().cloned() else {
+            self.bind_local(
+                name,
+                Completion::NoNormalValue,
+                binding.is_mut(),
+                uninitialized,
+            );
             return Completion::NoNormalValue;
         };
         let can_annotate = annotation.is_none();
@@ -210,9 +254,24 @@ impl<'a, 'b> Body<'a, 'b> {
                 ty.clone(),
             );
         }
-        self.bind_local(name, Completion::Value(ty), binding.is_mut(), uninitialized);
-        Completion::Value(Ty::Unit)
+        self.bind_local(
+            name,
+            if value.completes_normally() {
+                Completion::Value(ty)
+            } else {
+                Completion::UnreachableValue(ty)
+            },
+            binding.is_mut(),
+            uninitialized,
+        );
+        if value.completes_normally() {
+            Completion::Value(Ty::Unit)
+        } else {
+            Completion::NoNormalValue
+        }
     }
+
+    /// Retain the return expression and declared result as diagnostic context.
     fn return_origin(&self, expression: Option<Expr<'_>>, fallback: Span) -> Origin {
         let mut origin = self.file.origin(
             expression.map_or(fallback, |expr| expr.span()),
@@ -226,6 +285,8 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         origin
     }
+
+    /// Lower a statement while tracking return, break, and continue completion.
     fn statement(&mut self, statement: Statement<'_>) -> Completion {
         match statement {
             Statement::Expr(expr) => self.expr(expr),
@@ -234,29 +295,35 @@ impl<'a, 'b> Body<'a, 'b> {
                 let lhs = self.expr(assign.lhs());
                 let rhs = self.expr(assign.rhs());
                 self.check_assignment(assign.lhs(), assign.lhs().span());
-                if let (Completion::Value(expected), Completion::Value(actual)) = (lhs, rhs) {
+                if let (Some(expected), Some(actual)) =
+                    (lhs.type_for_check(), rhs.type_for_check())
+                {
                     if assign.op() == AssignOp::Assign {
                         self.solver.equal(
-                            &expected,
-                            &actual,
+                            expected,
+                            actual,
                             self.file
                                 .origin(assign.rhs().span(), OriginKind::Assignment),
                         );
                     } else {
                         self.solver.equal(
                             &Ty::Int,
-                            &expected,
+                            expected,
                             self.file
                                 .origin(assign.lhs().span(), OriginKind::Assignment),
                         );
                         self.solver.equal(
                             &Ty::Int,
-                            &actual,
+                            actual,
                             self.file
                                 .origin(assign.rhs().span(), OriginKind::Assignment),
                         );
                     }
-                    Completion::Value(Ty::Unit)
+                    if lhs.completes_normally() && rhs.completes_normally() {
+                        Completion::Value(Ty::Unit)
+                    } else {
+                        Completion::NoNormalValue
+                    }
                 } else {
                     Completion::NoNormalValue
                 }
@@ -266,10 +333,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     .value()
                     .map_or(Completion::Value(Ty::Unit), |expr| self.expr(expr));
                 if let Some(expected) = &self.result {
-                    if let Completion::Value(actual) = value {
+                    if let Some(actual) = value.type_for_check() {
                         self.solver.equal(
                             expected,
-                            &actual,
+                            actual,
                             self.return_origin(ret.value(), ret.span()),
                         );
                     }
@@ -279,11 +346,32 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
                 Completion::NoNormalValue
             }
+            Statement::Break(stop) => {
+                if let Some(value) = stop.value() {
+                    self.expr(value);
+                    self.file
+                        .error(stop.span(), "while and for do not support break values");
+                }
+                if self.loop_depth == 0 {
+                    self.file
+                        .error(stop.span(), "break is only valid inside a loop");
+                }
+                Completion::NoNormalValue
+            }
+            Statement::Continue(next) => {
+                if self.loop_depth == 0 {
+                    self.file
+                        .error(next.span(), "continue is only valid inside a loop");
+                }
+                Completion::NoNormalValue
+            }
             _ => Completion::Value(
                 self.error(statement.span(), "unsupported statement in static checking"),
             ),
         }
     }
+
+    /// Classify receiver access independently of type inference.
     fn access(&self, expr: Expr<'_>) -> Access {
         match expr {
             Expr::Ident(name) => {
@@ -306,6 +394,8 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => Access::Mutable,
         }
     }
+
+    /// Find the local symbol behind an assignable expression, when available.
     fn place_symbol(&self, expr: Expr<'_>) -> Option<SymbolId> {
         match expr {
             Expr::Ident(name) => self.file.symbol(name.span()),
@@ -313,6 +403,8 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => None,
         }
     }
+
+    /// Enforce local write capability and retain the first-assignment trace.
     fn check_assignment(&mut self, lhs: Expr<'_>, assignment_span: Span) {
         if !is_place(lhs) {
             self.file
@@ -352,6 +444,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 .error(lhs.span(), "assignment requires a mutable local binding");
         }
     }
+
+    /// Instantiate a library callable for this particular use.
     fn builtin(&mut self, symbol: SymbolId, span: Span) -> Ty {
         self.file.members.insert(self.file.id(span), symbol);
         self.file.signatures[&symbol].instantiate(
@@ -359,55 +453,119 @@ impl<'a, 'b> Body<'a, 'b> {
             &self.file.origin(span, OriginKind::Definition),
         )
     }
+
+    /// Resolve member access and enforce receiver capability before calling.
     fn callee(&mut self, expr: Expr<'_>, call_span: Span) -> Completion {
-        if let Expr::FieldAccess(access) = expr
-            && access.field().as_str() == "push"
-        {
-            let Completion::Value(receiver) = self.expr(access.target()) else {
+        if let Expr::FieldAccess(access) = expr {
+            let receiver_completion = self.expr(access.target());
+            let Some(receiver) = receiver_completion.type_for_check().cloned() else {
                 return Completion::NoNormalValue;
             };
-            if self.access(access.target()) == Access::ReadOnly {
-                self.file
-                    .error(access.target().span(), "push requires a mutable receiver");
+            let receiver_completes = receiver_completion.completes_normally();
+            let head = self.solver.head(&receiver);
+            if matches!(head, Ty::Unknown(_)) {
+                return if receiver_completes {
+                    Completion::Value(head)
+                } else {
+                    Completion::UnreachableValue(head)
+                };
             }
-            let Ty::Fn(parameters, result) = self.builtin(self.file.builtins.push, access.span())
-            else {
-                unreachable!("builtin function signature");
+            let candidates: Vec<_> = self
+                .file
+                .library_members
+                .iter()
+                .filter(|m| {
+                    m.name == access.field().as_str()
+                        && m.receiver != compose_typeinfo::Receiver::Associated
+                        && match (&m.owner, &head) {
+                            (_, Ty::Var(_)) => true,
+                            (crate::DeclaredType::App(a, _), Ty::App(b, _)) => a == b,
+                            (crate::DeclaredType::Str, Ty::Str) => true,
+                            (crate::DeclaredType::Int, Ty::Int) => true,
+                            (crate::DeclaredType::Bool, Ty::Bool) => true,
+                            _ => false,
+                        }
+                })
+                .map(|m| (m.symbol, m.receiver))
+                .collect();
+            if candidates.len() != 1 {
+                return Completion::Value(self.error(
+                    access.span(),
+                    "unknown or ambiguous method; annotate the receiver",
+                ));
+            }
+            let (symbol, mode) = candidates[0];
+            if mode == compose_typeinfo::Receiver::Mutable
+                && self.access(access.target()) == Access::ReadOnly
+            {
+                self.file.error(
+                    access.target().span(),
+                    format!("{} requires a mutable receiver", access.field().as_str()),
+                );
+            }
+            let Ty::Fn(parameters, result) = self.builtin(symbol, access.span()) else {
+                unreachable!("method signature");
             };
-            // The first positional parameter of a method is its receiver.
             let mut parameters = parameters.into_iter();
-            let expected = parameters.next().expect("builtin receiver parameter");
+            let Some(expected) = parameters.next() else {
+                return Completion::Value(
+                    self.error(access.span(), "method signature is missing its receiver"),
+                );
+            };
             self.solver.equal(
-                &expected,
+                &expected.ty,
                 &receiver,
                 self.file
                     .origin(access.target().span(), OriginKind::Argument { index: 0 }),
             );
-            let ty = Ty::Fn(parameters.collect(), result);
+            let ty = Ty::function_with_parameters(parameters.collect(), *result);
+            let completion = if receiver_completes {
+                Completion::Value(ty)
+            } else {
+                Completion::UnreachableValue(ty)
+            };
             self.solver
-                .record_expression(self.file.id(access.span()), ty.clone());
-            return Completion::Value(ty);
+                .record_completion(self.file.id(access.span()), completion.clone());
+            return completion;
         }
-        if let Expr::PathAccess(path) = expr
-            && path.member().as_str() == "new"
-            && self.file.symbol(path.target().span()) == Some(self.file.builtins.vec)
-        {
-            let ty = self.builtin(self.file.builtins.new, call_span);
-            self.file
-                .members
-                .insert(self.file.id(path.span()), self.file.builtins.new);
-            self.solver
-                .record_expression(self.file.id(path.span()), ty.clone());
-            return Completion::Value(ty);
+        if let Expr::PathAccess(path) = expr {
+            return self.associated(path, call_span);
         }
         self.expr(expr)
     }
+
+    /// Resolve a type member; instance methods remain unbound with their receiver parameter.
+    fn associated(&mut self, path: compose_syntax::ast::PathAccess<'_>, span: Span) -> Completion {
+        let owner = self
+            .file
+            .symbol(path.target().span())
+            .and_then(|id| self.file.types.get(&id));
+        let member = self
+            .file
+            .library_members
+            .iter()
+            .find(|m| Some(&m.owner) == owner && m.name == path.member().as_str())
+            .map(|m| m.symbol);
+        if let Some(symbol) = member {
+            let ty = self.builtin(symbol, span);
+            self.file.members.insert(self.file.id(path.span()), symbol);
+            self.solver
+                .record_expression(self.file.id(path.span()), ty.clone());
+            Completion::Value(ty)
+        } else {
+            Completion::Value(self.error(path.span(), "unsupported associated member"))
+        }
+    }
+
+    /// Check an expression and record its completion under its syntax identity.
     fn expr(&mut self, expr: Expr<'_>) -> Completion {
         let value = self.expr_inner(expr);
         self.solver
             .record_completion(self.file.id(expr.span()), value.clone());
         value
     }
+
+    /// Check a branch's syntactic result type and whether it completes normally.
     fn branch(
         &mut self,
         block: CodeBlock<'_>,
@@ -416,16 +574,15 @@ impl<'a, 'b> Body<'a, 'b> {
         joined: &mut Option<Ty>,
     ) -> bool {
         let value = self.block(block.to_untyped());
-        if let Completion::Value(actual) = value
-            && reachable
-        {
+
+        if let Some(actual) = value.type_for_check() {
             let expected = joined.get_or_insert_with(|| self.solver.fresh(origin.clone()));
-            self.solver.equal(expected, &actual, origin);
-            true
-        } else {
-            false
+            self.solver.equal(expected, actual, origin);
         }
+        reachable && value.completes_normally()
     }
+
+    /// Unify completing branches while retaining exits from each branch.
     fn conditional(&mut self, cond: Conditional<'_>) -> Completion {
         let mut reachable = self.condition(cond.condition());
         let implicit_else = cond.cond_else().is_none();
@@ -450,8 +607,8 @@ impl<'a, 'b> Body<'a, 'b> {
         );
         let mut index = 1;
         for alt in cond.cond_alternates() {
-            // Still check unreachable syntax, but only paths which can produce
-            // a value participate in the containing expression's completion.
+            // Still type-check unreachable syntax; only reachable normal values
+            // participate in the containing expression's completion.
             let condition_completes = self.condition(alt.condition());
             reachable &= condition_completes;
             let (span, kind) = branch_origin(alt.consequent(), index);
@@ -476,23 +633,36 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         if completes {
             Completion::Value(joined.expect("a completing branch establishes a type"))
+        } else if let Some(joined) = joined {
+            Completion::UnreachableValue(joined)
         } else {
             Completion::NoNormalValue
         }
     }
+
+    /// Require Bool and report whether the condition can complete normally.
     fn condition(&mut self, condition: Condition<'_>) -> bool {
-        if let Completion::Value(actual) = self.expr(condition.expr()) {
+        let value = self.expr(condition.expr());
+        if let Some(actual) = value.type_for_check() {
             self.solver.equal(
                 &Ty::Bool,
-                &actual,
+                actual,
                 self.file
                     .origin(condition.expr().span(), OriginKind::Condition),
             );
+        }
+        if value.completes_normally() {
             true
         } else {
+            self.file.error(
+                condition.expr().span(),
+                "condition must complete normally with a Bool value",
+            );
             false
         }
     }
+
+    /// Check the callee and arguments in source order before constraining the call.
     fn call(&mut self, call: FuncCall<'_>) -> Completion {
         let call_site = match call.callee() {
             Expr::FieldAccess(access) => crate::CallSite {
@@ -504,48 +674,185 @@ impl<'a, 'b> Body<'a, 'b> {
                 kind: crate::CallableKind::Function,
             },
         };
-        let ty = {
-            let callee = self.callee(call.callee(), call.span());
-            let mut arguments = Vec::new();
-            let mut complete = true;
-            for (index, arg) in call.args().items().enumerate() {
-                let value = match arg {
-                    Arg::Pos(expr) => self.expr(expr),
-                    Arg::Named(named) => {
-                        self.expr(named.expr());
+        let callee = self.callee(call.callee(), call.span());
+        let mut arguments = Vec::new();
+        let mut argument_access = Vec::new();
+        let mut all_types_available = callee.type_for_check().is_some();
+        let mut completes_normally = callee.completes_normally();
+        for (index, arg) in call.args().items().enumerate() {
+            let (value, access) = match arg {
+                Arg::Pos(expr) => (self.expr(expr), self.access(expr)),
+                Arg::Named(named) => {
+                    self.expr(named.expr());
+                    (
                         Completion::Value(
                             self.error(arg.span(), "named arguments are not supported"),
-                        )
-                    }
-                };
-                if let Completion::Value(ty) = value {
-                    arguments.push(Argument {
-                        ty,
-                        origin: self.file.origin(arg.span(), OriginKind::Argument { index }),
-                    });
-                } else {
-                    complete = false;
-                }
-            }
-            if let Completion::Value(callee) = callee {
-                if complete {
-                    self.solver.call(
-                        &callee,
-                        &arguments,
-                        &self
-                            .file
-                            .origin(call.span(), OriginKind::Call)
-                            .with_call_site(call_site),
+                        ),
+                        Access::Unavailable,
                     )
-                } else {
-                    return Completion::NoNormalValue;
                 }
+            };
+            completes_normally &= value.completes_normally();
+            if let Some(ty) = value.type_for_check() {
+                arguments.push(Argument {
+                    ty: ty.clone(),
+                    origin: self.file.origin(arg.span(), OriginKind::Argument { index }),
+                });
+                argument_access.push((access, arg.span()));
             } else {
-                return Completion::NoNormalValue;
+                all_types_available = false;
             }
+        }
+        let Some(callee_ty) = callee.type_for_check() else {
+            return Completion::NoNormalValue;
         };
-        Completion::Value(ty)
+        if !all_types_available {
+            return Completion::NoNormalValue;
+        }
+        if let Ty::Fn(parameters, _) = self.solver.head(callee_ty) {
+            for (parameter, (access, span)) in parameters.iter().zip(argument_access.iter()) {
+                if parameter.mutable && *access == Access::ReadOnly {
+                    let requirement = match parameter.name.as_deref() {
+                        Some("self") => "method receiver",
+                        Some(name) => name,
+                        None => "argument",
+                    };
+                    self.file.error(*span, format!("{requirement} requires a mutable binding"));
+                }
+            }
+        }
+        let ty = self.solver.call(
+            callee_ty,
+            &arguments,
+            &self
+                .file
+                .origin(call.span(), OriginKind::Call)
+                .with_call_site(call_site),
+        );
+        if completes_normally {
+            Completion::Value(ty)
+        } else {
+            Completion::UnreachableValue(ty)
+        }
     }
+
+    /// Unify completing elements under the library's Vec identity.
+    fn vector_literal(&mut self, literal: compose_syntax::ast::Array<'_>) -> Completion {
+        let origin = self.file.origin(literal.span(), OriginKind::Definition);
+        let mut element = None;
+        let mut completes = true;
+
+        for (index, expr) in literal.elements().enumerate() {
+            let value = self.expr(expr);
+            completes &= value.completes_normally();
+            if let Some(ty) = value.type_for_check() {
+                let element = element.get_or_insert_with(|| self.solver.fresh(origin.clone()));
+                self.solver.equal(
+                    element,
+                    ty,
+                    self.file
+                        .origin(expr.span(), OriginKind::Argument { index }),
+                );
+            }
+        }
+
+        let Some(name) = self.file.vector.clone() else {
+            return Completion::Value(
+                self.error(literal.span(), "library does not provide Vec literals"),
+            );
+        };
+        let ty = Ty::App(name, vec![element.unwrap_or_else(|| self.solver.fresh(origin))]);
+        if completes {
+            Completion::Value(ty)
+        } else {
+            Completion::UnreachableValue(ty)
+        }
+    }
+
+    /// Check a boolean condition and body; normal completion produces Unit.
+    fn while_loop(&mut self, node: compose_syntax::ast::WhileLoop<'_>) -> Completion {
+        let completes = self.condition(node.condition());
+
+        self.loop_depth += 1;
+        self.block(node.body().to_untyped());
+        self.loop_depth -= 1;
+
+        if completes {
+            Completion::Value(Ty::Unit)
+        } else {
+            Completion::UnreachableValue(Ty::Unit)
+        }
+    }
+
+    /// Bind one Vec element per iteration; normal completion produces Unit.
+    fn for_loop(&mut self, node: compose_syntax::ast::ForLoop<'_>) -> Completion {
+        let iterable = self.expr(node.iterable());
+        let completes = iterable.completes_normally();
+        let element = match iterable.type_for_check().cloned() {
+            Some(ty) => match self.solver.head(&ty) {
+                Ty::App(name, args)
+                    if Some(&name) == self.file.vector.as_ref() && args.len() == 1 =>
+                {
+                    args[0].clone()
+                }
+                Ty::Unknown(unknown) => Ty::Unknown(unknown),
+                Ty::Var(_) if self.file.vector.is_some() => {
+                    let element = self.solver.fresh(
+                        self.file
+                            .origin(node.iterable().span(), OriginKind::Definition),
+                    );
+                    let expected = Ty::App(
+                        self.file.vector.clone().expect("checked"),
+                        vec![element.clone()],
+                    );
+                    self.solver.equal(
+                        &expected,
+                        &ty,
+                        self.file
+                            .origin(node.iterable().span(), OriginKind::Argument { index: 0 }),
+                    );
+                    element
+                }
+                _ => self.error(node.iterable().span(), "for currently requires a Vec"),
+            },
+            None => Ty::Unit,
+        };
+
+        if let Pattern::Single(Expr::Ident(name)) = node.binding() {
+            self.bind(
+                name,
+                if completes {
+                    Completion::Value(element)
+                } else {
+                    if iterable.type_for_check().is_some() {
+                        Completion::UnreachableValue(element)
+                    } else {
+                        Completion::NoNormalValue
+                    }
+                },
+                false,
+            );
+        } else {
+            self.file.error(
+                node.binding().span(),
+                "for currently requires a single binding",
+            );
+        }
+
+        self.loop_depth += 1;
+        self.block(node.body().to_untyped());
+        self.loop_depth -= 1;
+
+        if completes {
+            Completion::Value(Ty::Unit)
+        } else if iterable.type_for_check().is_some() {
+            Completion::UnreachableValue(Ty::Unit)
+        } else {
+            Completion::NoNormalValue
+        }
+    }
+
+    /// Lower supported expression forms into body-local constraints.
     fn expr_inner(&mut self, expr: Expr<'_>) -> Completion {
         let span = expr.span();
         let origin = self.file.origin(span, OriginKind::Definition);
@@ -557,16 +864,19 @@ impl<'a, 'b> Body<'a, 'b> {
                     UnOp::Bang => Ty::Bool,
                     _ => return Completion::Value(self.error(span, "unsupported unary operator")),
                 };
-                let Completion::Value(actual) = value else {
-                    return Completion::NoNormalValue;
+                if let Some(actual) = value.type_for_check() {
+                    self.solver.equal(
+                        &expected,
+                        actual,
+                        self.file
+                            .origin(unary.expr().span(), OriginKind::Argument { index: 0 }),
+                    );
+                }
+                return if value.completes_normally() {
+                    Completion::Value(expected)
+                } else {
+                    Completion::UnreachableValue(expected)
                 };
-                self.solver.equal(
-                    &expected,
-                    &actual,
-                    self.file
-                        .origin(unary.expr().span(), OriginKind::Argument { index: 0 }),
-                );
-                expected
             }
             Expr::Binary(binary) => {
                 let lhs = self.expr(binary.lhs());
@@ -576,29 +886,38 @@ impl<'a, 'b> Body<'a, 'b> {
                     BinOp::And | BinOp::Or => Ty::Bool,
                     _ => return Completion::Value(self.error(span, "unsupported binary operator")),
                 };
-                let Completion::Value(lhs) = lhs else {
-                    return Completion::NoNormalValue;
-                };
-                self.solver.equal(
-                    &expected,
-                    &lhs,
-                    self.file
-                        .origin(binary.lhs().span(), OriginKind::Argument { index: 0 }),
-                );
-                if let Completion::Value(rhs) = rhs {
+                if let Some(lhs) = lhs.type_for_check() {
                     self.solver.equal(
                         &expected,
-                        &rhs,
+                        lhs,
+                        self.file
+                            .origin(binary.lhs().span(), OriginKind::Argument { index: 0 }),
+                    );
+                }
+                if let Some(rhs) = rhs.type_for_check() {
+                    self.solver.equal(
+                        &expected,
+                        rhs,
                         self.file
                             .origin(binary.rhs().span(), OriginKind::Argument { index: 1 }),
                     );
-                } else if !matches!(binary.op(), BinOp::And | BinOp::Or) {
-                    return Completion::NoNormalValue;
                 }
-                expected
+                let short_circuit = matches!(binary.op(), BinOp::And | BinOp::Or)
+                    && lhs.completes_normally();
+                return if (lhs.completes_normally() && rhs.completes_normally())
+                    || short_circuit
+                {
+                    Completion::Value(expected)
+                } else {
+                    Completion::UnreachableValue(expected)
+                };
             }
+            Expr::Array(literal) => return self.vector_literal(literal),
+            Expr::WhileLoop(node) => return self.while_loop(node),
+            Expr::ForLoop(node) => return self.for_loop(node),
             Expr::Conditional(cond) => return self.conditional(cond),
             Expr::Int(_) => Ty::Int,
+            Expr::Str(_) => Ty::Str,
             Expr::Bool(_) => Ty::Bool,
             Expr::Unit(_) => Ty::Unit,
             Expr::Parenthesized(par) => return self.expr(par.expr()),
@@ -618,12 +937,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.error(span, "unresolved value")
                 }
             }
-            Expr::PathAccess(path)
-                if path.member().as_str() == "new"
-                    && self.file.symbol(path.target().span()) == Some(self.file.builtins.vec) =>
-            {
-                self.builtin(self.file.builtins.new, span)
-            }
+            Expr::PathAccess(path) => return self.associated(path, span),
             Expr::FuncCall(call) => return self.call(call),
             _ => self.error(span, "unsupported expression in static checking"),
         };
@@ -679,7 +993,7 @@ pub(crate) fn check_function(
     });
 
     for (param, ty) in item.params().children().zip(&signature.parameters) {
-        let lowered = ty.lower(
+        let lowered = ty.ty.lower(
             &mut body.solver,
             &body.file.origin(param.span(), OriginKind::Annotation),
             &BTreeMap::new(),
@@ -694,7 +1008,7 @@ pub(crate) fn check_function(
                 )
                 .with_requirement(TypeRequirement {
                     span: annotation.annotation_span(),
-                    ty: ty.clone(),
+                    ty: ty.ty.clone(),
                 }),
             )
         } else {
@@ -708,10 +1022,11 @@ pub(crate) fn check_function(
             body.bind(name, Completion::Value(ty.clone()), param.is_mut());
         }
     }
-    if let Completion::Value(actual) = body.block(block.to_untyped()) {
+    let completion = body.block(block.to_untyped());
+    if let Some(actual) = completion.type_for_check() {
         body.solver.equal(
             &result,
-            &actual,
+            actual,
             body.return_origin(result_expression(block.to_untyped()), block.span()),
         );
     }

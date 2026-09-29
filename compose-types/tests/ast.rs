@@ -1,7 +1,7 @@
 use compose_library::diag::{FileError, FileResult};
 use compose_library::{Library, World};
 use compose_syntax::{FileId, Source};
-use compose_types::{Type, check_file};
+use compose_types::{check_file, Type};
 use std::io::{Read, Write};
 
 struct TestWorld {
@@ -47,12 +47,10 @@ fn checks_declared_functions_and_module_bindings() {
     let world = TestWorld::new("fn answer() -> Int { 4 } let n = answer();");
     let report = check_file(&world).expect("source exists");
     assert!(report.is_valid(), "{:?}", report.source_diagnostics());
-    assert!(
-        report
-            .bodies
-            .values()
-            .any(|body| body.binding_types.values().any(|ty| *ty == Type::Int))
-    );
+    assert!(report
+        .bodies
+        .values()
+        .any(|body| body.binding_types.values().any(|ty| *ty == Type::Int)));
 }
 
 fn check(text: &str) -> compose_types::FileCheckResult {
@@ -122,7 +120,7 @@ fn infers_vectors_from_returns_and_pushes_with_precise_conflicts() {
     assert_eq!(&text[span], "true");
     assert_eq!(
         expression_type(&report, text, "Vec::new()"),
-        Type::Vec(Box::new(Type::Int))
+        vector_type(Type::Int)
     );
 }
 
@@ -204,7 +202,7 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
     );
     assert_eq!(
         expression_type(&report, text, "make(4)"),
-        Type::Vec(Box::new(Type::Int))
+        vector_type(Type::Int)
     );
     let text = "fn make() -> Vec<Missing> { Vec::new() } let a = make();";
     let report = check(text);
@@ -216,19 +214,17 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
     );
     let ty = expression_type(&report, text, "make()");
     let unknown = match &ty {
-        Type::Vec(element) => match element.as_ref() {
+        Type::App(_, element) => match &element[0] {
             Type::Unknown(unknown) => Some(unknown),
             _ => None,
         },
         _ => None,
     }
     .expect("missing annotation preserves Vec<Unknown>");
-    assert!(
-        unknown
-            .causes()
-            .iter()
-            .all(|cause| report.diagnostics.contains_key(cause))
-    );
+    assert!(unknown
+        .causes()
+        .iter()
+        .all(|cause| report.diagnostics.contains_key(cause)));
     for text in [
         "fn missing(x) -> Int { 4 } let a = missing(true);",
         "fn missing() { 4 } let a = missing();",
@@ -250,11 +246,9 @@ fn malformed_bodies_do_not_block_readable_signatures_or_other_functions() {
     let report = check(text);
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.message == "expected Bool, found Int")
-    );
+    assert!(errors
+        .iter()
+        .any(|error| error.message == "expected Bool, found Int"));
     assert_eq!(expression_type(&report, text, "broken()"), Type::Int);
     for text in [
         "fn () -> Int { 1 }",
@@ -284,23 +278,15 @@ fn unknown_values_block_cascades_without_hiding_independent_errors() {
     assert_eq!(expression_type(&report, text, "known(false)"), Type::Bool);
     let report = check("let v = Vec::new();");
     assert_eq!(report.diagnostics.len(), 1);
-    assert!(
-        report.source_diagnostics()[0]
-            .message
-            .contains("cannot infer")
-    );
+    assert!(report.source_diagnostics()[0]
+        .message
+        .contains("cannot infer"));
 }
 
 #[test]
 fn module_returns_and_unsupported_constructs_are_diagnosed() {
-    for text in [
-        "return 4;",
-        "let text = \"hello\";",
-        "let a = [1, 2];",
-        "while (true) { 4; }",
-    ] {
-        let report = check(text);
-        assert!(!report.is_valid(), "accepted {text}");
+    for text in ["return 4;", "let a = [1]; a.get(0);", "for (x in 0..2) {}"] {
+        assert!(!check(text).is_valid(), "accepted {text}");
     }
 }
 
@@ -317,11 +303,9 @@ fn completion_propagates_through_conditions_and_call_operands() {
         "{:?}",
         report.source_diagnostics()
     );
-    assert!(
-        report.source_diagnostics()[0]
-            .message
-            .contains("unresolved symbol")
-    );
+    assert!(report.source_diagnostics()[0]
+        .message
+        .contains("unresolved symbol"));
 }
 
 #[test]
@@ -369,4 +353,133 @@ fn nested_signature_errors_do_not_discard_the_enclosing_body() {
         report.source_diagnostics()
     );
     assert_eq!(expression_type(&report, text, "f(true)"), Type::Int);
+}
+
+fn vector_type<V, E>(
+    element: compose_typeinfo::TypeExpr<V, E>,
+) -> compose_typeinfo::TypeExpr<V, E> {
+    compose_typeinfo::TypeExpr::app(<compose_library::foundations::types::VecValue as compose_library::foundations::types::NativeType>::identity(), vec![element])
+}
+
+#[test]
+fn strings_and_nominal_vectors_use_registered_members() {
+    let text = r#"
+        fn echo(s: String) -> String { s }
+        fn make() -> Vec<String> { Vec::new() }
+        let mut words = make();
+        words.push(echo("hello"));
+        let count: Int = words.len();
+        let empty: Bool = words.is_empty();
+        let length: Int = echo("hello").len();
+        let blank: Bool = "".is_empty();
+        let nested: Vec<Vec<Int>> = [[], [1, 2]];
+        let result: Vec<Int> = [];
+    "#;
+    assert_valid(text);
+    assert_eq!(
+        expression_type(&check(text), text, "make()"),
+        vector_type(Type::Str)
+    );
+    for bad in [
+        r#"let x = [1, "x"];"#,
+        r#"let mut x = [1]; x.push("x");"#,
+        r#"fn f() -> Int { "x" }"#,
+        "let x = [];",
+        "let x = [1]; x.push(2);",
+        r#"let x = "a" + "b";"#,
+        "[1].get(0);",
+        "[1].iter();",
+    ] {
+        assert!(!check(bad).is_valid(), "accepted {bad}");
+    }
+}
+
+#[test]
+fn unit_loops_check_bodies_and_control_destinations() {
+    assert_valid(
+        r#"
+        fn f(flag: Bool, xs: Vec<Int>) -> () {
+            while (flag) { for (x in xs) { if (flag) { continue; } else { break; } }; break; }
+        }
+        fn find(xs: Vec<Int>) -> Int { for (x in xs) { return x; }; 0 }
+        fn generic<T>(xs: Vec<T>) -> () { for (x in xs) { let same: T = x; } }
+        let a: () = while (false) { 123 };
+        let b: () = for (x in [1, 2]) { "discarded" };
+    "#,
+    );
+    for bad in [
+        "while (1) {}",
+        "while (true) { break 1; }",
+        "break;",
+        "continue;",
+        "let x: Int = while (false) {};",
+        "for (x in [1]) { let y: Bool = x; }",
+        "while (false) { let y: Bool = 1; }",
+        "for (x in [1]) { x = 2; }",
+        "while (true) { fn inner() -> () { break; } break; }",
+        "for (x in [1]) {} x;",
+        "for (x in [1]) { break true; }",
+    ] {
+        assert!(!check(bad).is_valid(), "accepted {bad}");
+    }
+}
+
+#[test]
+fn supplied_library_controls_nominal_declarations_and_signatures() {
+    use compose_typeinfo::semantic::DeclaredType as D;
+    use compose_typeinfo::{CallableSignature, DefinitionKind, TypeDefinition, TypeName};
+    let first = TypeName::new("Thing");
+    let second = TypeName::new("Thing");
+    let mut world = TestWorld::new("fn f(x: First) -> Second { x }");
+    world.library = Library::empty();
+    for (name, id) in [("First", first.clone()), ("Second", second)] {
+        world
+            .library
+            .type_info
+            .register_type(
+                name,
+                TypeDefinition {
+                    identity: id.clone(),
+                    parameters: vec![],
+                    kind: DefinitionKind::Struct(vec![]),
+                    methods: vec![],
+                },
+                D::App(id, vec![]),
+            )
+            .expect("custom type declaration");
+    }
+    assert!(!check_file(&world).expect("check").is_valid());
+    world.source = Source::new(
+        world.source.id(),
+        "fn f(x: First) -> First { supplied(x) }".into(),
+    );
+    world
+        .library
+        .type_info
+        .register_function(
+            "supplied",
+            CallableSignature {
+                type_parameters: vec![],
+                parameters: vec![compose_typeinfo::FunctionParameter::new(
+                    Some("value".into()),
+                    false,
+                    D::App(first.clone(), vec![]),
+                )],
+                result: D::App(first, vec![]),
+            },
+        )
+        .expect("custom function declaration");
+    assert!(check_file(&world).expect("check").is_valid());
+    world.source = Source::new(world.source.id(), "Vec::new();".into());
+    assert!(!check_file(&world).expect("check").is_valid());
+    world.source = Source::new(world.source.id(), "[1,2];".into());
+    assert!(!check_file(&world).expect("check").is_valid());
+    world.source = Source::new(world.source.id(), "fn f(x: String) -> Bool { true }".into());
+    assert!(check_file(&world).expect("check").is_valid());
+}
+
+#[test]
+fn returning_collection_operands_do_not_invent_missing_element_types() {
+    assert_valid("fn f() -> Int { [{ return 1; }] }");
+    assert_valid("fn f() -> Int { for (x in { return 1; }) { let y: Bool = x; } }");
 }

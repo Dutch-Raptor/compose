@@ -24,7 +24,7 @@ impl Add for &Str {
 
 #[scope]
 impl Str {
-    #[func]
+    #[func(runtime_only)]
     pub fn chars(self, vm: &mut dyn Vm) -> IterValue {
         IterValue::new(Iter::String(StringIterator::new(self.0)), vm)
     }

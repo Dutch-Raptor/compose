@@ -26,7 +26,7 @@ pub enum Value {
     Type(Type),
     Iterator(IterValue),
     Box(Boxed),
-    Array(ArrayValue),
+    Vec(VecValue),
     Range(RangeValue),
     Map(MapValue),
     Module(Module),
@@ -34,12 +34,12 @@ pub enum Value {
 
 #[scope]
 impl Value {
-    #[func(name = "to_string")]
+    #[func(name = "to_string", runtime_only)]
     pub fn to_string(self, vm: &dyn Vm) -> EcoString {
         self.repr(vm)
     }
 
-    #[func(name = "clone")]
+    #[func(name = "clone", runtime_only)]
     pub fn shallow_clone(self, vm: &mut dyn Vm) -> StrResult<Self> {
         Ok(match self {
             Value::Int(v) => Value::Int(v),
@@ -50,14 +50,14 @@ impl Value {
             Value::Type(v) => Value::Type(v),
             Value::Iterator(v) => Value::Iterator(v.shallow_clone(vm)),
             Value::Box(v) => Value::Box(v.shallow_clone(vm)),
-            Value::Array(v) => Value::Array(v.shallow_clone(vm)),
+            Value::Vec(v) => Value::Vec(v.shallow_clone(vm)),
             Value::Range(v) => Value::Range(v),
             Value::Map(v) => Value::Map(v.shallow_clone(vm)),
             Value::Module(v) => Value::Module(v.clone()),
         })
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn tap(self, vm: &mut dyn Vm, side_effect: Func) -> SourceResult<Self> {
         vm.call_func(
             &side_effect,
@@ -66,12 +66,12 @@ impl Value {
         Ok(self)
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn pipe(self, vm: &mut dyn Vm, transform: Func) -> SourceResult<Self> {
         vm.call_func(&transform, Args::new(transform.span, iter::once(self)))
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn ty(&self) -> Type {
         match self {
             Value::Int(_) => Type::of::<i64>(),
@@ -82,7 +82,7 @@ impl Value {
             Value::Type(_) => Type::of::<Type>(),
             Value::Iterator(_) => Type::of::<IterValue>(),
             Value::Box(_) => Type::of::<Boxed>(),
-            Value::Array(_) => Type::of::<ArrayValue>(),
+            Value::Vec(_) => Type::of::<VecValue>(),
             Value::Range(_) => Type::of::<RangeValue>(),
             Value::Map(_) => Type::of::<MapValue>(),
             Value::Module(_) => Type::of::<Module>(),
@@ -123,7 +123,7 @@ impl Value {
             | Value::Type(_)
             | Value::Iterator(_)
             | Value::Box(_)
-            | Value::Array(_)
+            | Value::Vec(_)
             | Value::Range(_)
             | Value::Map(_)
             | Value::Module(_)) => other,
@@ -182,7 +182,7 @@ impl Value {
         heap: &Heap,
     ) -> SourceResult<Option<Value>> {
         match self {
-            Value::Array(arr) => arr.index(index, index_span, heap),
+            Value::Vec(arr) => arr.index(index, index_span, heap),
             _ => bail!(target_span, "cannot index into `{}`", self.ty()),
         }
     }
@@ -220,7 +220,7 @@ impl fmt::Display for Value {
             Value::Type(v) => write!(f, "{}", v),
             Value::Iterator(v) => write!(f, "{:?}", v),
             Value::Box(v) => write!(f, "{}", v),
-            Value::Array(v) => write!(f, "{:?}", v),
+            Value::Vec(v) => write!(f, "{:?}", v),
             Value::Range(v) => write!(f, "{:?}", v),
             Value::Map(v) => write!(f, "{:?}", v),
             Value::Module(v) => write!(f, "{}", v.name()),
@@ -239,7 +239,7 @@ impl Repr for Value {
             Value::Type(v) => eco_format!("{v}"),
             Value::Iterator(v) => eco_format!("iterator({v:?})"),
             Value::Box(v) => eco_format!("{v}"),
-            Value::Array(v) => v.repr(vm),
+            Value::Vec(v) => v.repr(vm),
             Value::Range(r) => r.repr(vm),
             Value::Map(m) => m.repr(vm),
             Value::Module(m) => m.name().clone(),
@@ -316,7 +316,7 @@ primitive!(Type: "Type", Type);
 primitive!(UnitValue: "Unit", Unit);
 primitive!(IterValue: "Iterator", Iterator);
 primitive!(Boxed: "Box", Box);
-primitive!(ArrayValue: "Array", Array);
+primitive!(VecValue: "Vec", Vec);
 primitive!(RangeValue: "Range", Range);
 primitive!(MapValue: "Map", Map);
 primitive!(Module: "Module", Module);

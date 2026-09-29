@@ -2,7 +2,7 @@ use crate::evaluated::{Evaluated, ValueEvaluatedExtensions};
 use crate::{Eval, Machine};
 use compose_library::diag::SourceResult;
 use compose_library::foundations::cast::IntoValue;
-use compose_library::foundations::types::ArrayValue;
+use compose_library::foundations::types::VecValue;
 use compose_library::{Value, Vm};
 use compose_syntax::ast;
 
@@ -14,8 +14,6 @@ impl<'a> Eval for ast::Array<'a> {
             .map(|e| e.eval(vm).map(|v| v.value))
             .collect::<SourceResult<Vec<Value>>>()?;
 
-        Ok(ArrayValue::from(vm.heap_mut(), inner)
-            .into_value()
-            .mutable())
+        Ok(VecValue::from(vm.heap_mut(), inner).into_value().mutable())
     }
 }

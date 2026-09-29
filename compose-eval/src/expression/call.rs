@@ -45,7 +45,6 @@ impl ast::FuncCall<'_> {
         let field = field_access.field();
 
         let target = target_expr.eval(vm)?;
-        let mut args = self.args().eval(vm)?;
 
         let callee_binding = {
             let res = target.value.ty().scope().try_get(&field);
@@ -92,6 +91,7 @@ impl ast::FuncCall<'_> {
             }
         }
 
+        let mut args = self.args().eval(vm)?;
         args.insert(0, target_expr.span(), target.value);
 
         Ok((Evaluated::new(callee, target.mutable), args))
@@ -99,7 +99,18 @@ impl ast::FuncCall<'_> {
 
     fn eval_regular_call(&self, vm: &mut Machine) -> SourceResult<(Evaluated, Args)> {
         let callee = self.callee().eval(vm)?;
-        let args = self.args().eval(vm)?.spanned(self.span());
+        let mutable_receiver = match &callee.value {
+            Value::Func(func) if func.requires_mut_self() => {
+                Some(func.name().unwrap_or("method").to_owned())
+            }
+            _ => None,
+        };
+        let args = if let Some(function_name) = mutable_receiver {
+            self.args().eval_with_mutable_receiver(vm, &function_name)?
+        } else {
+            self.args().eval(vm)?
+        }
+        .spanned(self.span());
         Ok((callee, args))
     }
 }
@@ -121,7 +132,20 @@ fn err_call_associated_function_as_method<T>(
 #[extension(trait EvalArgs)]
 impl ast::Args<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Args> {
+        self.eval_inner(vm, None)
+    }
+
+    fn eval_with_mutable_receiver(
+        self,
+        vm: &mut Machine,
+        function_name: &str,
+    ) -> SourceResult<Args> {
+        self.eval_inner(vm, Some(function_name))
+    }
+
+    fn eval_inner(self, vm: &mut Machine, mutable_receiver: Option<&str>) -> SourceResult<Args> {
         let mut items = EcoVec::with_capacity(self.items().count());
+        let mut checked_receiver = false;
 
         // If we are within a let binding, function args cannot refer to the let binding,
         // So there is no need to defer these errors
@@ -129,11 +153,28 @@ impl ast::Args<'_> {
             for arg in self.items() {
                 let span = arg.span();
                 match arg {
-                    ast::Arg::Pos(expr) => items.push(Arg {
-                        span,
-                        name: None,
-                        value: Spanned::new(expr.eval(vm)?.value, expr.span()),
-                    }),
+                    ast::Arg::Pos(expr) => {
+                        let evaluated = expr.eval(vm)?;
+                        if let Some(function_name) = mutable_receiver
+                            && !checked_receiver
+                        {
+                            checked_receiver = true;
+                            if !evaluated.mutable {
+                                let value = expr.to_untyped().to_text();
+                                let receiver_ty = evaluated.value.ty();
+                                bail!(expr.span(), "cannot call method `{}` on an immutable {}", function_name, receiver_ty.name();
+                                    label_message: "the receiver `{value}` is immutable";
+                                    note: "this method requires a mutable receiver";
+                                    hint: "make `{value}` mutable with `let mut`";
+                                )
+                            }
+                        }
+                        items.push(Arg {
+                            span,
+                            name: None,
+                            value: Spanned::new(evaluated.value, expr.span()),
+                        });
+                    }
                     ast::Arg::Named(named) => items.push(Arg {
                         span,
                         name: Some(named.name().get().into()),

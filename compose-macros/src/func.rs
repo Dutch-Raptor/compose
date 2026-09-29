@@ -10,7 +10,8 @@ use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, Result, ReturnType, Type, parse_quote};
 
 pub fn func(stream: TokenStream, item: &ItemFn) -> Result<TokenStream> {
-    let func = parse(stream, item)?;
+    let mut func = parse(stream, item)?;
+    func.type_info = create_type_info(&func)?;
     Ok(create(&func, item))
 }
 
@@ -78,6 +79,7 @@ fn create_func_data(func: &Func) -> TokenStream {
         parent: _parent,
         vis: _vis,
         special,
+        ..
     } = func;
 
     let scope = if *scope {
@@ -87,7 +89,7 @@ fn create_func_data(func: &Func) -> TokenStream {
     };
 
     let closure = create_wrapper_closure(func);
-    let ty = create_type_info(func);
+    let ty = &func.type_info;
 
     let fn_type = match special.self_ {
         Some(Param {
@@ -106,109 +108,187 @@ fn create_func_data(func: &Func) -> TokenStream {
             closure: #closure,
             scope: ::std::sync::LazyLock::new(|| #scope),
             fn_type: #fn_type,
-            ty: ::std::sync::LazyLock::new(|| #ty),
+            signature: ::std::sync::LazyLock::new(|| #ty),
         }
     }
 }
 
-fn create_type_info(func: &Func) -> TokenStream {
-    let ret = ty_tokens(&func.return_type);
-    let mut fixed_params = Vec::new();
-
-    for param in &func.params {
-        if param.variadic {
-            let variadic = match &param.interface {
-                Some(interface) => interface_ty_tokens(interface),
-                None => ty_tokens(&param.ty),
-            };
-
-            return quote! {
-                ::compose_typeinfo::Ty::VariadicFn {
-                    params: vec![#(#fixed_params),*],
-                    variadic: Box::new(#variadic),
-                    ret: Box::new(#ret),
-                }
-            };
+/// Explicit signatures include the receiver as the first parameter.
+/// Example: `#[func(signature = "<T>(Vec<T>, T) -> ()")]`.
+/// Emit checked metadata, rejecting signatures that cannot be represented faithfully.
+fn create_type_info(func: &Func) -> Result<TokenStream> {
+    if func.runtime_only {
+        if func.signature.is_some() {
+            bail!(
+                func.rust_name,
+                "runtime_only cannot have a checked signature"
+            );
         }
-
-        fixed_params.push(ty_tokens(&param.ty));
+        return Ok(quote! { None });
     }
-
-    quote! {
-        ::compose_typeinfo::Ty::Fn(vec![#(#fixed_params),*], Box::new(#ret))
+    if func.params.iter().any(|p| p.variadic || p.named) {
+        bail!(
+            func.rust_name,
+            "named/variadic parameters require explicit runtime_only until supported by checking"
+        );
+    }
+    let mut generics = Vec::new();
+    let (params, ret) = if let Some(text) = &func.signature {
+        let signature: ExplicitSignature = syn::parse_str(text)?;
+        for parameter in signature.generics.params {
+            let syn::GenericParam::Type(t) = parameter else {
+                bail!(parameter, "only type parameters are supported");
+            };
+            if !t.bounds.is_empty() || t.default.is_some() {
+                bail!(t, "bounds and defaults are not supported yet");
+            }
+            if generics.contains(&t.ident) {
+                bail!(t, "duplicate generic parameter");
+            }
+            generics.push(t.ident);
+        }
+        if signature.params.len() != func.params.len() + usize::from(func.special.self_.is_some()) {
+            bail!(
+                func.rust_name,
+                "Compose signature must include the receiver and match positional arity"
+            );
+        }
+        (signature.params, signature.result)
+    } else {
+        let mut params: Vec<Type> = func.special.self_.iter().map(|p| p.ty.clone()).collect();
+        params.extend(func.params.iter().map(|p| p.ty.clone()));
+        (params, func.return_type.clone())
+    };
+    let declarations = generics
+        .iter()
+        .map(|g| quote! { let #g = ::compose_typeinfo::SymbolId::fresh(); });
+    let binders = generics.iter().map(|g| {
+        let name = g.to_string();
+        quote! { ::compose_typeinfo::GenericParameter { id:#g, name:#name.into() } }
+    });
+    let mut parameter_names = Vec::new();
+    let mut parameter_mutability = Vec::new();
+    let method = func.special.self_.is_some();
+    if let Some(receiver) = &func.special.self_ {
+        parameter_names.push(receiver.name.clone());
+        parameter_mutability.push(matches!(&receiver.binding, Binding::RefMut));
+    }
+    parameter_names.extend(func.params.iter().map(|parameter| parameter.name.clone()));
+    parameter_mutability.extend(func.params.iter().map(|_| false));
+    let params = params
+        .iter()
+        .zip(parameter_names.iter().zip(&parameter_mutability))
+        .map(|(ty, (name, mutable))| {
+            let ty = ty_tokens(ty, &generics)?;
+            let name = if method {
+                quote! { Some(#name.to_string()) }
+            } else {
+                quote! { None }
+            };
+            Ok(quote! {
+                ::compose_typeinfo::FunctionParameter::new(
+                    #name,
+                    #mutable,
+                    #ty,
+                )
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let ret = ty_tokens(&ret, &generics)?;
+    Ok(quote! { Some({
+        #(#declarations)*
+        ::compose_typeinfo::CallableSignature { type_parameters: vec![#(#binders),*], parameters: vec![#(#params),*], result: #ret }
+    }) })
+}
+/// Compose-facing signature syntax, independent of the Rust implementation types.
+struct ExplicitSignature {
+    /// Generic binders supplied by the explicit signature.
+    generics: syn::Generics,
+    /// Positional types, including any instance receiver.
+    params: Vec<Type>,
+    /// The declared result of the Compose call.
+    result: Type,
+}
+impl Parse for ExplicitSignature {
+    fn parse(input: ParseStream<'_>) -> Result<Self> {
+        let generics = input.parse()?;
+        let content;
+        syn::parenthesized!(content in input);
+        let params = content
+            .parse_terminated(Type::parse, syn::Token![,])?
+            .into_iter()
+            .collect();
+        input.parse::<syn::Token![->]>()?;
+        Ok(Self {
+            generics,
+            params,
+            result: input.parse()?,
+        })
     }
 }
-
-fn interface_ty_tokens(interface: &Type) -> TokenStream {
-    match interface {
-        Type::Path(_) => quote! {
-            <dyn #interface as #foundations::type_info::NativeInterface>::interface_ty()
-        },
-        _ => quote! {
-            <#interface as #foundations::type_info::NativeInterface>::interface_ty()
-        },
-    }
-}
-
-fn ty_tokens(ty: &Type) -> TokenStream {
-    match ty {
-        Type::Tuple(tuple) if tuple.elems.is_empty() => quote! { ::compose_typeinfo::Ty::Unit },
-        Type::Reference(reference) => ty_tokens(&reference.elem),
+/// Translate a supported Rust or explicit signature type into a portable declaration.
+fn ty_tokens(ty: &Type, generics: &[Ident]) -> Result<TokenStream> {
+    let base = quote! { ::compose_typeinfo::semantic::DeclaredType };
+    Ok(match ty {
+        Type::Tuple(t) if t.elems.is_empty() => quote! { #base::Unit },
+        Type::Reference(r) => return ty_tokens(&r.elem, generics),
         Type::Path(path) => {
-            let Some(segment) = path.path.segments.last() else {
-                return quote! { ::compose_typeinfo::Ty::Error };
-            };
+            let segment = path.path.segments.last().expect("type path");
             let ident = &segment.ident;
-            let name = ident.to_string();
-
-            match name.as_str() {
-                "bool" => quote! { ::compose_typeinfo::Ty::Bool },
-                "i64" | "usize" => quote! { ::compose_typeinfo::Ty::Int },
-                "f64" => quote! { ::compose_typeinfo::Ty::Float },
-                "EcoString" | "String" | "Str" => quote! { ::compose_typeinfo::Ty::Str },
-                "Value" => quote! { ::compose_typeinfo::Ty::Error },
-                "StrResult" | "SourceResult" => first_generic_ty(segment)
-                    .map(|inner| ty_tokens(inner))
-                    .unwrap_or_else(|| quote! { ::compose_typeinfo::Ty::Error }),
-                "Option" => first_generic_ty(segment)
-                    .map(|inner| {
-                        let inner = ty_tokens(inner);
-                        quote! {
-                            ::compose_typeinfo::Ty::App(
-                                ::compose_typeinfo::TypeName::std("Option"),
-                                vec![#inner],
-                            )
-                        }
-                    })
-                    .unwrap_or_else(|| quote! { ::compose_typeinfo::Ty::Error }),
-                "Vec" => first_generic_ty(segment)
-                    .map(|inner| {
-                        let inner = ty_tokens(inner);
-                        quote! {
-                            ::compose_typeinfo::Ty::App(
-                                ::compose_typeinfo::TypeName::std("Array"),
-                                vec![#inner],
-                            )
-                        }
-                    })
-                    .unwrap_or_else(|| quote! { ::compose_typeinfo::Ty::Error }),
-                _ => quote! {
-                    ::compose_typeinfo::Ty::App(
-                        ::compose_typeinfo::TypeName::std(stringify!(#ident)),
-                        Vec::new(),
-                    )
-                },
+            if generics.contains(ident) {
+                return Ok(quote! { #base::Param(#ident) });
+            }
+            match ident.to_string().as_str() {
+                "bool" | "Bool" => quote! { #base::Bool },
+                "i64" | "usize" | "Int" => quote! { #base::Int },
+                "EcoString" | "String" | "Str" => quote! { #base::Str },
+                "StrResult" | "SourceResult" => {
+                    return ty_tokens(
+                        first_generic_ty(segment)
+                            .ok_or_else(|| syn::Error::new_spanned(ty, "missing result type"))?,
+                        generics,
+                    );
+                }
+                "Vec" => {
+                    let inner = ty_tokens(
+                        first_generic_ty(segment).ok_or_else(|| {
+                            syn::Error::new_spanned(ty, "missing Vec element type")
+                        })?,
+                        generics,
+                    )?;
+                    quote! { #base::App(<#foundations::types::VecValue as #foundations::types::NativeType>::identity(), vec![#inner]) }
+                }
+                "Value" | "Option" | "f64" | "Self" => bail!(
+                    ty,
+                    "unsupported Rust type mapping; provide an explicit Compose signature or mark runtime_only"
+                ),
+                _ => {
+                    if !matches!(segment.arguments, syn::PathArguments::None) {
+                        bail!(
+                            ty,
+                            "generic native types need an explicit supported mapping"
+                        );
+                    }
+                    quote! { #base::App(<#ty as #foundations::types::NativeType>::identity(), vec![]) }
+                }
             }
         }
-        _ => quote! { ::compose_typeinfo::Ty::Error },
-    }
+        _ => bail!(
+            ty,
+            "unsupported Rust type mapping; provide an explicit Compose signature or mark runtime_only"
+        ),
+    })
 }
 
+/// Extract exactly one type argument; reject additional or non-type arguments.
 fn first_generic_ty(segment: &syn::PathSegment) -> Option<&Type> {
     let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
         return None;
     };
 
+    if args.args.len() != 1 {
+        return None;
+    }
     args.args.iter().find_map(|arg| match arg {
         syn::GenericArgument::Type(ty) => Some(ty),
         _ => None,
@@ -313,6 +393,11 @@ struct Func {
     parent: Option<Type>,
     vis: syn::Visibility,
     special: SpecialParams,
+    /// Optional Compose signature overriding Rust type mapping.
+    signature: Option<String>,
+    /// Exclude this callable from static checking.
+    runtime_only: bool,
+    type_info: TokenStream,
 }
 
 struct Param {
@@ -363,6 +448,9 @@ fn parse(stream: TokenStream, item: &ItemFn) -> Result<Func> {
         scope: meta.scope,
         parent: meta.parent,
         vis: item.vis.clone(),
+        signature: meta.signature,
+        runtime_only: meta.runtime_only,
+        type_info: TokenStream::new(),
     })
 }
 
@@ -376,15 +464,37 @@ pub struct Meta {
     ///
     /// Used for functions in a scope.
     pub parent: Option<Type>,
+    /// Optional Compose signature overriding Rust type mapping.
+    pub signature: Option<String>,
+    /// Exclude this callable from static checking.
+    pub runtime_only: bool,
 }
 
 impl Parse for Meta {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
-        Ok(Self {
-            scope: parse_flag::<kw::scope>(input)?,
-            name: parse_string::<kw::name>(input)?,
-            parent: parse_key_value::<kw::parent, _>(input)?,
-        })
+        let mut meta = Self {
+            scope: false,
+            name: None,
+            parent: None,
+            signature: None,
+            runtime_only: false,
+        };
+        while !input.is_empty() {
+            if input.peek(kw::scope) {
+                meta.scope = parse_flag::<kw::scope>(input)?;
+            } else if input.peek(kw::name) {
+                meta.name = parse_string::<kw::name>(input)?;
+            } else if input.peek(kw::parent) {
+                meta.parent = parse_key_value::<kw::parent, _>(input)?;
+            } else if input.peek(kw::signature) {
+                meta.signature = parse_string::<kw::signature>(input)?;
+            } else if input.peek(kw::runtime_only) {
+                meta.runtime_only = parse_flag::<kw::runtime_only>(input)?;
+            } else {
+                return Err(input.error("unknown func option"));
+            }
+        }
+        Ok(meta)
     }
 }
 
@@ -488,4 +598,46 @@ impl Parse for VariadicMeta {
 
 fn determine_name(ident: &Ident, name: Option<String>) -> String {
     name.unwrap_or_else(|| ident.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checked_signatures_reject_lossy_mappings() {
+        for item in [
+            quote! { fn bad(value: Value) {} },
+            quote! { fn bad() -> Option<i64> { todo!() } },
+            quote! { fn bad() -> f64 { 1.0 } },
+        ] {
+            let item: ItemFn = syn::parse2(item).expect("fixture");
+            assert!(func(TokenStream::new(), &item).is_err());
+            assert!(func(quote! { runtime_only }, &item).is_ok());
+        }
+    }
+    #[test]
+    fn explicit_signature_checks_binders_and_receiver_arity() {
+        let item: ItemFn = syn::parse_quote! { fn push(&mut self, value: Value) {} };
+        assert!(
+            func(
+                quote! { parent = VecValue, signature = "<T>(Vec<T>, T) -> ()" },
+                &item
+            )
+            .is_ok()
+        );
+        assert!(
+            func(
+                quote! { parent = VecValue, signature = "<T>(T) -> ()" },
+                &item
+            )
+            .is_err()
+        );
+        assert!(
+            func(
+                quote! { parent = VecValue, signature = "<T, T>(Vec<T>, T) -> ()" },
+                &item
+            )
+            .is_err()
+        );
+    }
 }

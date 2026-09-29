@@ -472,9 +472,9 @@ mod tests {
                         Plus("+")
                         Int("2")
                     ]
-                    Error(E0001_UNCLOSED_DELIMITER)
                 ]
             ]
+            Error(E0001_UNCLOSED_DELIMITER)
         );
     }
 

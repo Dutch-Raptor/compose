@@ -106,7 +106,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 | Value::Unit(_)
                 | Value::Str(_)
                 | Value::Iterator(_)
-                | Value::Array(_)
+                | Value::Vec(_)
                 | Value::Range(_)
                 | Value::Map(_)
                 | Value::Box(_)
@@ -120,6 +120,9 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             instance.symbol_table.insert(symbol);
         }
 
+        for name in ["Int", "int", "Bool", "bool", "String", "Unit", "unit"] {
+            instance.register_builtin(name, SymbolKind::Type);
+        }
         instance
     }
 
@@ -141,6 +144,13 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         symbol.with_kind(SymbolKind::Type);
         self.symbol_table.insert(symbol);
         id
+    }
+
+    /// Native declaration binders retain identity and display names across body checks.
+    pub fn register_native_parameter(&mut self, id: SymbolId, name: &str) {
+        let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
+        symbol.with_kind(SymbolKind::Type);
+        self.symbol_table.insert(symbol);
     }
 
     pub fn set_emit_diagnostics(&mut self, emit_diagnostics: bool) {

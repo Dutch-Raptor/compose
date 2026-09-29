@@ -2,127 +2,13 @@ use crate::{DiagnosticId, TyVarId};
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::Span;
 
-/// A type used while collecting/checking a body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ty {
-    /// The initial signed integer type; numeric widths are a later extension.
-    Int,
-    /// Boolean values.
-    Bool,
-    /// The normal value type of `()` and explicitly discarded block results.
-    Unit,
-    /// A vector with one element type, possibly still being inferred.
-    Vec(Box<Self>),
-    /// Fixed-arity function: positional parameter types, followed by result type.
-    Fn(Vec<Self>, Box<Self>),
-    /// A rigid generic parameter identified by its resolved declaration.
-    Param(SymbolId),
-    /// Unavailable information accounted for by an existing diagnostic.
-    Unknown(Unknown),
-    /// A body-owned inference variable that later equalities can determine.
-    Var(TyVarId),
-}
-
-impl Ty {
-    /// Construct a vector type with the given element type.
-    #[must_use]
-    pub fn vector(element: Self) -> Self {
-        Self::Vec(Box::new(element))
-    }
-    /// Construct a fixed-arity function type.
-    #[must_use]
-    pub fn function(parameters: Vec<Self>, result: Self) -> Self {
-        Self::Fn(parameters, Box::new(result))
-    }
-}
-
-/// Final type information, without live inference variables.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Type {
-    /// The initial integer type.
-    Int,
-    /// Boolean values.
-    Bool,
-    /// The unit value `()`; distinct from no normal completion.
-    Unit,
-    /// Vector structure, retained even if its element type is unavailable.
-    Vec(Box<Self>),
-    /// Positional parameter types and result type, potentially containing Unknowns.
-    Fn(Vec<Self>, Box<Self>),
-    /// A fully known, abstract generic parameter; not an inference hole.
-    Param(SymbolId),
-    /// An unavailable leaf associated with one or more originating errors.
-    Unknown(Unknown),
-}
-
-impl Type {
-    /// Structural locations whose unavailable information is owned by this error.
-    pub(crate) fn unknown_paths(&self, cause: DiagnosticId) -> Vec<Vec<TypePath>> {
-        fn visit(
-            ty: &Type,
-            cause: DiagnosticId,
-            path: &mut Vec<TypePath>,
-            paths: &mut Vec<Vec<TypePath>>,
-        ) {
-            match ty {
-                Type::Unknown(unknown) if unknown.causes.contains(&cause) => {
-                    paths.push(path.clone())
-                }
-                Type::Vec(element) => {
-                    path.push(TypePath::Element);
-                    visit(element, cause, path, paths);
-                    path.pop();
-                }
-                Type::Fn(parameters, result) => {
-                    for (index, parameter) in parameters.iter().enumerate() {
-                        path.push(TypePath::Parameter(index));
-                        visit(parameter, cause, path, paths);
-                        path.pop();
-                    }
-                    path.push(TypePath::Return);
-                    visit(result, cause, path, paths);
-                    path.pop();
-                }
-                _ => {}
-            }
-        }
-        let mut paths = Vec::new();
-        visit(self, cause, &mut Vec::new(), &mut paths);
-        paths
-    }
-
-    /// Select a component of a frozen type. An empty path selects the whole type;
-    /// a path incompatible with its structure has no component.
-    #[must_use]
-    pub fn at_path(&self, path: &[TypePath]) -> Option<&Self> {
-        path.iter().try_fold(self, |ty, step| match (ty, step) {
-            (Self::Vec(element), TypePath::Element) => Some(element.as_ref()),
-            (Self::Fn(parameters, _), TypePath::Parameter(index)) => parameters.get(*index),
-            (Self::Fn(_, result), TypePath::Return) => Some(result.as_ref()),
-            _ => None,
-        })
-    }
-}
-
-/// A distinct unavailable type hole and the errors accounting for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unknown {
-    /// Original generic binder, if this hole came from instantiation.
-    pub(crate) parameter: Option<SymbolId>,
-    /// Original variable identity; distinct holes can share the same cause.
-    pub(crate) variable: TyVarId,
-    /// Existing diagnostics that account for this unavailable information.
-    pub(crate) causes: Vec<DiagnosticId>,
-}
-
-impl Unknown {
-    /// Originating diagnostics. Use the body's diagnostics for local causes or
-    /// `FileCheckResult::diagnostics` when the body imports declaration errors.
-    #[must_use]
-    pub fn causes(&self) -> &[DiagnosticId] {
-        &self.causes
-    }
-}
+/// A body-local type that may still contain inference variables.
+pub type Ty = compose_typeinfo::TypeExpr<TyVarId, Unknown>;
+/// A checked result with recovery information but no live inference variables.
+pub type Type = compose_typeinfo::TypeExpr<std::convert::Infallible, Unknown>;
+/// Diagnostic causes and identity retained for an unresolved type hole.
+pub type Unknown = compose_typeinfo::semantic::Unknown<TyVarId, DiagnosticId>;
+pub use compose_typeinfo::TypePath;
 
 /// Why a source expression introduces a requirement; never changes unification rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,17 +158,6 @@ impl DiagnosticPayload {
     }
 }
 
-/// One step from an outer type to a component, for conflicts or annotation holes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum TypePath {
-    /// Vector element type.
-    Element,
-    /// Zero-based positional function parameter; the number is not an identity.
-    Parameter(usize),
-    /// Function result type.
-    Return,
-}
-
 /// Structured failure plus the source evidence retained by inference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeDiagnostic {
@@ -409,39 +284,30 @@ impl Origin {
     }
 }
 
-/// A declared generic signature. Parameters remain rigid while checking its body.
-#[derive(Debug, Clone)]
-pub struct Signature {
-    /// Generic declarations freshly instantiated at each reference to this callable.
-    pub type_parameters: Vec<SymbolId>,
-    /// Fully declared positional parameter types; no inference variables or Unknowns.
-    pub parameters: Vec<Ty>,
-    /// Fully declared result, rigid while checking the function's own body.
-    pub result: Ty,
+/// A solver-facing signature whose declared shape is validated before use.
+pub type Signature = compose_typeinfo::FunctionSignature<Ty>;
+/// Enforce that reusable signatures contain no body-owned inference state.
+pub(crate) trait SignatureValidity {
+    /// Panic if any parameter or result contains an inference or recovery leaf.
+    fn validate(&self);
 }
-
-impl Signature {
-    /// Describe a declaration; the resolver validates completeness when registered.
-    #[must_use]
-    pub const fn new(type_parameters: Vec<SymbolId>, parameters: Vec<Ty>, result: Ty) -> Self {
-        Self {
-            type_parameters,
-            parameters,
-            result,
-        }
-    }
-
-    pub(crate) fn validate(&self) {
+impl SignatureValidity for Signature {
+    fn validate(&self) {
         fn declared(ty: &Ty) -> bool {
             match ty {
                 Ty::Var(_) | Ty::Unknown(_) => false,
-                Ty::Vec(element) => declared(element),
-                Ty::Fn(parameters, result) => parameters.iter().all(declared) && declared(result),
+                Ty::App(_, arguments) => arguments.iter().all(declared),
+                Ty::Fn(parameters, result) => {
+                    parameters.iter().all(|parameter| declared(&parameter.ty)) && declared(result)
+                }
                 _ => true,
             }
         }
         assert!(
-            self.parameters.iter().all(declared) && declared(&self.result),
+            self.parameters
+                .iter()
+                .all(|parameter| declared(&parameter.ty))
+                && declared(&self.result),
             "signature must be fully declared"
         );
     }
@@ -464,19 +330,43 @@ impl Argument {
     }
 }
 
-/// Normal completion is independent of whether type information is available.
+/// A checked expression's type information and normal completion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Completion {
     /// A normally completing expression supplies a value with this type.
     Value(Ty),
-    /// Control flow does not produce a normal value, for example an explicit return.
+    /// No typeable value is available, for example for an explicit return statement.
     NoNormalValue,
+    /// A type is available for checking, but evaluation cannot produce a normal value.
+    ///
+    /// This includes an explicit tail expression after a terminating statement and
+    /// expressions whose operands do not complete. The type still participates in
+    /// ordinary type constraints, while the expression remains non-completing at runtime.
+    UnreachableValue(Ty),
+}
+
+impl Completion {
+    /// Return the available type for ordinary type checking, if there is one.
+    #[must_use]
+    pub fn type_for_check(&self) -> Option<&Ty> {
+        match self {
+            Self::Value(ty) | Self::UnreachableValue(ty) => Some(ty),
+            Self::NoNormalValue => None,
+        }
+    }
+
+    /// Whether evaluation can produce a value and continue normally.
+    #[must_use]
+    pub const fn completes_normally(&self) -> bool {
+        matches!(self, Self::Value(_))
+    }
 }
 
 /// A checked branch supplied to a conditional join.
 #[derive(Debug, Clone)]
 pub struct Branch {
-    /// Whether the arm supplies a normal value and, if so, its type.
+    /// Whether the arm supplies a normally reachable value, a dead syntactic tail,
+    /// or no typeable value.
     pub completion: Completion,
     /// The arm's result location; joining replaces its kind with branch provenance.
     pub origin: Origin,
@@ -488,6 +378,14 @@ impl Branch {
     pub const fn value(ty: Ty, origin: Origin) -> Self {
         Self {
             completion: Completion::Value(ty),
+            origin,
+        }
+    }
+    /// A branch with a typed tail that cannot be reached at runtime.
+    #[must_use]
+    pub const fn unreachable_value(ty: Ty, origin: Origin) -> Self {
+        Self {
+            completion: Completion::UnreachableValue(ty),
             origin,
         }
     }

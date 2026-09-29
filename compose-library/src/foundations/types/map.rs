@@ -1,7 +1,7 @@
 use crate::repr::Repr;
 use compose_library::diag::StrResult;
 use compose_library::foundations::cast::IntoValue;
-use compose_library::foundations::iterator::{ArrayIter, IterValue};
+use compose_library::foundations::iterator::{IterValue, VecIter};
 use compose_library::foundations::ops::Comparison;
 use compose_library::gc::{Heap, HeapRef, Trace, UntypedRef};
 use compose_library::{Value, Vm};
@@ -43,34 +43,34 @@ impl MapValue {
 
 #[scope]
 impl MapValue {
-    #[func]
+    #[func(runtime_only)]
     pub fn get(&self, vm: &dyn Vm, key: EcoString) -> Option<Value> {
         self.0.get_unwrap(vm.heap()).get(&key).cloned()
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn insert(&mut self, vm: &mut dyn Vm, key: EcoString, value: Value) {
         self.0.get_mut_unwrap(vm.heap_mut()).insert(key, value);
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn len(&self, vm: &dyn Vm) -> usize {
         self.0.get_unwrap(vm.heap()).len()
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn contains_key(&self, vm: &dyn Vm, key: EcoString) -> bool {
         self.0.get_unwrap(vm.heap()).contains_key(&key)
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn values(&self, vm: &mut dyn Vm) -> IterValue {
         let values: EcoVec<_> = self.0.get_unwrap(vm.heap()).values().cloned().collect();
 
-        IterValue::new(ArrayIter::from(values).into(), vm)
+        IterValue::new(VecIter::from(values).into(), vm)
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn keys(&self, vm: &mut dyn Vm) -> IterValue {
         let keys: EcoVec<_> = self
             .0
@@ -79,7 +79,7 @@ impl MapValue {
             .map(|s| s.as_str().into_value())
             .collect();
 
-        IterValue::new(ArrayIter::from(keys).into(), vm)
+        IterValue::new(VecIter::from(keys).into(), vm)
     }
 }
 

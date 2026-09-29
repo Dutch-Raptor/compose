@@ -2,10 +2,10 @@ use crate::evaluated::Evaluated;
 use crate::expression::pattern::{PatternContext, PatternMatchResult, destructure_pattern};
 use crate::vm::{FlowEvent, Tracked};
 use crate::{Eval, Machine};
+use compose_library::bail;
 use compose_library::diag::{At, SourceResult};
 use compose_library::foundations::iterator::{IterValue, ValueIterator};
 use compose_library::foundations::scope::{BindingKind, Visibility};
-use compose_library::{Value, bail};
 use compose_syntax::ast;
 use compose_syntax::ast::AstNode;
 
@@ -36,21 +36,17 @@ impl Eval for ast::Conditional<'_> {
 
 impl Eval for ast::WhileLoop<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
-        let mut output = Value::unit();
         let flow = vm.flow.take();
         loop {
             let vm_in_flow_scope = &mut vm.new_flow_scope_guard();
             if !eval_condition(self.condition().expr(), vm_in_flow_scope)? {
                 break;
             }
-            output = self.body().eval(vm_in_flow_scope)?.value;
+            self.body().eval(vm_in_flow_scope)?;
 
             match &vm_in_flow_scope.flow {
                 None => {}
-                Some(FlowEvent::Break(_, value)) => {
-                    if let Some(value) = value {
-                        output = value.clone();
-                    }
+                Some(FlowEvent::Break(..)) => {
                     vm_in_flow_scope.flow = None;
                     break;
                 }
@@ -63,7 +59,7 @@ impl Eval for ast::WhileLoop<'_> {
             vm.flow = Some(flow);
         }
 
-        Ok(Evaluated::mutable(output))
+        Ok(Evaluated::unit())
     }
 }
 
@@ -71,7 +67,6 @@ impl Eval for ast::ForLoop<'_> {
     //noinspection RsUnnecessaryQualifications - False positive
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
         let vm = &mut vm.temp_root_guard();
-        let mut output = Value::unit();
         let pattern = self.binding();
         let iterable_expr = self.iterable();
         let iterator = {
@@ -98,17 +93,14 @@ impl Eval for ast::ForLoop<'_> {
                     bail!(err);
                 }
 
-                output = body.eval(vm)?.value;
+                body.eval(vm)?;
 
                 SourceResult::Ok(())
             })?;
 
             match &vm.flow {
                 None => {}
-                Some(FlowEvent::Break(_, value)) => {
-                    if let Some(value) = value {
-                        output = value.clone();
-                    }
+                Some(FlowEvent::Break(..)) => {
                     vm.flow = None;
                     break;
                 }
@@ -121,7 +113,7 @@ impl Eval for ast::ForLoop<'_> {
             vm.flow = Some(flow);
         }
 
-        Ok(Evaluated::mutable(output))
+        Ok(Evaluated::unit())
     }
 }
 

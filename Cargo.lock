@@ -435,7 +435,6 @@ dependencies = [
 name = "compose-typeinfo"
 version = "0.1.0"
 dependencies = [
- "compose-syntax",
  "ecow",
 ]
 
@@ -447,6 +446,7 @@ dependencies = [
  "compose-library",
  "compose-resolve",
  "compose-syntax",
+ "compose-typeinfo",
 ]
 
 [[package]]

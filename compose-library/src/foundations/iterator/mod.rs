@@ -6,10 +6,10 @@ use std::collections::HashMap;
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
 
-mod array_iter;
 mod iter_combinators;
 mod range_iter;
 mod string_iter;
+mod vec_iter;
 
 use crate::{
     Value,
@@ -17,12 +17,12 @@ use crate::{
     foundations::support::eval_func,
     foundations::support::eval_predicate,
 };
-pub use array_iter::*;
-use compose_library::foundations::types::{ArrayValue, Func, MapValue, Str};
+use compose_library::foundations::types::{Func, MapValue, Str, VecValue};
 use compose_library::gc::{HeapRef, Trace, UntypedRef};
 pub use iter_combinators::*;
 pub use range_iter::*;
 pub use string_iter::*;
+pub use vec_iter::*;
 
 #[ty(scope, cast, name = "Iterator")]
 #[derive(Debug, Clone, Copy)]
@@ -68,8 +68,8 @@ impl IterValue {
                 hint: "try dereferencing the box first with `*`"
             )
             .into()),
-            Value::Array(arr) => Ok(IterValue::new(
-                Iter::Array(ArrayIter::new(
+            Value::Vec(arr) => Ok(IterValue::new(
+                Iter::Vector(VecIter::new(
                     arr.try_get(vm.heap())
                         .map_err(|e| SourceDiagnostic::error(Span::detached(), e))?,
                 )),
@@ -114,7 +114,7 @@ pub fn requires_mutable_iter<T>(value: Value) -> Result<T, UnSpanned<SourceDiagn
 #[derive(Clone, Debug, PartialEq)]
 pub enum Iter {
     String(StringIterator),
-    Array(ArrayIter),
+    Vector(VecIter),
     Take(TakeIter),
     TakeWhile(TakeWhileIter),
     Map(MapIter),
@@ -122,7 +122,6 @@ pub enum Iter {
     Range(RangeIter),
     StepBy(StepByIter),
     Filter(FilterIter),
-    Enumerate(EnumerateIter),
 }
 
 impl Trace for Iter {
@@ -133,11 +132,10 @@ impl Trace for Iter {
             Iter::Take(iter) => iter.visit_refs(f),
             Iter::Skip(iter) => iter.visit_refs(f),
             Iter::Map(iter) => iter.visit_refs(f),
-            Iter::Array(arr) => arr.visit_refs(f),
+            Iter::Vector(arr) => arr.visit_refs(f),
             Iter::Range(_) => {}
             Iter::StepBy(iter) => iter.visit_refs(f),
             Iter::Filter(filter) => filter.visit_refs(f),
-            Iter::Enumerate(enumerate) => enumerate.visit_refs(f),
         }
     }
 }
@@ -150,11 +148,10 @@ impl Iter {
             Iter::TakeWhile(t) => t.next(vm),
             Iter::Map(m) => m.next(vm),
             Iter::Skip(s) => s.next(vm),
-            Iter::Array(a) => a.next(vm),
+            Iter::Vector(a) => a.next(vm),
             Iter::Range(r) => r.next(vm),
             Iter::StepBy(s) => s.next(vm),
             Iter::Filter(f) => f.next(vm),
-            Iter::Enumerate(e) => e.next(vm),
         }
     }
 
@@ -165,11 +162,10 @@ impl Iter {
             Iter::TakeWhile(t) => t.nth(vm, n),
             Iter::Map(m) => m.nth(vm, n),
             Iter::Skip(s) => s.nth(vm, n),
-            Iter::Array(a) => a.nth(vm, n),
+            Iter::Vector(a) => a.nth(vm, n),
             Iter::Range(r) => r.nth(vm, n),
             Iter::StepBy(s) => s.nth(vm, n),
             Iter::Filter(f) => f.nth(vm, n),
-            Iter::Enumerate(e) => e.nth(vm, n),
         }
     }
 }
@@ -188,26 +184,26 @@ impl ValueIterator for IterValue {
 
 #[scope]
 impl IterValue {
-    #[func(name = "next")]
+    #[func(name = "next", runtime_only)]
     fn next_(&mut self, vm: &mut dyn Vm) -> SourceResult<Option<Value>> {
         let iter = self.iter.get_unwrap(vm.heap()).clone();
 
         iter.next(vm)
     }
 
-    #[func(name = "nth")]
+    #[func(name = "nth", runtime_only)]
     fn nth_(&mut self, vm: &mut dyn Vm, n: usize) -> SourceResult<Option<Value>> {
         let iter = self.iter.get_unwrap(vm.heap()).clone();
 
         iter.nth(vm, n)
     }
 
-    #[func]
+    #[func(runtime_only)]
     fn take(self, vm: &mut dyn Vm, n: usize) -> Self {
         IterValue::new(Iter::Take(TakeIter::new(self, n)), vm)
     }
 
-    #[func]
+    #[func(runtime_only)]
     fn take_while(self, vm: &mut dyn Vm, predicate: Func) -> Self {
         IterValue::new(
             Iter::TakeWhile(TakeWhileIter {
@@ -218,7 +214,7 @@ impl IterValue {
         )
     }
 
-    #[func]
+    #[func(runtime_only)]
     fn map(self, vm: &mut dyn Vm, map: Func) -> Self {
         IterValue::new(
             Iter::Map(MapIter {
@@ -229,7 +225,7 @@ impl IterValue {
         )
     }
 
-    #[func]
+    #[func(runtime_only)]
     fn skip(self, vm: &mut dyn Vm, n: usize) -> Self {
         IterValue::new(
             Iter::Skip(SkipIter {
@@ -240,7 +236,7 @@ impl IterValue {
         )
     }
 
-    #[func]
+    #[func(runtime_only)]
     fn step_by(self, vm: &mut dyn Vm, step: usize) -> StrResult<Self> {
         Ok(IterValue::new(
             Iter::StepBy(StepByIter::new(self, step)?),
@@ -248,7 +244,7 @@ impl IterValue {
         ))
     }
 
-    #[func]
+    #[func(runtime_only)]
     fn filter(self, vm: &mut dyn Vm, predicate: Func) -> Self {
         IterValue::new(
             Iter::Filter(FilterIter {
@@ -259,18 +255,7 @@ impl IterValue {
         )
     }
 
-    #[func]
-    fn enumerate(self, vm: &mut dyn Vm) -> Self {
-        IterValue::new(
-            Iter::Enumerate(EnumerateIter {
-                inner: self,
-                index: Arc::new(Mutex::new(0)),
-            }),
-            vm,
-        )
-    }
-
-    #[func]
+    #[func(runtime_only)]
     fn find(&mut self, vm: &mut dyn Vm, predicate: Func) -> SourceResult<Option<Value>> {
         while let Some(v) = self.next(vm)? {
             if eval_predicate(vm, &predicate, v.clone(), "find")? {
@@ -281,7 +266,7 @@ impl IterValue {
         Ok(None)
     }
 
-    #[func]
+    #[func(runtime_only)]
     fn all(&mut self, vm: &mut dyn Vm, predicate: Func) -> SourceResult<bool> {
         while let Some(v) = self.next(vm)? {
             if !eval_predicate(vm, &predicate, v.clone(), "all")? {
@@ -292,7 +277,7 @@ impl IterValue {
         Ok(true)
     }
 
-    #[func]
+    #[func(runtime_only)]
     fn any(&mut self, vm: &mut dyn Vm, predicate: Func) -> SourceResult<bool> {
         while let Some(v) = self.next(vm)? {
             if eval_predicate(vm, &predicate, v.clone(), "any")? {
@@ -303,7 +288,7 @@ impl IterValue {
         Ok(false)
     }
 
-    #[func]
+    #[func(runtime_only)]
     fn position(&mut self, vm: &mut dyn Vm, predicate: Func) -> SourceResult<Option<usize>> {
         let mut i = 0;
         while let Some(v) = self.next(vm)? {
@@ -315,17 +300,17 @@ impl IterValue {
         Ok(None)
     }
 
-    #[func]
-    fn to_array(self, vm: &mut dyn Vm) -> SourceResult<ArrayValue> {
+    #[func(runtime_only)]
+    fn to_vec(self, vm: &mut dyn Vm) -> SourceResult<VecValue> {
         let mut values = Vec::new();
         while let Some(v) = self.next(vm)? {
             values.push(v);
         }
 
-        Ok(ArrayValue::from(vm.heap_mut(), values))
+        Ok(VecValue::from(vm.heap_mut(), values))
     }
 
-    #[func]
+    #[func(runtime_only)]
     fn to_map(
         self,
         vm: &mut dyn Vm,
@@ -387,7 +372,7 @@ macro_rules! impl_into_iter {
 
 impl_into_iter!(
     String => StringIterator,
-    Array => ArrayIter,
+    Vector => VecIter,
     Take => TakeIter,
     TakeWhile => TakeWhileIter,
     Map => MapIter,

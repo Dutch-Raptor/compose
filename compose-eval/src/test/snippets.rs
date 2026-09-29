@@ -77,7 +77,7 @@ fn closure_recursion_2() {
 #[test]
 fn closure_capturing() {
     let input = r#"
-        let create_counter = { from: 0 =>
+        let create_counter = { from = 0 =>
             let mut cur = box::new(from);
             { |ref mut cur| =>
                 let ret = *cur;
@@ -97,4 +97,29 @@ fn closure_capturing() {
     "#;
 
     assert_eval(input);
+}
+
+#[test]
+fn vector_constructor_and_unit_loop_results() {
+    assert_eval(
+        r#"
+        let mut xs = Vec::new();
+        xs.push(1);
+        xs.push(2);
+        assert::eq(xs.len(), 2);
+        assert::eq(xs.is_empty(), false);
+        assert::eq(while (false) { 5 }, ());
+        assert::eq(while (true) { break; }, ());
+        assert::eq(for (x in xs) { x }, ());
+        assert::eq(for (x in []) { x }, ());
+        let mut total = 0;
+        for (x in xs) { for (y in xs) { total += y; break; }; };
+        assert::eq(total, 2);
+        let mut count = 0;
+        for (x in xs) { count += 1; continue; count += 100; };
+        assert::eq(count, 2);
+        let first = { values => for (x in values) { return x; }; 0 };
+        assert::eq(first(xs), 1);
+    "#,
+    );
 }

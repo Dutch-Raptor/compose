@@ -9,7 +9,7 @@ use compose_library::diag::{At, SourceDiagnostic, SourceResult, Spanned};
 use compose_library::foundations::cast::IntoValue;
 use compose_library::foundations::ops::Comparison;
 use compose_library::foundations::scope::{Binding, BindingKind, Visibility};
-use compose_library::foundations::types::{ArrayValue, MapValue, Type};
+use compose_library::foundations::types::{MapValue, Type, VecValue};
 use compose_library::foundations::value::DebugRepr;
 use compose_library::{Value, Vm, bail, error};
 use compose_syntax::ast::{AstNode, DestructuringItem, Expr, Ident, LiteralPattern, Pattern};
@@ -247,7 +247,7 @@ pub fn destructure_impl(
         }
         Pattern::PlaceHolder(_) => Ok(PatternMatchResult::Matched), // A placeholder means we discard the value, no need to bind
         Pattern::Destructuring(destruct) => match value {
-            Value::Array(value) => destructure_array(vm, destruct, value, ctx, match_path, bind),
+            Value::Vec(value) => destructure_array(vm, destruct, value, ctx, match_path, bind),
             Value::Map(value) => destructure_map(vm, destruct, value, ctx, match_path, bind),
             _ => bail!(pattern.span(), "cannot destructure {}", value.ty()),
         },
@@ -296,7 +296,7 @@ fn get_type<'a>(vm: &mut Machine<'a>, ty_ident: Ident) -> Option<&'a Type> {
 fn destructure_array(
     vm: &mut Machine,
     destruct: ast::Destructuring,
-    value: ArrayValue,
+    value: VecValue,
     ctx: PatternContext,
     match_path: MatchPath,
     bind: &mut impl Fn(&mut Machine, Expr, Value) -> SourceResult<()>,
@@ -355,8 +355,7 @@ fn destructure_array(
                 };
 
                 if let Some(expr) = spread.sink_expr() {
-                    let sunk_arr =
-                        ArrayValue::from(vm.heap_mut(), sunk_items.to_vec()).into_value();
+                    let sunk_arr = VecValue::from(vm.heap_mut(), sunk_items.to_vec()).into_value();
                     bind(vm, expr, sunk_arr)?;
                 }
                 index += sink_size;

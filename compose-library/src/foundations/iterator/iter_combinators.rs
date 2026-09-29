@@ -2,10 +2,9 @@ use crate::diag::StrResult;
 use compose_library::Value;
 use compose_library::diag::{At, SourceResult, bail};
 use compose_library::foundations::args::Args;
-use compose_library::foundations::cast::IntoValue;
 use compose_library::foundations::iterator::{IterValue, ValueIterator};
 use compose_library::foundations::support::eval_predicate;
-use compose_library::foundations::types::{ArrayValue, Func};
+use compose_library::foundations::types::Func;
 use compose_library::gc::{Trace, UntypedRef};
 use compose_library::vm::Vm;
 use std::iter;
@@ -323,53 +322,5 @@ impl ValueIterator for StepByIter {
 impl Trace for StepByIter {
     fn visit_refs(&self, f: &mut dyn FnMut(UntypedRef)) {
         self.inner.visit_refs(f);
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct EnumerateIter {
-    pub(crate) inner: IterValue,
-    pub(crate) index: Arc<Mutex<usize>>,
-}
-
-impl Trace for EnumerateIter {
-    fn visit_refs(&self, f: &mut dyn FnMut(UntypedRef)) {
-        self.inner.visit_refs(f)
-    }
-}
-
-impl ValueIterator for EnumerateIter {
-    fn next(&self, vm: &mut dyn Vm) -> SourceResult<Option<Value>> {
-        self.nth(vm, 0)
-    }
-
-    fn nth(&self, vm: &mut dyn Vm, n: usize) -> SourceResult<Option<Value>> {
-        let mut index = self.index.lock().expect("index poisoned");
-
-        let index_cpy = *index;
-        *index = *index + n + 1; // plus one because n is 0 indexed. (for 0 we do yield an item, so index should be incremented by 1)
-
-        drop(index);
-
-        let Some(inner_value) = self.inner.nth(vm, n)? else {
-            return Ok(None);
-        };
-
-        Ok(Some(
-            ArrayValue::from(vm.heap_mut(), vec![index_cpy.into_value(), inner_value]).into_value(),
-        ))
-    }
-}
-
-impl PartialEq for EnumerateIter {
-    fn eq(&self, other: &Self) -> bool {
-        if self.inner.iter != other.inner.iter {
-            return false;
-        }
-
-        let self_index = self.index.lock().expect("index poisoned").clone();
-        let other_index = other.index.lock().expect("index poisoned").clone();
-
-        self_index == other_index
     }
 }

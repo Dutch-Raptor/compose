@@ -1,10 +1,8 @@
-use crate::display::{FormatType, TypeDisplay, parameter};
 use crate::storage::{IdStore, SessionId};
 use crate::{DiagnosticId, DiagnosticPayload, OriginKind, Type, TypeDiagnostic};
 use compose_library::SourceDiagnostic;
 use compose_resolve::symbol::SymbolTable;
 use compose_syntax::Label;
-use std::fmt;
 use std::ops::Index;
 
 /// A body's diagnostics in emission order, indexed by opaque [`DiagnosticId`].
@@ -101,70 +99,6 @@ impl<'a> IntoIterator for &'a Diagnostics {
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
-    }
-}
-
-impl fmt::Display for Type {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.fmt_type(f, None, None)
-    }
-}
-
-impl Type {
-    /// Display source names using the owning file's symbols. Without a matching
-    /// symbol, retain its debug identity for standalone solver clients.
-    #[must_use]
-    pub fn display_with_symbols<'a>(
-        &'a self,
-        symbols: Option<&'a SymbolTable>,
-    ) -> impl fmt::Display + 'a {
-        self.display(symbols, None)
-    }
-
-    fn display<'a>(
-        &'a self,
-        symbols: Option<&'a SymbolTable>,
-        hole: Option<DiagnosticId>,
-    ) -> impl fmt::Display + 'a {
-        TypeDisplay {
-            value: self,
-            symbols,
-            hole,
-        }
-    }
-}
-
-impl FormatType for Type {
-    fn fmt_type(
-        &self,
-        f: &mut fmt::Formatter<'_>,
-        symbols: Option<&SymbolTable>,
-        hole: Option<DiagnosticId>,
-    ) -> fmt::Result {
-        match self {
-            Self::Int => f.write_str("Int"),
-            Self::Bool => f.write_str("Bool"),
-            Self::Unit => f.write_str("()"),
-            Self::Unknown(unknown) => {
-                f.write_str(if hole.is_some_and(|id| unknown.causes().contains(&id)) {
-                    "{unknown}"
-                } else {
-                    "Unknown"
-                })
-            }
-            Self::Param(id) => parameter(*id, f, symbols),
-            Self::Vec(element) => write!(f, "Vec<{}>", element.display(symbols, hole)),
-            Self::Fn(parameters, result) => {
-                f.write_str("Fn(")?;
-                for (index, parameter) in parameters.iter().enumerate() {
-                    if index > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{}", parameter.display(symbols, hole))?;
-                }
-                write!(f, ") -> {}", result.display(symbols, hole))
-            }
-        }
     }
 }
 
@@ -282,13 +216,13 @@ impl TypeDiagnostic {
         {
             let paths = inferred
                 .as_ref()
-                .map(|ty| ty.unknown_paths(self.id))
+                .map(|ty| ty.unknown_paths(|u| u.causes.contains(&self.id)))
                 .unwrap_or_default();
             if let Some(ty) = inferred.as_ref().filter(|_| !paths.is_empty()) {
                 diagnostic.label_message = Some(
                     format!(
                         "partially inferred type: `{}`",
-                        ty.display(symbols, Some(self.id))
+                        ty.display_with_hole(symbols, &|u| u.causes().contains(&self.id))
                     )
                     .into(),
                 );
@@ -361,10 +295,18 @@ fn annotation_snippet(
                     .map_or("{unknown}", |symbol| symbol.name.as_str());
                 snippet.push_placeholder(tab_stop, name);
             }
-            Type::Vec(element) => {
-                snippet.push_text("Vec<");
-                write(element, cause, symbols, snippet, holes)?;
-                snippet.push_text(">");
+            Type::App(name, args) => {
+                snippet.push_text(&name.to_string());
+                if !args.is_empty() {
+                    snippet.push_text("<");
+                    for (index, arg) in args.iter().enumerate() {
+                        if index > 0 {
+                            snippet.push_text(", ");
+                        }
+                        write(arg, cause, symbols, snippet, holes)?;
+                    }
+                    snippet.push_text(">");
+                }
             }
             Type::Fn(parameters, result) => {
                 snippet.push_text("Fn(");
@@ -372,7 +314,14 @@ fn annotation_snippet(
                     if index > 0 {
                         snippet.push_text(", ");
                     }
-                    write(parameter, cause, symbols, snippet, holes)?;
+                    if parameter.mutable {
+                        snippet.push_text("mut ");
+                    }
+                    if let Some(name) = &parameter.name {
+                        snippet.push_text(name);
+                        snippet.push_text(": ");
+                    }
+                    write(&parameter.ty, cause, symbols, snippet, holes)?;
                 }
                 snippet.push_text(") -> ");
                 write(result, cause, symbols, snippet, holes)?;

@@ -1,4 +1,3 @@
-pub mod array;
 pub mod bool;
 pub mod boxed;
 pub mod func;
@@ -8,9 +7,9 @@ pub mod range;
 pub mod str;
 pub mod ty;
 pub mod unit;
+pub mod vector;
 
 pub use crate::foundations::module::Module;
-pub use array::{Array, ArrayValue};
 pub use boxed::Boxed;
 pub use func::Func;
 pub use map::{Map, MapValue};
@@ -18,3 +17,4 @@ pub use range::{Range, RangeImpl, RangeValue};
 pub use str::Str;
 pub use ty::{NativeType, NativeTypeData, Type};
 pub use unit::UnitValue;
+pub use vector::{VecValue, Vector};

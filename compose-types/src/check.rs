@@ -5,7 +5,7 @@ use crate::{
 };
 use compose_library::diag::FileResult;
 use compose_library::{SourceDiagnostic, World};
-use compose_resolve::symbol::{SymbolKind, SymbolOrigin};
+use compose_resolve::symbol::SymbolKind;
 use compose_resolve::{ExprId, ExprIdTable, NameResolver, ResolutionResult, SymbolId};
 use compose_syntax::ast::ty::{Type as AstType, TypeForm};
 use compose_syntax::ast::{AstNode, Expr, FnItem, ParamKind, Pattern};
@@ -20,6 +20,7 @@ pub enum CheckDiagnostic {
     /// Constraint failure or completeness error from a body solver.
     Typing(TypeDiagnostic),
 }
+
 impl CheckDiagnostic {
     /// Convert for presentation without filtering or merging errors.
     #[must_use]
@@ -36,6 +37,7 @@ pub struct FileCheckResult {
     /// Real syntax identities shared by resolution and all body tables.
     pub expression_ids: ExprIdTable,
     /// Symbol identities and their source usages, including unresolved names.
+    /// Resolved names and scopes used during lowering.
     pub resolution: ResolutionResult,
     /// Signatures are independent of their bodies and of all call sites.
     pub signatures: BTreeMap<SymbolId, DeclaredSignature>,
@@ -48,12 +50,14 @@ pub struct FileCheckResult {
     /// Non-fatal parser warnings, kept separate from errors.
     pub warnings: Vec<SourceDiagnostic>,
 }
+
 impl FileCheckResult {
     /// Whether all checked declarations and bodies are valid.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.diagnostics.is_empty()
     }
+
     /// Deterministic presentation order, independent of body scheduling.
     #[must_use]
     pub fn source_diagnostics(&self) -> Vec<SourceDiagnostic> {
@@ -73,41 +77,63 @@ impl FileCheckResult {
 }
 
 /// Member discovery is an adapter concern; the solver sees callable signatures.
-pub(crate) struct Builtins {
-    pub vec: SymbolId,
-    pub new: SymbolId,
-    pub push: SymbolId,
+pub(crate) struct Member {
+    /// The declaration template used to match the receiver type.
+    pub owner: DeclaredType,
+    /// Source-visible member spelling.
+    pub name: String,
+    /// Resolved identity indexing the member's callable signature.
+    pub symbol: SymbolId,
+    /// Required access to the receiver, or an associated call.
+    pub receiver: compose_typeinfo::Receiver,
 }
 
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
+    /// Syntax identities shared by every body in this file.
     pub ids: &'a ExprIdTable,
+    /// Resolved names and scopes used during lowering.
     pub resolution: &'a ResolutionResult,
-    pub builtins: Builtins,
+    /// Annotation templates keyed by resolved library exports.
+    pub types: BTreeMap<SymbolId, DeclaredType>,
+    /// Checked library members available for receiver discovery.
+    pub library_members: Vec<Member>,
+    /// Library identity used by temporary Vec literal and iteration rules.
+    pub vector: Option<compose_typeinfo::TypeName>,
     pub signatures: BTreeMap<SymbolId, DeclaredSignature>,
     pub members: BTreeMap<ExprId, SymbolId>,
+    /// File-owned frontend diagnostics imported by individual body solvers.
     pub errors: IdStore<DiagnosticId, SourceDiagnostic>,
     /// Previously reported name/parse failures, keyed by the syntax that caused them.
     pub roots: BTreeMap<ExprId, DiagnosticId>,
 }
 
 impl Checker<'_> {
+    /// Look up the identity of an AST node already indexed for this file.
     pub(crate) fn id(&self, span: Span) -> ExprId {
         self.ids
             .get_expr_id(span)
             .expect("real AST node was indexed")
     }
+
+    /// Attach source identity and span to a new typing requirement.
     pub(crate) fn origin(&self, span: Span, kind: OriginKind) -> Origin {
         Origin::new(self.id(span), span, kind)
     }
+
+    /// Find the resolved symbol for this syntax occurrence.
     pub(crate) fn symbol(&self, span: Span) -> Option<SymbolId> {
         self.resolution.expr_to_symbol.get(&self.id(span)).copied()
     }
+
+    /// Allocate a file-owned diagnostic that body solvers can reference.
     pub(crate) fn error(&mut self, span: Span, message: impl Into<String>) -> DiagnosticId {
         self.errors
             .push(SourceDiagnostic::error(span, message.into()))
     }
+
+    /// Reuse parser-owned failures for missing syntax instead of reporting duplicates.
     pub(crate) fn missing<'a, Node: AstNode<'a>>(
         &mut self,
         node: Node,
@@ -121,10 +147,12 @@ impl Checker<'_> {
             .and_then(|e| self.ids.get_expr_id(e.span))
             .and_then(|id| self.roots.get(&id))
         {
-            return DeclaredType::Error(*cause);
+            return DeclaredType::Unknown(*cause);
         }
-        DeclaredType::Error(self.error(node.span(), message))
+        DeclaredType::Unknown(self.error(node.span(), message))
     }
+
+    /// Resolve an annotation against library templates and in-scope generic binders.
     pub(crate) fn annotation(
         &mut self,
         annotation: AstType<'_>,
@@ -135,8 +163,14 @@ impl Checker<'_> {
             TypeForm::Missing => self.missing(annotation, "missing type annotation"),
             TypeForm::Function { parameters, result } => DeclaredType::Fn(
                 parameters
-                    .items()
-                    .map(|ty| self.annotation(ty, generics))
+                    .function_parameters()
+                    .map(|parameter| {
+                        compose_typeinfo::FunctionParameter::new(
+                            parameter.name().map(|name| name.as_str().to_owned()),
+                            parameter.is_mut(),
+                            self.annotation(parameter.ty(), generics),
+                        )
+                    })
                     .collect(),
                 Box::new(match result {
                     Some(ty) => self.annotation(ty, generics),
@@ -145,7 +179,7 @@ impl Checker<'_> {
             ),
             TypeForm::Named { name, arguments } => {
                 if let Some(cause) = self.roots.get(&self.id(name.span())) {
-                    return DeclaredType::Error(*cause);
+                    return DeclaredType::Unknown(*cause);
                 }
                 let Some(symbol) = self.symbol(name.span()) else {
                     return self.missing(annotation, "unresolved type");
@@ -155,28 +189,20 @@ impl Checker<'_> {
                     .flat_map(compose_syntax::ast::ty::TypeArgs::items)
                     .map(|ty| self.annotation(ty, generics))
                     .collect();
-                if symbol == self.builtins.vec && args.len() == 1 {
-                    return DeclaredType::Vec(Box::new(
-                        args.into_iter().next().expect("one argument"),
-                    ));
-                }
                 if generics.contains(&symbol) && args.is_empty() {
                     return DeclaredType::Param(symbol);
                 }
-                let resolved = self
-                    .resolution
-                    .symbol_table
-                    .get(symbol)
-                    .expect("resolved symbol exists");
-                if matches!(resolved.symbol_origin, SymbolOrigin::Implicit) && args.is_empty() {
-                    match name.as_str() {
-                        "Int" | "int" => return DeclaredType::Int,
-                        "Bool" | "bool" => return DeclaredType::Bool,
-                        "Unit" | "unit" => return DeclaredType::Unit,
+                if let Some(ty) = self.types.get(&symbol) {
+                    match ty {
+                        DeclaredType::App(name, parameters) if parameters.len() == args.len() => {
+                            return DeclaredType::App(name.clone(), args);
+                        }
+                        DeclaredType::App(..) => {}
+                        _ if args.is_empty() => return ty.clone(),
                         _ => {}
                     }
                 }
-                DeclaredType::Error(self.error(
+                DeclaredType::Unknown(self.error(
                     annotation.span(),
                     "unsupported type, type arguments, or captured generic parameter",
                 ))
@@ -184,6 +210,7 @@ impl Checker<'_> {
         }
     }
 
+    /// Collect a function signature before checking its body or call sites.
     fn collect(&mut self, item: FnItem<'_>) {
         let Some(name) = item.try_name() else {
             return;
@@ -218,17 +245,26 @@ impl Checker<'_> {
                         ParamKind::Pos(Pattern::Single(Expr::Ident(_)))
                     )
                 {
-                    return DeclaredType::Error(self.error(
-                        param.span(),
-                        "only positional value parameters are supported",
-                    ));
+                    return compose_typeinfo::FunctionParameter::new(
+                        None,
+                        false,
+                        DeclaredType::Unknown(self.error(
+                            param.span(),
+                            "only positional value parameters are supported",
+                        )),
+                    );
                 }
-                match param.type_annotation() {
-                    Some(ty) => self.annotation(ty, &generics),
-                    None => {
-                        self.missing(param, "parameter requires a type annotation")
+                let name = match param.kind() {
+                    ParamKind::Pos(Pattern::Single(Expr::Ident(name))) => {
+                        param.is_mut().then(|| name.as_str().to_owned())
                     }
-                }
+                    _ => None,
+                };
+                let ty = match param.type_annotation() {
+                    Some(ty) => self.annotation(ty, &generics),
+                    None => self.missing(param, "parameter requires a type annotation"),
+                };
+                compose_typeinfo::FunctionParameter::new(name, param.is_mut(), ty)
             })
             .collect();
         let result = match item.return_type() {
@@ -266,41 +302,81 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
     ids.visit_node(source.root_node());
     let mut resolver = NameResolver::new(&ids, world);
     resolver.set_emit_diagnostics(false);
-    let builtins = Builtins {
-        vec: resolver.register_builtin("Vec", SymbolKind::Type),
-        new: resolver.register_builtin("Vec::new", SymbolKind::Function),
-        push: resolver.register_builtin("Vec::push", SymbolKind::Function),
+
+    let registry = &world.library().type_info;
+    let mut types = BTreeMap::new();
+    let mut signatures = BTreeMap::new();
+    let mut library_members = Vec::new();
+
+    let lift = |ty: &compose_typeinfo::semantic::DeclaredType| {
+        ty.map_leaves(&mut |v| match *v {}, &mut |e| match *e {})
     };
-    let element = resolver.register_builtin_parameter("Item");
+    let signature = |s: &compose_typeinfo::CallableSignature| DeclaredSignature {
+        type_parameters: s.type_parameters.iter().map(|p| p.id).collect(),
+        parameters: s
+            .parameters
+            .iter()
+            .map(|parameter| {
+                compose_typeinfo::FunctionParameter::new(
+                    parameter.name.clone(),
+                    parameter.mutable,
+                    lift(&parameter.ty),
+                )
+            })
+            .collect(),
+        result: lift(&s.result),
+    };
+
+    for (name, registered) in registry.types() {
+        let symbol = resolver.register_builtin(name, SymbolKind::Type);
+        types.insert(symbol, lift(registered.ty()));
+        for method in &registered.definition().methods {
+            for parameter in &method.signature.type_parameters {
+                resolver.register_native_parameter(parameter.id, &parameter.name);
+            }
+            let symbol = resolver.register_builtin_parameter(&format!("{name}::{}", method.name));
+            signatures.insert(symbol, signature(&method.signature));
+            library_members.push(Member {
+                owner: lift(registered.ty()),
+                name: method.name.clone(),
+                symbol,
+                receiver: method.receiver,
+            });
+        }
+    }
+
+    for (name, declared) in registry.functions() {
+        for parameter in &declared.type_parameters {
+            resolver.register_native_parameter(parameter.id, &parameter.name);
+        }
+        let symbol = resolver.register_builtin(name, SymbolKind::Function);
+        signatures.insert(symbol, signature(declared));
+    }
+
+    // These language primitives remain available even with an empty library.
+    for (name, ty) in [
+        ("Int", DeclaredType::Int),
+        ("int", DeclaredType::Int),
+        ("Bool", DeclaredType::Bool),
+        ("bool", DeclaredType::Bool),
+        ("String", DeclaredType::Str),
+        ("Unit", DeclaredType::Unit),
+        ("unit", DeclaredType::Unit),
+    ] {
+        types.insert(resolver.register_builtin(name, SymbolKind::Type), ty);
+    }
     let resolution = resolver.resolve();
     let mut checker = Checker {
         ids: &ids,
         resolution: &resolution,
-        builtins,
-        signatures: BTreeMap::new(),
+        types,
+        library_members,
+        vector: registry.vector().cloned(),
+        signatures,
         members: BTreeMap::new(),
         errors: IdStore::new(SessionId::default()),
         roots: BTreeMap::new(),
     };
-    checker.signatures.insert(
-        checker.builtins.new,
-        DeclaredSignature {
-            type_parameters: vec![element],
-            parameters: vec![],
-            result: DeclaredType::Vec(Box::new(DeclaredType::Param(element))),
-        },
-    );
-    checker.signatures.insert(
-        checker.builtins.push,
-        DeclaredSignature {
-            type_parameters: vec![element],
-            parameters: vec![
-                DeclaredType::Vec(Box::new(DeclaredType::Param(element))),
-                DeclaredType::Param(element),
-            ],
-            result: DeclaredType::Unit,
-        },
-    );
     for error in source.root_node().errors() {
         let span = error.span;
         let cause = checker.errors.push(error.into());
@@ -320,13 +396,13 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
             checker.roots.insert(unresolved.expr_id, cause);
         }
     }
-    
+
     let mut items = Vec::new();
     functions(source.root_node(), &mut items);
     for item in &items {
         checker.collect(*item);
     }
-    
+
     let mut bodies = BTreeMap::new();
     crate::body::check_module(&mut checker, source.root_node(), &mut bodies);
     for item in items {

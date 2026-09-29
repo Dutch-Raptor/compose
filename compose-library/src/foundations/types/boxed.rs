@@ -26,12 +26,12 @@ impl Boxed {
 
 #[scope]
 impl Boxed {
-    #[func]
+    #[func(runtime_only)]
     pub fn new(vm: &mut dyn Vm, value: Value) -> Self {
         Self(vm.heap_mut().alloc(value))
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn shallow_clone(&self, vm: &mut dyn Vm) -> Self {
         let inner = self.0.get_unwrap(vm.heap()).clone();
 

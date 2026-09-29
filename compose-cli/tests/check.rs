@@ -90,3 +90,25 @@ fn check_and_infer_render_generic_parameter_names() {
         }
     }
 }
+
+#[test]
+fn expanded_checked_surface_also_executes() {
+    let file = File::new(
+        r#"
+        let mut words: Vec<String> = Vec::new();
+        words.push("one");
+        words.push("two");
+        words.push("three");
+        for (word in words) { let length: Int = word.len(); };
+        let unit: () = while (false) { 5 };
+    "#,
+    );
+    for command in ["check", "file"] {
+        let result = file.run(command);
+        assert!(
+            result.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}

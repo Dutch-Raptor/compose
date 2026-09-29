@@ -102,21 +102,21 @@ where
 
 #[scope]
 impl RangeValue {
-    #[func]
+    #[func(runtime_only)]
     pub fn new(start: Option<Value>, end: Option<Value>, inclusive_end: bool) -> StrResult<Self> {
         Range::try_new(start, end, inclusive_end)
             .map(Arc::new)
             .map(RangeValue)
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn start(&self) -> Option<Value> {
         match &self.0.as_ref() {
             Range::Int(r) => r.start.map(|v| v.into_value()),
             Range::Char(r) => r.start.map(|v| v.into_value()),
         }
     }
-    #[func]
+    #[func(runtime_only)]
     pub fn end(&self) -> Option<Value> {
         match &self.0.as_ref() {
             Range::Int(r) => r.end.map(|v| v.into_value()),
@@ -124,7 +124,7 @@ impl RangeValue {
         }
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn inclusive_end(&self) -> bool {
         match &self.0.as_ref() {
             Range::Int(r) => r.include_end,
@@ -132,7 +132,7 @@ impl RangeValue {
         }
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn contains(&self, value: Value) -> StrResult<bool> {
         match &self.0.as_ref() {
             Range::Int(r) => Ok(in_bounds(value.cast()?, r.start, r.end, r.include_end)),
@@ -140,7 +140,7 @@ impl RangeValue {
         }
     }
 
-    #[func]
+    #[func(runtime_only)]
     pub fn iter(self, vm: &mut dyn Vm) -> StrResult<IterValue> {
         Ok(IterValue::new(
             Iter::Range(RangeIter::new(self.inner())?),

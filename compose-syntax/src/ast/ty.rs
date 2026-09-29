@@ -92,7 +92,34 @@ node! {
 
 impl<'a> TypeArgs<'a> {
     pub fn items(self) -> impl DoubleEndedIterator<Item = Type<'a>> {
+        self.0.children().filter_map(|node| {
+            node.cast()
+                .or_else(|| node.children().find_map(SyntaxNode::cast))
+        })
+    }
+
+    pub fn function_parameters(self) -> impl Iterator<Item = FunctionTypeParameter<'a>> {
         self.0.children().filter_map(SyntaxNode::cast)
+    }
+}
+
+node! {
+    struct FunctionTypeParameter
+}
+
+impl<'a> FunctionTypeParameter<'a> {
+    pub fn name(self) -> Option<Ident<'a>> {
+        self.0.children().find_map(SyntaxNode::cast)
+    }
+
+    pub fn ty(self) -> Type<'a> {
+        self.0.cast_first()
+    }
+
+    pub fn is_mut(self) -> bool {
+        self.0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::MutKW)
     }
 }
 

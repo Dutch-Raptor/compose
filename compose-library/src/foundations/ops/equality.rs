@@ -1,7 +1,7 @@
 use crate::diag::StrResult;
 use compose_library::Value;
 use compose_library::diag::bail;
-use compose_library::foundations::types::{Array, ArrayValue, MapValue};
+use compose_library::foundations::types::{MapValue, VecValue, Vector};
 use compose_library::gc::Heap;
 
 pub trait Comparison {
@@ -27,7 +27,7 @@ impl Comparison for Value {
             // Box performs a HeapRef comparison, so we can compare them directly
             (Value::Box(left), Value::Box(right)) => Ok(left == right),
             (Value::Range(left), Value::Range(right)) => Ok(left == right),
-            (Value::Array(left), Value::Array(right)) => left.equals(right, heap),
+            (Value::Vec(left), Value::Vec(right)) => left.equals(right, heap),
             (Value::Map(left), Value::Map(right)) => left.equals(right, heap),
             (Value::Module(left), Value::Module(right)) => Ok(left == right),
 
@@ -42,7 +42,7 @@ impl Comparison for Value {
             | (Value::Bool(_), _)
             | (Value::Iterator(_), _)
             | (Value::Box(_), _)
-            | (Value::Array(_), _)
+            | (Value::Vec(_), _)
             | (Value::Map(_), _)
             | (Value::Module(_), _)
             | (Value::Int(_), _) => Ok(false),
@@ -50,7 +50,7 @@ impl Comparison for Value {
     }
 }
 
-impl Comparison for ArrayValue {
+impl Comparison for VecValue {
     fn equals(&self, other: &Self, heap: &Heap) -> StrResult<bool> {
         let left = self.heap_ref().get_unwrap(heap);
         let right = other.heap_ref().get_unwrap(heap);
@@ -59,7 +59,7 @@ impl Comparison for ArrayValue {
     }
 }
 
-impl Comparison for Array {
+impl Comparison for Vector {
     fn equals(&self, other: &Self, heap: &Heap) -> StrResult<bool> {
         if self.values.len() != other.values.len() {
             return Ok(false);

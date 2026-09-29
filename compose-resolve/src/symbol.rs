@@ -202,3 +202,9 @@ impl UnresolvedSymbol {
         self
     }
 }
+
+impl compose_typeinfo::SymbolNames for SymbolTable {
+    fn symbol_name(&self, id: SymbolId) -> Option<&str> {
+        self.get(id).map(|s| s.name.as_str())
+    }
+}

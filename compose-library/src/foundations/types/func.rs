@@ -156,13 +156,19 @@ pub trait NativeFunc {
     fn data() -> &'static NativeFuncData;
 }
 
+/// Native execution entry point and its optional checked contract.
 #[derive(Debug)]
 pub struct NativeFuncData {
+    /// Runtime adapter responsible for argument extraction and result conversion.
     pub closure: fn(&mut dyn Vm, &mut Args) -> SourceResult<Value>,
+    /// Source-visible callable name.
     pub name: &'static str,
+    /// Associated runtime members initialized on first access.
     pub scope: LazyLock<&'static Scope>,
+    /// Receiver access required by runtime invocation.
     pub fn_type: FuncType,
-    pub ty: LazyLock<compose_typeinfo::Ty>,
+    /// Checked contract; `None` explicitly marks a runtime-only callable.
+    pub signature: LazyLock<Option<compose_typeinfo::CallableSignature>>,
 }
 
 impl NativeFuncData {
@@ -170,8 +176,9 @@ impl NativeFuncData {
         (self.closure)(vm, &mut args)
     }
 
-    pub fn ty(&self) -> &compose_typeinfo::Ty {
-        &self.ty
+    /// Borrow checked metadata, or `None` for a runtime-only callable.
+    pub fn signature(&self) -> Option<&compose_typeinfo::CallableSignature> {
+        self.signature.as_ref()
     }
 }
 
@@ -180,6 +187,7 @@ pub struct Closure {
     pub node: SyntaxNode,
     pub defaults: Vec<Value>,
     pub num_pos_params: usize,
+    /// Source-visible callable name.
     pub name: Option<Spanned<EcoString>>,
     pub captured: Scope,
     pub unresolved_captures: HashMap<EcoString, Span>,
@@ -276,6 +284,7 @@ impl From<Closure> for Func {
 
 #[derive(Debug)]
 pub struct ParamInfo {
+    /// Source-visible callable name.
     pub name: &'static str,
 }
 
