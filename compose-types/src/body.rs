@@ -534,13 +534,24 @@ impl<'a, 'b> Body<'a, 'b> {
             .file
             .symbol(path.target().span())
             .and_then(|id| self.file.types.get(&id));
-        let member = self
+        let members: Vec<_> = self
             .file
             .library_members
             .iter()
-            .find(|m| Some(&m.owner) == owner && m.name == path.member().as_str())
-            .map(|m| m.symbol);
-        if let Some(symbol) = member {
+            .filter(|member| {
+                member.name == path.member().as_str()
+                    && match (owner, &member.owner) {
+                        (Some(crate::DeclaredType::App(a, _)), crate::DeclaredType::App(b, _)) => {
+                            a == b
+                        }
+                        (Some(a), b) => a == b,
+                        (None, _) => false,
+                    }
+            })
+            .map(|member| member.symbol)
+            .collect();
+        if let [symbol] = members.as_slice() {
+            let symbol = *symbol;
             let ty = self.builtin(symbol, span);
             self.file.members.insert(self.file.id(path.span()), symbol);
             self.solver

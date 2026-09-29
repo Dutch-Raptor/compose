@@ -8,7 +8,7 @@ use compose_library::{SourceDiagnostic, World};
 use compose_resolve::symbol::SymbolKind;
 use compose_resolve::{ExprId, ExprIdTable, NameResolver, ResolutionResult, SymbolId};
 use compose_syntax::ast::ty::{Type as AstType, TypeForm};
-use compose_syntax::ast::{AstNode, ClassDecl, Expr, FnItem, ParamKind, Pattern};
+use compose_syntax::ast::{AstNode, ClassDecl, Expr, FnItem, ImplBlock, ParamKind, Pattern};
 use compose_syntax::{Span, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -175,6 +175,15 @@ impl Checker<'_> {
         annotation: AstType<'_>,
         generics: &BTreeSet<SymbolId>,
     ) -> DeclaredType {
+        self.annotation_with_self(annotation, generics, None)
+    }
+
+    fn annotation_with_self(
+        &mut self,
+        annotation: AstType<'_>,
+        generics: &BTreeSet<SymbolId>,
+        self_ty: Option<&DeclaredType>,
+    ) -> DeclaredType {
         match annotation.form() {
             TypeForm::Unit => DeclaredType::Unit,
             TypeForm::Missing => self.missing(annotation, "missing type annotation"),
@@ -184,16 +193,23 @@ impl Checker<'_> {
                     .map(|parameter| {
                         compose_typeinfo::FunctionParameter::new(
                             parameter.name().map(|name| name.as_str().to_owned()),
-                            self.annotation(parameter.ty(), generics),
+                            self.annotation_with_self(parameter.ty(), generics, self_ty),
                         )
                     })
                     .collect(),
                 Box::new(match result {
-                    Some(ty) => self.annotation(ty, generics),
+                    Some(ty) => self.annotation_with_self(ty, generics, self_ty),
                     None => self.missing(annotation, "missing function result type"),
                 }),
             ),
             TypeForm::Named { name, arguments } => {
+                if name.as_str() == "Self" && arguments.is_none() {
+                    return self_ty.cloned().unwrap_or_else(|| {
+                        DeclaredType::Unknown(
+                            self.error(annotation.span(), "Self is only available in an impl"),
+                        )
+                    });
+                }
                 if let Some(cause) = self.roots.get(&self.id(name.span())) {
                     return DeclaredType::Unknown(*cause);
                 }
@@ -203,7 +219,7 @@ impl Checker<'_> {
                 let args: Vec<_> = arguments
                     .into_iter()
                     .flat_map(compose_syntax::ast::ty::TypeArgs::items)
-                    .map(|ty| self.annotation(ty, generics))
+                    .map(|ty| self.annotation_with_self(ty, generics, self_ty))
                     .collect();
                 if generics.contains(&symbol) && args.is_empty() {
                     return DeclaredType::Param(symbol);
@@ -364,14 +380,148 @@ impl Checker<'_> {
             .expect("declared class")
             .fields = fields;
     }
+
+    fn collect_impl(&mut self, implementation: ImplBlock<'_>) {
+        let impl_parameters: Vec<_> = implementation
+            .type_args()
+            .into_iter()
+            .flat_map(compose_syntax::ast::ty::TypeArgs::items)
+            .filter_map(|parameter| match parameter.form() {
+                TypeForm::Named {
+                    name,
+                    arguments: None,
+                } => self.symbol(name.span()),
+                _ => {
+                    self.error(parameter.span(), "generic parameters must be simple names");
+                    None
+                }
+            })
+            .collect();
+        let generics: BTreeSet<_> = impl_parameters.iter().copied().collect();
+        let owner_symbol = self.symbol(implementation.target().ident().span());
+        if owner_symbol.is_none_or(|symbol| !self.classes.contains_key(&symbol)) {
+            self.error(
+                implementation.target().span(),
+                "inherent impl target must be a class declared in this file",
+            );
+            return;
+        }
+        let owner = self.annotation(implementation.target(), &generics);
+        for method in implementation.methods() {
+            self.collect_method(method, &impl_parameters, &owner);
+        }
+    }
+
+    fn collect_method(
+        &mut self,
+        item: FnItem<'_>,
+        impl_parameters: &[SymbolId],
+        owner: &DeclaredType,
+    ) {
+        let Some(name) = item.try_name() else {
+            return;
+        };
+        let Some(symbol) = self.symbol(name.span()) else {
+            return;
+        };
+        let mut type_parameters = impl_parameters.to_vec();
+        for ty in item.type_args().items() {
+            match ty.form() {
+                TypeForm::Named {
+                    name,
+                    arguments: None,
+                } => {
+                    if let Some(id) = self.symbol(name.span()) {
+                        type_parameters.push(id);
+                    }
+                }
+                _ => {
+                    self.error(ty.span(), "generic parameters must be simple names");
+                }
+            }
+        }
+        let generics = type_parameters.iter().copied().collect();
+        let mut receiver = compose_typeinfo::Receiver::Associated;
+        let parameters = item
+            .params()
+            .children()
+            .enumerate()
+            .map(|(index, param)| {
+                let positional_name = match param.kind() {
+                    ParamKind::Pos(Pattern::Single(Expr::Ident(name))) => Some(name),
+                    _ => None,
+                };
+                let is_receiver = index == 0
+                    && positional_name.is_some_and(|name| name.as_str() == "self")
+                    && param.type_annotation().is_none();
+                if is_receiver {
+                    receiver = compose_typeinfo::Receiver::Shared;
+                    return compose_typeinfo::FunctionParameter::new(None, owner.clone());
+                }
+                if param.is_ref() || positional_name.is_none() {
+                    return compose_typeinfo::FunctionParameter::new(
+                        None,
+                        DeclaredType::Unknown(self.error(
+                            param.span(),
+                            "only positional value parameters are supported",
+                        )),
+                    );
+                }
+                let ty = match param.type_annotation() {
+                    Some(ty) => self.annotation_with_self(ty, &generics, Some(owner)),
+                    None => self.missing(param, "parameter requires a type annotation"),
+                };
+                compose_typeinfo::FunctionParameter::new(None, ty)
+            })
+            .collect();
+        let result = match item.return_type() {
+            Some(ty) => self.annotation_with_self(ty, &generics, Some(owner)),
+            None => self.missing(name, "function requires a return type annotation"),
+        };
+        let duplicate = self
+            .library_members
+            .iter()
+            .any(|member| member.owner == *owner && member.name == name.as_str());
+        if duplicate {
+            self.error(name.span(), "duplicate inherent member");
+        } else {
+            self.library_members.push(Member {
+                owner: owner.clone(),
+                name: name.as_str().to_owned(),
+                symbol,
+                receiver,
+            });
+        }
+        self.signatures.insert(
+            symbol,
+            DeclaredSignature {
+                type_parameters,
+                parameters,
+                result,
+            },
+        );
+    }
 }
 
 fn functions<'a>(node: &'a SyntaxNode, out: &mut Vec<FnItem<'a>>) {
+    if node.cast::<ImplBlock<'_>>().is_some() {
+        return;
+    }
     if let Some(item) = node.cast() {
         out.push(item);
     }
     for child in node.children() {
         functions(child, out);
+    }
+}
+
+fn implementations<'a>(node: &'a SyntaxNode, out: &mut Vec<ImplBlock<'a>>) {
+    if let Some(implementation) = node.cast() {
+        out.push(implementation);
+        return;
+    }
+    for child in node.children() {
+        implementations(child, out);
     }
 }
 
@@ -503,11 +653,21 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
     for item in &items {
         checker.collect(*item);
     }
+    let mut impl_items = Vec::new();
+    implementations(source.root_node(), &mut impl_items);
+    for implementation in &impl_items {
+        checker.collect_impl(*implementation);
+    }
 
     let mut bodies = BTreeMap::new();
     crate::body::check_module(&mut checker, source.root_node(), &mut bodies);
     for item in items {
         crate::body::check_function(&mut checker, item, &mut bodies);
+    }
+    for implementation in impl_items {
+        for method in implementation.methods() {
+            crate::body::check_function(&mut checker, method, &mut bodies);
+        }
     }
     let mut diagnostics: BTreeMap<_, _> = checker
         .errors

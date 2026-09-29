@@ -197,6 +197,29 @@ fn checks_generic_class_literals_fields_and_identity_preserving_mutation() {
 }
 
 #[test]
+fn checks_generic_inherent_associated_and_receiver_methods() {
+    assert_valid(
+        r#"
+        class Box<T> { value: T }
+        impl<T> Box<T> {
+            pub fn make(value: T) -> Self { Self { value } }
+            pub fn get(self) -> T { self.value }
+        }
+        let boxed: Box<Int> = Box::make(4);
+        let value: Int = boxed.get();
+        let unbound: Fn(Box<Int>) -> Int = Box::get;
+        "#,
+    );
+
+    for invalid in [
+        "impl Vec<Int> { fn first(self) -> Int { 1 } }",
+        "class Item {} impl Item { fn make() -> Self { Self {} } fn make() -> Self { Self {} } }",
+    ] {
+        assert!(!check(invalid).is_valid(), "accepted {invalid}");
+    }
+}
+
+#[test]
 fn signatures_are_independent_and_generic_references_instantiate_freshly() {
     assert_valid("let a = id(4); let b = id(true); fn id<T>(x: T) -> T { x }");
     assert_valid("fn recur(x: Int) -> Int { recur(x) }");
@@ -412,12 +435,12 @@ fn strings_and_nominal_vectors_use_registered_members() {
         expression_type(&check(text), text, "make()"),
         vector_type(Type::Str)
     );
+    assert_valid("let x = [1]; x.push(2);");
     for bad in [
         r#"let x = [1, "x"];"#,
         r#"let mut x = [1]; x.push("x");"#,
         r#"fn f() -> Int { "x" }"#,
         "let x = [];",
-        "let x = [1]; x.push(2);",
         r#"let x = "a" + "b";"#,
         "[1].get(0);",
         "[1].iter();",
