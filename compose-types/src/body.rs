@@ -500,6 +500,9 @@ impl<'a, 'b> Body<'a, 'b> {
             let Ty::Fn(parameters, result) = self.builtin(symbol, access.span()) else {
                 unreachable!("method signature");
             };
+            self.file
+                .members
+                .insert(self.file.id(access.field().span()), symbol);
             let mut parameters = parameters.into_iter();
             let Some(expected) = parameters.next() else {
                 return Completion::Value(
@@ -554,6 +557,9 @@ impl<'a, 'b> Body<'a, 'b> {
             let symbol = *symbol;
             let ty = self.builtin(symbol, span);
             self.file.members.insert(self.file.id(path.span()), symbol);
+            self.file
+                .members
+                .insert(self.file.id(path.member().span()), symbol);
             self.solver
                 .record_expression(self.file.id(path.span()), ty.clone());
             Completion::Value(ty)
@@ -876,8 +882,11 @@ impl<'a, 'b> Body<'a, 'b> {
                     .error(field.name().span(), format!("unknown field `{name}`"));
                 continue;
             };
+            let expected = declared.ty.lower(&mut self.solver, &origin, &substitutions);
+            let field_id = self.file.id(field.name().span());
+            self.file.members.insert(field_id, declared.symbol);
+            self.solver.record_expression(field_id, expected.clone());
             if let Some(actual) = value.type_for_check() {
-                let expected = declared.ty.lower(&mut self.solver, &origin, &substitutions);
                 self.solver.equal(
                     &expected,
                     actual,
@@ -940,6 +949,9 @@ impl<'a, 'b> Body<'a, 'b> {
             &self.file.origin(access.span(), OriginKind::Definition),
             &substitutions,
         );
+        let field_id = self.file.id(access.field().span());
+        self.file.members.insert(field_id, field.symbol);
+        self.solver.record_expression(field_id, ty.clone());
         if receiver.completes_normally() {
             Completion::Value(ty)
         } else {

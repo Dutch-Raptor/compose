@@ -41,8 +41,10 @@ pub struct FileCheckResult {
     pub resolution: ResolutionResult,
     /// Signatures are independent of their bodies and of all call sites.
     pub signatures: BTreeMap<SymbolId, DeclaredSignature>,
-    /// Resolved builtin member uses, including paths and method calls.
+    /// Resolved member uses, including fields, paths, and method calls.
     pub members: BTreeMap<ExprId, SymbolId>,
+    /// Declared source field types keyed by their member identity.
+    pub member_types: BTreeMap<SymbolId, DeclaredType>,
     /// Module and function bodies keyed by their actual syntax identity.
     pub bodies: BTreeMap<ExprId, TypingResult>,
     /// File-wide lookup for every cause, including imported declaration errors.
@@ -91,6 +93,7 @@ pub(crate) struct Member {
 #[derive(Clone)]
 pub(crate) struct SourceField {
     pub name: String,
+    pub symbol: SymbolId,
     pub ty: DeclaredType,
     #[allow(dead_code)]
     pub public: bool,
@@ -120,6 +123,7 @@ pub(crate) struct Checker<'a> {
     pub vector: Option<compose_typeinfo::TypeName>,
     pub signatures: BTreeMap<SymbolId, DeclaredSignature>,
     pub members: BTreeMap<ExprId, SymbolId>,
+    pub member_types: BTreeMap<SymbolId, DeclaredType>,
     /// File-owned frontend diagnostics imported by individual body solvers.
     pub errors: IdStore<DiagnosticId, SourceDiagnostic>,
     /// Previously reported name/parse failures, keyed by the syntax that caused them.
@@ -369,10 +373,16 @@ impl Checker<'_> {
         let generics = parameters.iter().copied().collect();
         let fields = class
             .fields()
-            .map(|field| SourceField {
-                name: field.name().as_str().to_owned(),
-                ty: self.annotation(field.ty(), &generics),
-                public: field.is_public(),
+            .filter_map(|field| {
+                let symbol = self.symbol(field.name().span())?;
+                let ty = self.annotation(field.ty(), &generics);
+                self.member_types.insert(symbol, ty.clone());
+                Some(SourceField {
+                    name: field.name().as_str().to_owned(),
+                    symbol,
+                    ty,
+                    public: field.is_public(),
+                })
             })
             .collect();
         self.classes
@@ -617,6 +627,7 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
         vector: registry.vector().cloned(),
         signatures,
         members: BTreeMap::new(),
+        member_types: BTreeMap::new(),
         errors: IdStore::new(SessionId::default()),
         roots: BTreeMap::new(),
     };
@@ -683,11 +694,13 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
     }
     let signatures = checker.signatures;
     let members = checker.members;
+    let member_types = checker.member_types;
     Ok(FileCheckResult {
         expression_ids: ids,
         resolution,
         signatures,
         members,
+        member_types,
         bodies,
         diagnostics,
         warnings: source.warnings().into_iter().map(Into::into).collect(),

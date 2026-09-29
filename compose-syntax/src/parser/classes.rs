@@ -31,7 +31,7 @@ pub fn class_decl(p: &mut Parser) {
 }
 
 fn class_field(p: &mut Parser) {
-    let field = p.marker();
+    let field = p.before_doc_comments();
     p.eat_if(SyntaxKind::PubKW);
     p.expect(SyntaxKind::Ident);
     p.expect(SyntaxKind::Colon);

@@ -195,6 +195,24 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         self.symbol_table.insert(symbol)
     }
 
+    fn declare_member(
+        &mut self,
+        ident: Ident<'_>,
+        kind: SymbolKind,
+        documentation: Option<ecow::EcoString>,
+    ) {
+        let expr_id = self.expr_id(ident.span());
+        let mut symbol = Symbol::new(
+            ident.get().clone(),
+            self.symbol_ids.next(),
+            self.current_module_id(),
+            SymbolOrigin::Local(expr_id),
+        );
+        symbol.with_kind(kind).with_documentation(documentation);
+        self.expr_to_symbol.insert(expr_id, symbol.symbol_id);
+        self.symbol_table.insert(symbol);
+    }
+
     fn get(&self, name: impl AsRef<str>) -> Option<SymbolId> {
         let name = name.as_ref();
 
@@ -905,6 +923,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             }
         }
         for field in class.fields() {
+            self_.declare_member(field.name(), SymbolKind::Field, field.documentation());
             self_.resolve_type_annotation(field.ty());
         }
     }

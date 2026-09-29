@@ -31,6 +31,10 @@ node! {
 }
 
 impl<'a> ClassField<'a> {
+    pub fn documentation(self) -> Option<ecow::EcoString> {
+        crate::ast::documentation(self.0)
+    }
+
     pub fn name(self) -> Ident<'a> {
         self.0.cast_first()
     }

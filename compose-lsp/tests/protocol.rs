@@ -313,6 +313,41 @@ fn hover_shows_inferred_types_and_named_generic_signatures() {
 }
 
 #[test]
+fn hover_shows_source_class_fields_and_methods() {
+    let mut client = Client::new();
+    client.open(
+        URI,
+        "class Rect {\n    /// Horizontal size.\n    width: Int,\n}\nimpl Rect {\n    /// Returns the horizontal size.\n    pub fn get_width(self) -> Int { self.width }\n}\nlet rect = Rect { width: 3 };\nlet field = rect.width;\nlet method = rect.get_width();\nclass Box<T> { value: T }\nlet boxed: Box<Int> = Box { value: 4 };\nlet item = boxed.value;\n",
+    );
+
+    assert_eq!(
+        client.request("textDocument/hover", at(URI, 2, 6))["contents"]["value"],
+        "```compose\nwidth: Int\n```\n\nHorizontal size."
+    );
+    assert_eq!(
+        client.request("textDocument/hover", at(URI, 9, 19))["contents"]["value"],
+        "```compose\nwidth: Int\n```\n\nHorizontal size."
+    );
+    assert_eq!(
+        client.request("textDocument/hover", at(URI, 6, 13))["contents"]["value"],
+        "```compose\nget_width: Fn(Rect) -> Int\n```\n\nReturns the horizontal size."
+    );
+    assert_eq!(
+        client.request("textDocument/hover", at(URI, 10, 21))["contents"]["value"],
+        "```compose\nget_width: Fn(Rect) -> Int\n```\n\nReturns the horizontal size."
+    );
+    assert_eq!(
+        client.request("textDocument/hover", at(URI, 11, 16))["contents"]["value"],
+        "value: T"
+    );
+    assert_eq!(
+        client.request("textDocument/hover", at(URI, 13, 19))["contents"]["value"],
+        "value: Int"
+    );
+    client.close();
+}
+
+#[test]
 fn executable_speaks_framed_stdio_without_stdout_noise() {
     use std::io::BufReader;
     use std::process::{Command, Stdio};

@@ -146,6 +146,7 @@ impl Document {
             .resolution
             .expr_to_symbol
             .iter()
+            .chain(report.members.iter())
             .filter_map(|(expr, symbol)| {
                 let range = report.expression_ids.get_span(*expr)?.range()?;
                 // Prefer a containing token; permit the cursor just after a name.
@@ -207,6 +208,12 @@ impl Document {
                     .get(&expr)
                     .or_else(|| body.binding_types.get(&symbol_id))
             }) {
+                format!(
+                    "{}: {}",
+                    symbol.name,
+                    ty.display_with_symbols(Some(symbols))
+                )
+            } else if let Some(ty) = report.member_types.get(&symbol_id) {
                 format!(
                     "{}: {}",
                     symbol.name,
