@@ -612,35 +612,15 @@ impl<'s> Parser<'s> {
         Marker(self.nodes.len().saturating_sub(self.token.n_trivia))
     }
 
-    /// A marker before doc comments immediately leading the current token.
-    /// Blank lines and ordinary comments break the association.
+    /// A marker before doc comments leading the current token.
+    /// Blank lines and ordinary comments do not break the association.
     pub(crate) fn before_doc_comments(&self) -> Marker {
         let leading_start = self.nodes.len().saturating_sub(self.token.n_trivia);
-        let mut start = self.nodes.len();
-        let mut found_doc = false;
-
-        for index in (leading_start..self.nodes.len()).rev() {
-            let node = &self.nodes[index];
-            match node.kind() {
-                SyntaxKind::DocComment => {
-                    found_doc = true;
-                    start = index;
-                }
-                SyntaxKind::WhiteSpace => {
-                    let breaks = newline_count(node.text());
-                    if breaks > 1 {
-                        break;
-                    }
-                    if found_doc {
-                        start = index;
-                    }
-                }
-                _ => break,
-            }
-        }
-
-        if found_doc {
-            Marker(start)
+        if self.nodes[leading_start..]
+            .iter()
+            .any(|node| node.kind() == SyntaxKind::DocComment)
+        {
+            Marker(leading_start)
         } else {
             self.marker()
         }
@@ -765,24 +745,6 @@ impl<'s> Parser<'s> {
     fn current_start(&self) -> MemoKey {
         self.token.start
     }
-}
-
-fn newline_count(text: &str) -> usize {
-    let mut chars = text.chars().peekable();
-    let mut count = 0;
-    while let Some(character) = chars.next() {
-        match character {
-            '\r' => {
-                count += 1;
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-            }
-            '\n' => count += 1,
-            _ => {}
-        }
-    }
-    count
 }
 
 type MemoKey = usize;

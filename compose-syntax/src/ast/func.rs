@@ -348,4 +348,22 @@ mod tests {
             }
         )
     }
+
+    #[test]
+    fn documentation_crosses_blank_lines_and_ordinary_comments() {
+        let source = crate::Source::from_string(
+            "docs.cmps",
+            "/// First line.\n\n// This does not end the documentation.\n\n/// Second line.\n\nfn documented() -> () {}",
+        );
+        let item = source
+            .root_node()
+            .children()
+            .find_map(SyntaxNode::cast::<FnItem>)
+            .expect("function item");
+
+        assert_eq!(
+            item.documentation().as_deref(),
+            Some("First line.\nSecond line.")
+        );
+    }
 }

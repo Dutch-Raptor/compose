@@ -80,12 +80,7 @@ where
 pub(crate) fn documentation(node: &SyntaxNode) -> Option<EcoString> {
     let lines: Vec<_> = node
         .children()
-        .take_while(|child| {
-            matches!(
-                child.kind(),
-                crate::SyntaxKind::WhiteSpace | crate::SyntaxKind::DocComment
-            )
-        })
+        .take_while(|child| child.kind().is_trivia())
         .filter(|child| child.kind() == crate::SyntaxKind::DocComment)
         .map(|child| {
             let text = child.text().strip_prefix("///").unwrap_or(child.text());
