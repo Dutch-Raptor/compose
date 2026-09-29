@@ -314,9 +314,6 @@ fn annotation_snippet(
                     if index > 0 {
                         snippet.push_text(", ");
                     }
-                    if parameter.mutable {
-                        snippet.push_text("mut ");
-                    }
                     if let Some(name) = &parameter.name {
                         snippet.push_text(name);
                         snippet.push_text(": ");

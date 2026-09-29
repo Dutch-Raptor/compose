@@ -336,7 +336,6 @@ impl TypeResolver {
                     .map(|parameter| {
                         compose_typeinfo::FunctionParameter::new(
                             parameter.name.clone(),
-                            parameter.mutable,
                             Self::instantiate(&parameter.ty, &substitutions),
                         )
                     })
@@ -363,7 +362,6 @@ impl TypeResolver {
                     .map(|parameter| {
                         compose_typeinfo::FunctionParameter::new(
                             parameter.name.clone(),
-                            parameter.mutable,
                             Self::instantiate(&parameter.ty, substitutions),
                         )
                     })
@@ -790,7 +788,6 @@ impl TypeResolver {
                     .map(|parameter| {
                         compose_typeinfo::FunctionParameter::new(
                             parameter.name.clone(),
-                            parameter.mutable,
                             self.learn_structure(&parameter.ty, current),
                         )
                     })
@@ -856,7 +853,6 @@ impl TypeResolver {
                     .map(|parameter| {
                         compose_typeinfo::FunctionParameter::new(
                             parameter.name.clone(),
-                            parameter.mutable,
                             self.output(&parameter.ty, fallback),
                         )
                     })

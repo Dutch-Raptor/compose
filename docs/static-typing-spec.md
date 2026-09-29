@@ -55,7 +55,7 @@ Ordinary types:
     Bool
     ()                         // Unit
     Vec<T>
-    Fn(T1, ..., Tn) -> R        // Fixed arity; parameters may be named or require mutability
+    Fn(T1, ..., Tn) -> R        // Fixed arity; parameters may be named
 
 The checker also distinguishes:
 

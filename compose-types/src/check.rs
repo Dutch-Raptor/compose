@@ -167,7 +167,6 @@ impl Checker<'_> {
                     .map(|parameter| {
                         compose_typeinfo::FunctionParameter::new(
                             parameter.name().map(|name| name.as_str().to_owned()),
-                            parameter.is_mut(),
                             self.annotation(parameter.ty(), generics),
                         )
                     })
@@ -247,7 +246,6 @@ impl Checker<'_> {
                 {
                     return compose_typeinfo::FunctionParameter::new(
                         None,
-                        false,
                         DeclaredType::Unknown(self.error(
                             param.span(),
                             "only positional value parameters are supported",
@@ -264,7 +262,7 @@ impl Checker<'_> {
                     Some(ty) => self.annotation(ty, &generics),
                     None => self.missing(param, "parameter requires a type annotation"),
                 };
-                compose_typeinfo::FunctionParameter::new(name, param.is_mut(), ty)
+                compose_typeinfo::FunctionParameter::new(name, ty)
             })
             .collect();
         let result = match item.return_type() {
@@ -319,7 +317,6 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
             .map(|parameter| {
                 compose_typeinfo::FunctionParameter::new(
                     parameter.name.clone(),
-                    parameter.mutable,
                     lift(&parameter.ty),
                 )
             })

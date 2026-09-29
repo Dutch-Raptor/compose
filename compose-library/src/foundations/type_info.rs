@@ -52,7 +52,7 @@ mod tests {
         assert!(library.global.scope().get("String").is_some());
         assert_eq!(
             library.type_info.function("size").expect("size").parameters,
-            vec![FunctionParameter::new(None, false, DeclaredType::Str,)]
+            vec![FunctionParameter::new(None, DeclaredType::Str)]
         );
         assert_eq!(
             library.type_info.function("size").expect("size").result,
@@ -82,7 +82,6 @@ mod tests {
             method.signature.parameters[0],
             FunctionParameter::new(
                 Some("self".into()),
-                true,
                 TypeExpr::App(
                     definition.identity.clone(),
                     vec![TypeExpr::Param(parameter)]
@@ -93,7 +92,6 @@ mod tests {
             method.signature.parameters[1].name.as_deref(),
             Some("value")
         );
-        assert!(!method.signature.parameters[1].mutable);
         assert_eq!(
             method.signature.parameters[1].ty,
             TypeExpr::Param(parameter)

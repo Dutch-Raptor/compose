@@ -29,10 +29,9 @@ fn nominal_definitions_preserve_generic_fields_variants_and_methods() {
                 parameters: vec![
                     FunctionParameter::new(
                         Some("self".into()),
-                        true,
                         T::App(identity.clone(), vec![item.clone()]),
                     ),
-                    FunctionParameter::new(Some("value".into()), false, item.clone()),
+                    FunctionParameter::new(Some("value".into()), item.clone()),
                 ],
                 result: T::Unit,
             },
@@ -113,7 +112,7 @@ fn builder_reports_structured_declaration_invariant_failures() {
                 receiver: Receiver::Mutable,
                 signature: CallableSignature {
                     type_parameters: vec![],
-                    parameters: vec![FunctionParameter::new(Some("self".into()), false, T::Int)],
+                    parameters: vec![FunctionParameter::new(Some("self".into()), T::Int)],
                     result: T::Unit,
                 },
             }],
@@ -136,9 +135,6 @@ fn builder_reports_structured_declaration_invariant_failures() {
     assert!(errors
         .iter()
         .any(|error| { error.kind == DeclarationErrorKind::ReceiverOwnerMismatch }));
-    assert!(errors
-        .iter()
-        .any(|error| { error.kind == DeclarationErrorKind::ReceiverMutabilityMismatch }));
 }
 
 #[test]

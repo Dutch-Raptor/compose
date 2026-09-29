@@ -26,13 +26,11 @@ pub enum TypeExpr<V, E> {
     Var(V),
 }
 
-/// One positional function parameter, including the access it requires.
+/// One positional function parameter.
 #[derive(Debug, Clone)]
 pub struct FunctionParameter<T> {
     /// Optional source name, used to explain callable contracts.
     pub name: Option<String>,
-    /// Whether callers must supply a mutable place for this argument.
-    pub mutable: bool,
     /// The value type accepted by this parameter.
     pub ty: T,
 }
@@ -46,14 +44,14 @@ impl<T: PartialEq> PartialEq for FunctionParameter<T> {
 impl<T: Eq> Eq for FunctionParameter<T> {}
 
 impl<T> FunctionParameter<T> {
-    /// Create a positional parameter with an optional source name and access mode.
-    pub const fn new(name: Option<String>, mutable: bool, ty: T) -> Self {
-        Self { name, mutable, ty }
+    /// Create a positional parameter with an optional source name.
+    pub const fn new(name: Option<String>, ty: T) -> Self {
+        Self { name, ty }
     }
 
     /// Create an unnamed shared parameter.
     pub const fn positional(ty: T) -> Self {
-        Self::new(None, false, ty)
+        Self::new(None, ty)
     }
 }
 
@@ -116,7 +114,6 @@ impl<V, E> TypeExpr<V, E> {
                     .map(|parameter| {
                         FunctionParameter::new(
                             parameter.name.clone(),
-                            parameter.mutable,
                             parameter.ty.map_leaves(variable, error),
                         )
                     })
@@ -142,7 +139,7 @@ impl<V, E> TypeExpr<V, E> {
         )
     }
 
-    /// Build a structural callable type with parameter names and access modes.
+    /// Build a structural callable type with parameter names.
     pub fn function_with_parameters(
         parameters: Vec<FunctionParameter<Self>>,
         result: Self,
@@ -272,9 +269,6 @@ impl<V, E> fmt::Display for TypeDisplay<'_, V, E> {
                 for (i, parameter) in args.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
-                    }
-                    if parameter.mutable {
-                        f.write_str("mut ")?;
                     }
                     if let Some(name) = &parameter.name {
                         write!(f, "{name}: ")?;

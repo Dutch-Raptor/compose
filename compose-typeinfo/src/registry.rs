@@ -80,8 +80,6 @@ pub enum DeclarationErrorKind {
     MissingReceiver,
     /// An instance method's first parameter is not the registered owner type.
     ReceiverOwnerMismatch,
-    /// Receiver access disagrees with the first parameter's mutable-place requirement.
-    ReceiverMutabilityMismatch,
     /// A type export's annotation template does not describe its definition.
     TypeTemplateMismatch,
     /// The configured Vec intrinsic does not identify a registered nominal type.
@@ -144,9 +142,6 @@ impl fmt::Display for DeclarationError {
             DeclarationErrorKind::MissingReceiver => f.write_str("instance method has no receiver"),
             DeclarationErrorKind::ReceiverOwnerMismatch => {
                 f.write_str("receiver does not have the enclosing type")
-            }
-            DeclarationErrorKind::ReceiverMutabilityMismatch => {
-                f.write_str("receiver mutability does not match its access mode")
             }
             DeclarationErrorKind::TypeTemplateMismatch => {
                 f.write_str("annotation template does not describe this type")
@@ -678,15 +673,6 @@ fn validate_receiver(
             export: draft.name.clone(),
             path: receiver_path,
             kind: DeclarationErrorKind::ReceiverOwnerMismatch,
-        });
-    }
-    if first.mutable != (receiver == Receiver::Mutable) {
-        let mut receiver_path = path.to_vec();
-        receiver_path.push(DeclarationPath::Parameter(0));
-        errors.push(DeclarationError {
-            export: draft.name.clone(),
-            path: receiver_path,
-            kind: DeclarationErrorKind::ReceiverMutabilityMismatch,
         });
     }
 }

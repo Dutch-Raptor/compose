@@ -167,18 +167,15 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
         quote! { ::compose_typeinfo::GenericParameter { id:#g, name:#name.into() } }
     });
     let mut parameter_names = Vec::new();
-    let mut parameter_mutability = Vec::new();
     let method = func.special.self_.is_some();
     if let Some(receiver) = &func.special.self_ {
         parameter_names.push(receiver.name.clone());
-        parameter_mutability.push(matches!(&receiver.binding, Binding::RefMut));
     }
     parameter_names.extend(func.params.iter().map(|parameter| parameter.name.clone()));
-    parameter_mutability.extend(func.params.iter().map(|_| false));
     let params = params
         .iter()
-        .zip(parameter_names.iter().zip(&parameter_mutability))
-        .map(|(ty, (name, mutable))| {
+        .zip(parameter_names.iter())
+        .map(|(ty, name)| {
             let ty = ty_tokens(ty, &generics)?;
             let name = if method {
                 quote! { Some(#name.to_string()) }
@@ -188,7 +185,6 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
             Ok(quote! {
                 ::compose_typeinfo::FunctionParameter::new(
                     #name,
-                    #mutable,
                     #ty,
                 )
             })

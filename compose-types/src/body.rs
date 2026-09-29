@@ -26,7 +26,7 @@ enum Access {
 struct Binding {
     /// Initializer completion and type, including non-completing initializers.
     value: Completion,
-    /// Whether assignments and mutable receivers are permitted.
+    /// Whether assignments to this local binding are permitted.
     mutable: bool,
     /// Trace used to explain writes to an immutable local.
     immutable_local: Option<ImmutableLocal>,

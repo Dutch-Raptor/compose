@@ -476,7 +476,6 @@ fn supplied_library_controls_nominal_declarations_and_signatures() {
                 type_parameters: vec![],
                 parameters: vec![compose_typeinfo::FunctionParameter::new(
                     Some("value".into()),
-                    false,
                     D::App(first.clone(), vec![]),
                 )],
                 result: D::App(first, vec![]),

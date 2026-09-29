@@ -45,7 +45,6 @@ impl LowerDeclared for DeclaredType {
                     .map(|parameter| {
                         compose_typeinfo::FunctionParameter::new(
                             parameter.name.clone(),
-                            parameter.mutable,
                             parameter.ty.lower(solver, origin, substitutions),
                         )
                     })

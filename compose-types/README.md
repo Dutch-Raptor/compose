@@ -60,8 +60,8 @@ assert_eq!(result.expression_types[&ExprId::new(2)], vector_type(Type::Int));
 - Use `call` for already selected callables. Each argument is its own transaction.
   The solver performs no method lookup, overload resolution, import selection,
   or AST lowering; the file adapter supplies resolved builtins and operations.
-  The adapter also checks mutable-place requirements on callable parameters,
-  because those depend on source-expression access rather than the value type.
+  Parameter `mut` is handled while binding a source function body; it does not
+  constrain call arguments or participate in structural callable types.
 - Check branch bodies, then supply their `Completion` to `if_expression`.
   Every available syntactic result type emits an ordinary equality constraint
   with branch provenance, including an unreachable tail. `NoNormalValue` arms
