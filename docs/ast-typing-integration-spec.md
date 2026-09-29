@@ -1,8 +1,13 @@
 # AST typing and CLI integration
 
+The subsequent [type system expansion](type-system-expansion-plan.md) replaces
+the special builtin signature seam with library metadata from `World`, and adds
+strings, Vec literals, and Unit-returning while/Vec-for loops. The decisions below
+record the initial milestone; its unsupported-feature list is historical.
+
 Status: implemented and covered by source/CLI integration tests. The implementation branch is
 `codex/ast-type-checking`, based on `features/static-typing`, with the completed
-solver saved as a baseline. Q1�Q8 are settled.
+solver saved as a baseline. Q1–Q8 are settled.
 
 ## Requested outcome
 
@@ -73,20 +78,20 @@ real syntax tree while preserving the semantics in
 
 ## Accepted integration decisions
 
-### Q1: CLI command and execution behavior — accepted
+### Q1: CLI command and execution behavior â€” accepted
 
 Add `compose check <file>` for static diagnostics and route
 `infer` through the same pipeline for type-table inspection. Keep runtime
 execution separate from the initial small typing subset.
 
-### Q2: Built-in vector surface — accepted
+### Q2: Built-in vector surface â€” accepted
 
 Support `Vec<T>`, `Vec::new()`, and `v.push(value)` through a small
 explicit builtin resolution/signature seam. General method/extension discovery
 remains deferred.
 Existing runtime Array behavior must not silently define Vec semantics.
 
-### Q3: Invalid declaration recovery — accepted
+### Q3: Invalid declaration recovery â€” accepted
 
 Preserve valid parts of signatures with invalid or missing
 annotations, and propagate the declaration's original error to dependent bodies.
@@ -100,25 +105,25 @@ See [ADR 0003](adr/0003-preserve-partial-signatures-across-body-checks.md).
 
 ## Additional accepted decisions
 
-### Q4: Top-level statements — pending
+### Q4: Top-level statements â€” pending
 
 check executable top-level statements together as a module body,
 with no expected final-value type. Top-level `return` is invalid.
 
-### Q5: Nested named functions — pending
+### Q5: Nested named functions â€” pending
 
 support independent nested named functions, with their own
 generic parameters and without capturing enclosing locals or generic parameters.
 Reject unsupported captures explicitly rather than sharing body inference state.
 
-### Q6: Initial source coverage — pending
+### Q6: Initial source coverage â€” pending
 
 support the agreed core plus simple fixed-signature Int arithmetic and Bool logic. Imports, strings, array literals, loops, lambdas,
 destructuring, named/default arguments, and overloaded operators such as equality
 produce explicit unsupported-feature diagnostics; independent code still checks.
 This is a milestone limit, not a permanent change to the language's runtime.
 
-### Q7: Structurally malformed bodies — pending
+### Q7: Structurally malformed bodies â€” pending
 
 preserve readable signatures, emit parse diagnostics, skip the
 semantic walk of structurally malformed bodies, and continue independent
@@ -126,7 +131,7 @@ functions. Missing annotations are recoverable signature holes rather than a
 reason to skip the whole function. Do not mistake manufactured AST defaults for
 valid Unit expressions or resolved declarations.
 
-### Q8: Uninitialized locals — pending
+### Q8: Uninitialized locals â€” pending
 
 require initializers in the static-checking subset for this
 milestone. Emit an explicit unsupported-feature diagnostic for uninitialized

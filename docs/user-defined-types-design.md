@@ -1,0 +1,291 @@
+# User-defined classes and extensions
+
+Status: accepted design; implementation pending.
+
+This document consolidates the accepted language design for Compose's first
+source-defined nominal types. The first implementation adds reference-type classes,
+inherent implementations, and method extensions. Structs and general interfaces follow
+later, but the coherence and lookup rules they will rely on are recorded here.
+
+## Initial scope
+
+The initial feature includes:
+
+- final, non-null, garbage-collected `class` types;
+- generic classes with invariant parameters;
+- private-by-default fields and methods with explicit `pub` visibility;
+- aggregate class literals;
+- separate inherent `impl` blocks;
+- named extension blocks with explicit cross-module activation;
+- identity comparison through `is` and `is not`.
+
+It does not include inheritance, destructuring, default field values, partial literals,
+associated constants, static fields, finalizers, bound method values, structs, ownership,
+references, or specialization.
+
+## Class declarations and identity
+
+Class bodies contain fields only:
+
+```compose
+pub class Rect {
+    pub height: Int,
+    pub width: Int,
+}
+```
+
+Every class declaration has a nominal identity. Declarations with identical names and
+fields remain different types. A class value is a reference to a heap instance; assigning,
+passing, or returning it copies that reference. Classes are final and never null. Generic
+class parameters are invariant.
+
+Empty classes are valid and each construction has distinct identity. Recursive and
+mutually recursive class declarations are valid because class fields store references.
+Construction still requires a real value for every field, so recursion introduces no
+implicit null or uninitialized state.
+
+`is` and `is not` compare instance identity. `==` is supplied by a future coherent
+equality interface and never implicitly means identity or structural equality.
+
+## Declaration scope
+
+Classes, inherent implementations, and extensions may be declared in any lexical block.
+They are hoisted across that block and have one static declaration identity regardless of
+how often control enters the block. Only module-level items may be `pub`; applying `pub`
+to a local item is an error.
+
+Local items cannot capture enclosing runtime values or generic parameters. They may refer
+to module items and generics they declare themselves.
+
+The initial module is one source file. A class's home module owns its private surface and
+is the only module allowed to define inherent implementations for it. A nested inherent
+implementation is visible only in its lexical scope.
+
+## Construction and fields
+
+A class literal is legal wherever every field is visible. Code in the home module can
+therefore construct any class directly; external code can do so only when every field is
+public. One private field closes external aggregate construction, leaving public inherent
+constructors as the external creation path.
+
+```compose
+let rect = Rect {
+    width: calculate_width(),
+    height,
+};
+```
+
+Field order is arbitrary, a bare name is shorthand for `name: name`, and initializer
+expressions execute left-to-right as written. Missing, duplicate, and unknown fields are
+errors. Every initializer completes before the instance is allocated, so no partial
+instance or `self` is observable during construction.
+
+Generic arguments use Compose's normal inference. Field expressions, expected return
+types, annotations, calls, operators, and later constraints all participate according to
+the existing precedence rules. Unresolved parameters require an annotation; they are not
+defaulted.
+
+All class fields are writable by code that can see them. Fields have no `mut` modifier.
+
+## Binding reassignment and object mutation
+
+`let` fixes a local binding and `let mut` permits rebinding it:
+
+```compose
+let rect = Rect { height: 2, width: 3 };
+rect.width = 4;       // valid: mutates the instance
+rect = another_rect;  // error: reassigns the binding
+```
+
+Values are not made immutable by their bindings. Methods may mutate visible fields
+through `self` without `mut self`. A `mut` parameter, `mut self`, or mutable closure
+capture permits reassignment of that local name only. It creates no caller requirement,
+does not participate in function type identity, and cannot reassign a caller's binding.
+
+Future value-type struct mutation is deliberately unresolved. If it needs in-place
+mutation, Compose will design an explicit reference system rather than reuse class
+binding rules.
+
+## Inherent implementations
+
+Behavior is defined separately:
+
+```compose
+impl Rect {
+    pub fn new(height: Int, width: Int) -> Self {
+        Self { height, width }
+    }
+
+    pub fn area(self) -> Int {
+        self.width * self.height
+    }
+}
+```
+
+An inherent block has no visibility modifier; each member controls its own visibility.
+Multiple visible inherent blocks merge. Callable members do not overload, so two
+applicable callables with the same name are an error regardless of their parameters or
+receiver shape. Fields occupy a separate namespace, allowing `value.width` and
+`value.width()` to coexist.
+
+`Self` denotes the target type within a class, inherent implementation, or extension.
+Receiver methods and associated functions share the callable-member namespace. Qualified
+receiver methods are unbound function values, such as `Rect::area`; initial dot syntax
+does not create a receiver-bound function value.
+
+Generic implementations may target all constructed instances or a concrete instance:
+
+```compose
+impl<T> Box<T> { /* general members */ }
+impl Box<Int> { /* Int-only members */ }
+```
+
+Concrete implementations may add distinct names. Overlapping applicable implementations
+may not contribute the same callable name. Specialization and most-specific selection are
+deferred.
+
+## Extensions
+
+An extension is a named set of receiver methods and associated functions:
+
+```compose
+pub extension RectTools for Rect {
+    pub fn perimeter(self) -> Int {
+        self.width * 2 + self.height * 2
+    }
+
+    pub fn square(size: Int) -> Rect {
+        Rect { height: size, width: size }
+    }
+}
+```
+
+Extensions can use only members visible from their defining module and receive no special
+access to their target. The extension's visibility controls whether other modules can
+name and activate it; each member's visibility controls external use. Private helpers are
+allowed. Extensions add no storage and cannot implement interfaces.
+
+Qualified access is always deterministic and requires no activation:
+
+```compose
+RectTools::perimeter(rect);
+RectTools::square(4);
+```
+
+An extension declaration is implicitly active wherever it is visible: throughout its
+block when local and throughout its defining file when module scoped. Other files use a
+file-scoped activation directive:
+
+```compose
+use extension geometry::RectTools;
+
+rect.perimeter();
+Rect::square(4);
+```
+
+`use extension` does not import a name. It accepts either a fully qualified path or a
+local name already made available by an ordinary import, including an alias.
+
+Selective activation uses an inclusion list:
+
+```compose
+use extension geometry::RectTools::{perimeter, square};
+use extension collections::PairTools::{swap} for Pair<Int>;
+```
+
+Omitted members remain accessible through qualification. Inclusion lists are stable when
+libraries add members. Full activation is atomic: any conflict rejects the entire use.
+Unknown, repeated, inaccessible, or conflicting selected names are errors.
+
+In the defining file, an explicit selective `use extension RectTools::{...}` replaces
+the module-scoped extension's implicit full activation. Local extensions remain fully
+active in their blocks.
+
+An extension may not contribute a callable name already inherent to its target. A later
+target version adding that name invalidates the extension. Two active extensions with an
+overlapping callable name are an error at their declarations or use sites; order never
+chooses a winner. A nested inherent member that creates a conflict is diagnosed at that
+member. Qualification remains available whenever the extension is nameable.
+
+## Future interface coherence and lookup
+
+Compose will have one category of coherent interface implementation:
+
+```compose
+impl Display for Rect { /* ... */ }
+```
+
+An implementation is legal when its statically analysed coherence unit owns the target
+type or interface. The initial unit is one module/file; a future package or crate may make
+several modules one unit. At most one coherent implementation may apply to a type/interface
+pair in the analysed program. There are no extension-interface implementations or locally
+selected witnesses. A future one-field struct wrapper provides foreign/foreign adaptation
+through the ordinary orphan rule.
+
+An interface must be imported before its coherently implemented members participate in
+dot or target-qualified lookup. Inherent callables win over same-named interface members;
+interface qualification remains available. A visible interface member blocks activation
+of a same-named extension member. These rules apply to receiver and associated functions.
+
+An interface-qualified associated call such as `Default::default()` relies on ordinary
+expected-type inference to select `Self`. If no context determines the type, the call is
+ambiguous and requires an annotation.
+
+Interface values are existential pairs of a concrete value and its coherent implementation
+witness. Detailed interface-value syntax and value-type behavior are deferred with the
+general interface milestone.
+
+## Clone and documentation
+
+Compose provides no blanket clone method. Assignment of a class value aliases the same
+instance. A type receives `clone()` only by coherently implementing the future `Clone`
+interface. Implementations should clone deeply where feasible but may intentionally share
+references, and should document their identity and sharing behavior. Documentation is
+optional and the language cannot prove cloning depth.
+
+Tooling always presents the interface method contract. When static dispatch identifies a
+concrete implementation, its optional method documentation is appended. Generic code and
+erased interface values show only documentation justified by their static information.
+
+## Implementation sequence
+
+1. Remove mutable-place requirements from structural callable types, checker calls, native
+   metadata, and runtime receiver dispatch. Preserve `mut` solely when creating a local
+   binding that may be reassigned.
+2. Add syntax and AST nodes for classes, class literals, inherent implementations,
+   extensions, and `use extension`, including local declarations and member selections.
+3. Extend resolution and the shared declaration registry with source-owned nominal class
+   identities, fields, callable members, scopes, visibility, generic targets, and home
+   modules.
+4. Check generic class bodies, construction, field access and assignment, `Self`, inherent
+   member lookup, concrete-target applicability, and unbound member function values.
+5. Add a GC-traced runtime class representation with declaration identity, field storage,
+   allocation after initializer evaluation, field access, assignment, and identity tests.
+6. Add named extension definitions, qualified dispatch, implicit defining-scope activation,
+   file-level uses, subset and target filters, and deterministic conflict diagnostics.
+7. Expose declarations and composed documentation through CLI diagnostics and LSP features.
+8. Add coherent interfaces, orphan checking, interface values, operators, and struct-wrapper
+   adaptation as later milestones using the lookup boundaries above.
+
+Each stage should add source-level checker and evaluator tests for its user-visible
+behavior while preserving partial-type recovery and independent generic-body checking.
+
+## Acceptance examples
+
+The initial class and extension milestone is complete when tests demonstrate:
+
+- nominal distinction, aliasing, non-null identity, empty classes, and recursive types;
+- generic construction inference and diagnostics for unresolved arguments;
+- public and private literal construction, field reads, and field writes through `let`;
+- local binding reassignment only through `let mut`;
+- separate, local, multiple, generic, and concrete-target inherent blocks;
+- callable duplicate detection without field/method name collisions;
+- qualified, implicit, full, selective, generic-targeted, and aliased extension activation;
+- conflicts against inherent, extension, and visible future-interface members at the
+  declaration or use that introduces them;
+- source-order initializer evaluation and allocation only after successful initialization;
+- runtime identity and GC tracing, including cycles formed after construction;
+- qualified methods as unbound function values and no initial bound-method extraction.
+
+The accepted decisions are also recorded in the project glossary and ADRs 0005 through
+0010.

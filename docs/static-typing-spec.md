@@ -1,5 +1,10 @@
 # Compose static typing specification
 
+The later [type system expansion](type-system-expansion-plan.md) builds on these
+inference rules with shared nominal declarations, library-provided members,
+String and Vec literals, and Unit-returning loops. The initial scope below records
+the first solver milestone, not the current source coverage.
+
 Status: the initial AST-independent implementation is complete in compose-types,
 including branch joining and error recovery. This document records the agreed
 semantics and TDD acceptance criteria. See the [crate guide](../compose-types/README.md)
@@ -50,7 +55,7 @@ Ordinary types:
     Bool
     ()                         // Unit
     Vec<T>
-    Fn(T1, ..., Tn) -> R        // Fixed arity
+    Fn(T1, ..., Tn) -> R        // Fixed arity; parameters may be named or require mutability
 
 The checker also distinguishes:
 
@@ -195,6 +200,14 @@ stores one monomorphic instance shared by all uses:
     a.push(4);
     b.push(true); // Conflict: both results share make's element type.
 
+Instance method paths are unbound function values: `String::len` has a receiver
+parameter, and `Vec::push` has type `Fn(self: Vec<Item>, value: Item) -> ()`.
+Calling `value.method(args)` is equivalent to `Type::method(value, args)`. The
+receiver stays the first parameter when the method is stored or passed to another
+function. A source parameter's `mut` modifier controls reassignment of its local
+binding inside the function. It imposes no requirement on the argument expression
+and is not represented in the structural function type.
+
 Two direct constructor references instead get independent element variables.
 Successful generic-body output may contain declared parameters such as Vec<T>;
 this is complete information, not an inference failure.
@@ -297,21 +310,32 @@ origins, including calls and branch results.
 
 ### Branches without normal completion
 
-A branch that returns from the enclosing function contributes no normal value to
-the join. Its return value is checked against the enclosing function's signature.
-The producer explicitly supplies whether a branch completes normally; join only
-normally produced values. This distinguishes absence of a value from Unit without
-adding a source-level Never type or requiring full reachability analysis now.
-If neither branch completes, propagate that completion fact instead of creating
-an unconstrained result variable.
+A branch that returns from the enclosing function contributes no normally
+produced value to the conditional's runtime completion. Its return value is
+checked against the enclosing function's signature. Type checking and completion
+are separate facts: an explicit tail expression after a terminating statement
+still participates in ordinary branch-result equalities, even though it cannot
+run. A branch with no typeable tail, such as a block ending in `return`, contributes
+no branch-result equality. If no branch completes normally, propagate that
+completion fact while retaining any type constraints from syntactic tail values.
+This distinguishes absence of a runtime value from Unit without adding a
+source-level Never type or requiring full reachability analysis now.
+
+For example, `return 4; "hello"` in an `Int` function still reports the tail's
+`String`/`Int` mismatch. In an if-expression, an unreachable tail likewise
+participates in the branch equality against the other branch's result.
+
+An expression required as a condition must both have type Bool and complete
+normally. A return-only block cannot serve as an `if` condition; do not treat
+non-completion as a value that coerces to Bool.
 
 ### Missing else and explicit value discard
 
 A missing else supplies an implicit Unit alternative, fixing the conditional's
-normal result type to Unit. Require the normally completing then-branch result
-to equal Unit. This is an ordinary equality with an origin identifying the implicit
-alternative and the then value; the syntax determines the requirement, not a
-special diagnostic policy.
+result type to Unit. Require any typeable syntactic then-branch result to equal
+Unit, including one after a terminating statement. This is an ordinary equality
+with an origin identifying the implicit alternative and the then value; the syntax
+determines the requirement, not a special diagnostic policy.
 
     let a = if condition { 4 };  // Error: then branch must match implicit ().
     let b = if condition { 4; }; // Valid: semicolon discards 4; b has type ().
@@ -593,7 +617,9 @@ rather than making every test depend on exact wording.
 | Unknown branch and Int branch, in either order | Result Int; erroneous branch remains Unknown; no extra diagnostic |
 | Vec<Unknown> branch and Vec<Int> branch, in either order | Result Vec<Int>; preserve original erroneous branch and cause |
 | One branch returns, the other produces Int | Result Int; return checked separately |
-| Both branches return | No normal result or annotation hole |
+| Both branches return with no trailing values | No normal result or annotation hole |
+| Returning branch has a dead tail incompatible with a value branch | Ordinary branch-result mismatch at the dead tail |
+| Return-only block used as a condition | Error: condition must complete normally with Bool |
 | Missing else with then value 4 | Error at then value: expected Unit; conditional retains required Unit |
 | Missing else with then block 4; | Valid Unit result; discarded expression still checked |
 | Missing else with returning then branch | Implicit Unit alternative determines normal result |
