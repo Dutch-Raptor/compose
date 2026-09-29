@@ -1,7 +1,7 @@
 use compose_library::diag::{FileError, FileResult};
 use compose_library::{Library, World};
 use compose_syntax::{FileId, Source};
-use compose_types::{check_file, Type};
+use compose_types::{Type, check_file};
 use std::io::{Read, Write};
 
 struct TestWorld {
@@ -47,10 +47,12 @@ fn checks_declared_functions_and_module_bindings() {
     let world = TestWorld::new("fn answer() -> Int { 4 } let n = answer();");
     let report = check_file(&world).expect("source exists");
     assert!(report.is_valid(), "{:?}", report.source_diagnostics());
-    assert!(report
-        .bodies
-        .values()
-        .any(|body| body.binding_types.values().any(|ty| *ty == Type::Int)));
+    assert!(
+        report
+            .bodies
+            .values()
+            .any(|body| body.binding_types.values().any(|ty| *ty == Type::Int))
+    );
 }
 
 fn check(text: &str) -> compose_types::FileCheckResult {
@@ -235,10 +237,12 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
         _ => None,
     }
     .expect("missing annotation preserves Vec<Unknown>");
-    assert!(unknown
-        .causes()
-        .iter()
-        .all(|cause| report.diagnostics.contains_key(cause)));
+    assert!(
+        unknown
+            .causes()
+            .iter()
+            .all(|cause| report.diagnostics.contains_key(cause))
+    );
     for text in [
         "fn missing(x) -> Int { 4 } let a = missing(true);",
         "fn missing() { 4 } let a = missing();",
@@ -260,9 +264,11 @@ fn malformed_bodies_do_not_block_readable_signatures_or_other_functions() {
     let report = check(text);
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors
-        .iter()
-        .any(|error| error.message == "expected Bool, found Int"));
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.message == "expected Bool, found Int")
+    );
     assert_eq!(expression_type(&report, text, "broken()"), Type::Int);
     for text in [
         "fn () -> Int { 1 }",
@@ -292,9 +298,11 @@ fn unknown_values_block_cascades_without_hiding_independent_errors() {
     assert_eq!(expression_type(&report, text, "known(false)"), Type::Bool);
     let report = check("let v = Vec::new();");
     assert_eq!(report.diagnostics.len(), 1);
-    assert!(report.source_diagnostics()[0]
-        .message
-        .contains("cannot infer"));
+    assert!(
+        report.source_diagnostics()[0]
+            .message
+            .contains("cannot infer")
+    );
 }
 
 #[test]
@@ -317,9 +325,11 @@ fn completion_propagates_through_conditions_and_call_operands() {
         "{:?}",
         report.source_diagnostics()
     );
-    assert!(report.source_diagnostics()[0]
-        .message
-        .contains("unresolved symbol"));
+    assert!(
+        report.source_diagnostics()[0]
+            .message
+            .contains("unresolved symbol")
+    );
 }
 
 #[test]

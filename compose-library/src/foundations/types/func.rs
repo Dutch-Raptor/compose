@@ -139,7 +139,6 @@ impl Func {
             FuncKind::Closure(_) => false,
         }
     }
-
 }
 
 pub trait NativeFunc {

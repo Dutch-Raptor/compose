@@ -129,12 +129,16 @@ fn builder_reports_structured_declaration_invariant_failures() {
         error.kind == DeclarationErrorKind::UnboundParameter(escaped)
             && error.path == [DeclarationPath::Field("value".into())]
     }));
-    assert!(errors
-        .iter()
-        .any(|error| { error.kind == DeclarationErrorKind::DuplicateField("value".into()) }));
-    assert!(errors
-        .iter()
-        .any(|error| { error.kind == DeclarationErrorKind::ReceiverOwnerMismatch }));
+    assert!(
+        errors
+            .iter()
+            .any(|error| { error.kind == DeclarationErrorKind::DuplicateField("value".into()) })
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|error| { error.kind == DeclarationErrorKind::ReceiverOwnerMismatch })
+    );
 }
 
 #[test]
@@ -167,8 +171,10 @@ fn failed_incremental_registration_is_atomic() {
             T::App(second, vec![]),
         )
         .expect_err("duplicate export");
-    assert!(errors
-        .iter()
-        .any(|error| error.kind == DeclarationErrorKind::DuplicateExport));
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.kind == DeclarationErrorKind::DuplicateExport)
+    );
     assert_eq!(registry.types().count(), 1);
 }

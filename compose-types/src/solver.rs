@@ -262,10 +262,7 @@ impl TypeResolver {
         self.equal(&Ty::Bool, &condition.ty, condition.origin);
         let implicit_else = otherwise.is_none();
         let branches: Vec<_> = std::iter::once(then).chain(otherwise).collect();
-        let completes = implicit_else
-            || branches
-                .iter()
-                .any(|b| b.completion.completes_normally());
+        let completes = implicit_else || branches.iter().any(|b| b.completion.completes_normally());
         let mut result = implicit_else.then_some(Ty::Unit);
         for (index, branch) in branches.into_iter().enumerate() {
             if let Some(value) = branch.completion.type_for_check() {

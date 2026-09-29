@@ -295,8 +295,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 let lhs = self.expr(assign.lhs());
                 let rhs = self.expr(assign.rhs());
                 self.check_assignment(assign.lhs(), assign.lhs().span());
-                if let (Some(expected), Some(actual)) =
-                    (lhs.type_for_check(), rhs.type_for_check())
+                if let (Some(expected), Some(actual)) = (lhs.type_for_check(), rhs.type_for_check())
                 {
                     if assign.op() == AssignOp::Assign {
                         self.solver.equal(
@@ -734,7 +733,10 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.error(literal.span(), "library does not provide Vec literals"),
             );
         };
-        let ty = Ty::App(name, vec![element.unwrap_or_else(|| self.solver.fresh(origin))]);
+        let ty = Ty::App(
+            name,
+            vec![element.unwrap_or_else(|| self.solver.fresh(origin))],
+        );
         if completes {
             Completion::Value(ty)
         } else {
@@ -875,11 +877,9 @@ impl<'a, 'b> Body<'a, 'b> {
                             .origin(binary.rhs().span(), OriginKind::Argument { index: 1 }),
                     );
                 }
-                let short_circuit = matches!(binary.op(), BinOp::And | BinOp::Or)
-                    && lhs.completes_normally();
-                return if (lhs.completes_normally() && rhs.completes_normally())
-                    || short_circuit
-                {
+                let short_circuit =
+                    matches!(binary.op(), BinOp::And | BinOp::Or) && lhs.completes_normally();
+                return if (lhs.completes_normally() && rhs.completes_normally()) || short_circuit {
                     Completion::Value(expected)
                 } else {
                     Completion::UnreachableValue(expected)
