@@ -10,7 +10,11 @@ node! {
 
 impl<'a> ClassDecl<'a> {
     pub fn name(self) -> Ident<'a> {
-        self.0.cast_first()
+        self.try_name().unwrap_or_default()
+    }
+
+    pub fn try_name(self) -> Option<Ident<'a>> {
+        self.0.try_cast_first()
     }
 
     pub fn type_args(self) -> Option<TypeArgs<'a>> {

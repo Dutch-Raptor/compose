@@ -233,6 +233,11 @@ impl<'a> CapturesVisitor<'a> {
 
                 self.internal.exit_flow();
             }
+            Expr::ClassLiteral(literal) => {
+                for field in literal.fields() {
+                    self.visit_expr(field.value());
+                }
+            }
         }
     }
 

@@ -8,7 +8,7 @@ use compose_library::{SourceDiagnostic, World};
 use compose_resolve::symbol::SymbolKind;
 use compose_resolve::{ExprId, ExprIdTable, NameResolver, ResolutionResult, SymbolId};
 use compose_syntax::ast::ty::{Type as AstType, TypeForm};
-use compose_syntax::ast::{AstNode, Expr, FnItem, ParamKind, Pattern};
+use compose_syntax::ast::{AstNode, ClassDecl, Expr, FnItem, ParamKind, Pattern};
 use compose_syntax::{Span, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,6 +88,22 @@ pub(crate) struct Member {
     pub receiver: compose_typeinfo::Receiver,
 }
 
+#[derive(Clone)]
+pub(crate) struct SourceField {
+    pub name: String,
+    pub ty: DeclaredType,
+    #[allow(dead_code)]
+    pub public: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct SourceClass {
+    pub identity: compose_typeinfo::TypeName,
+    pub parameters: Vec<SymbolId>,
+    pub ty: DeclaredType,
+    pub fields: Vec<SourceField>,
+}
+
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
@@ -97,6 +113,7 @@ pub(crate) struct Checker<'a> {
     pub resolution: &'a ResolutionResult,
     /// Annotation templates keyed by resolved library exports.
     pub types: BTreeMap<SymbolId, DeclaredType>,
+    pub classes: BTreeMap<SymbolId, SourceClass>,
     /// Checked library members available for receiver discovery.
     pub library_members: Vec<Member>,
     /// Library identity used by temporary Vec literal and iteration rules.
@@ -278,6 +295,75 @@ impl Checker<'_> {
             },
         );
     }
+
+    fn declare_class(&mut self, class: ClassDecl<'_>) {
+        let Some(name) = class.try_name() else {
+            return;
+        };
+        let Some(symbol) = self.symbol(name.span()) else {
+            return;
+        };
+        let parameters: Vec<_> = class
+            .type_args()
+            .into_iter()
+            .flat_map(compose_syntax::ast::ty::TypeArgs::items)
+            .filter_map(|parameter| match parameter.form() {
+                TypeForm::Named {
+                    name,
+                    arguments: None,
+                } => self.symbol(name.span()),
+                _ => {
+                    self.error(parameter.span(), "generic parameters must be simple names");
+                    None
+                }
+            })
+            .collect();
+        let identity = compose_typeinfo::TypeName::new(name.as_str());
+        let ty = DeclaredType::App(
+            identity.clone(),
+            parameters
+                .iter()
+                .copied()
+                .map(DeclaredType::Param)
+                .collect(),
+        );
+        self.types.insert(symbol, ty.clone());
+        self.classes.insert(
+            symbol,
+            SourceClass {
+                identity,
+                parameters,
+                ty,
+                fields: Vec::new(),
+            },
+        );
+    }
+
+    fn define_class(&mut self, class: ClassDecl<'_>) {
+        let Some(symbol) = class.try_name().and_then(|name| self.symbol(name.span())) else {
+            return;
+        };
+        let Some(parameters) = self
+            .classes
+            .get(&symbol)
+            .map(|class| class.parameters.clone())
+        else {
+            return;
+        };
+        let generics = parameters.iter().copied().collect();
+        let fields = class
+            .fields()
+            .map(|field| SourceField {
+                name: field.name().as_str().to_owned(),
+                ty: self.annotation(field.ty(), &generics),
+                public: field.is_public(),
+            })
+            .collect();
+        self.classes
+            .get_mut(&symbol)
+            .expect("declared class")
+            .fields = fields;
+    }
 }
 
 fn functions<'a>(node: &'a SyntaxNode, out: &mut Vec<FnItem<'a>>) {
@@ -286,6 +372,15 @@ fn functions<'a>(node: &'a SyntaxNode, out: &mut Vec<FnItem<'a>>) {
     }
     for child in node.children() {
         functions(child, out);
+    }
+}
+
+fn classes<'a>(node: &'a SyntaxNode, out: &mut Vec<ClassDecl<'a>>) {
+    if let Some(class) = node.cast() {
+        out.push(class);
+    }
+    for child in node.children() {
+        classes(child, out);
     }
 }
 
@@ -367,6 +462,7 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
         ids: &ids,
         resolution: &resolution,
         types,
+        classes: BTreeMap::new(),
         library_members,
         vector: registry.vector().cloned(),
         signatures,
@@ -396,6 +492,14 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
 
     let mut items = Vec::new();
     functions(source.root_node(), &mut items);
+    let mut class_items = Vec::new();
+    classes(source.root_node(), &mut class_items);
+    for class in &class_items {
+        checker.declare_class(*class);
+    }
+    for class in class_items {
+        checker.define_class(class);
+    }
     for item in &items {
         checker.collect(*item);
     }

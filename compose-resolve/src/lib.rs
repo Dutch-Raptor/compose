@@ -11,7 +11,8 @@ use compose_library::sink::Sink;
 use compose_library::{SourceDiagnostic, Value, World, error};
 use compose_syntax::ast::ty::{Type, TypeForm};
 use compose_syntax::ast::{
-    Arg, AstNode, Code, DestructuringItem, Expr, FnItem, Ident, ParamKind, Pattern, Statement,
+    Arg, AstNode, ClassDecl, Code, DestructuringItem, Expr, FnItem, Ident, ParamKind, Pattern,
+    Statement,
 };
 use compose_syntax::{Label, Span};
 pub use compose_typeinfo::SymbolId;
@@ -280,7 +281,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             ScopeSource::module(self.current_module_id()),
         );
 
-        self.resolve_code(code.items().collect(), code.statements().collect());
+        self.resolve_code(
+            code.items().collect(),
+            code.classes().collect(),
+            code.statements().collect(),
+        );
 
         self.frames.exit_frame();
 
@@ -516,7 +521,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     self.current_module_id(),
                     self.expr_id_table.get_expr_id(code.span()).unwrap(),
                 ));
-                self_.resolve_code(code.items().collect(), code.statements().collect());
+                self_.resolve_code(
+                    code.items().collect(),
+                    code.classes().collect(),
+                    code.statements().collect(),
+                );
             }
             Expr::Str(_) => {}
             Expr::Bool(_) => {}
@@ -727,7 +736,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     }
                 }
 
-                self_.resolve_code(lambda.items().collect(), lambda.statements().collect());
+                self_.resolve_code(
+                    lambda.items().collect(),
+                    lambda.classes().collect(),
+                    lambda.statements().collect(),
+                );
             }
             Expr::IndexAccess(idx) => {
                 self.resolve_expression(idx.target());
@@ -775,6 +788,12 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     this.bind_ident_flow(ident);
                 });
             }
+            Expr::ClassLiteral(literal) => {
+                self.resolve_expression(literal.target());
+                for field in literal.fields() {
+                    self.resolve_expression(field.value());
+                }
+            }
         }
     }
 
@@ -794,11 +813,29 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .with_documentation(item.documentation());
     }
 
-    fn resolve_code(&mut self, items: Vec<FnItem<'_>>, statements: Vec<Statement<'_>>) {
+    fn declare_classes(&mut self, classes: &[ClassDecl<'_>]) {
+        for class in classes {
+            let name = class.name();
+            let id = self.expr_id(name.span());
+            self.bind_ident_lexical(name, SymbolOrigin::Local(id))
+                .with_kind(SymbolKind::Type);
+        }
+    }
+
+    fn resolve_code(
+        &mut self,
+        items: Vec<FnItem<'_>>,
+        classes: Vec<ClassDecl<'_>>,
+        statements: Vec<Statement<'_>>,
+    ) {
         self.declare_fn_items(&items);
+        self.declare_classes(&classes);
 
         for item in items {
             self.resolve_fn_item(item);
+        }
+        for class in classes {
+            self.resolve_class(class);
         }
 
         if statements
@@ -808,6 +845,19 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             for statement in statements {
                 self.resolve_statement(statement);
             }
+        }
+    }
+
+    fn resolve_class(&mut self, class: ClassDecl<'_>) {
+        let source = ScopeSource::expr(self.current_module_id(), self.expr_id(class.span()));
+        let mut self_ = self.new_lexical_guard(source);
+        if let Some(parameters) = class.type_args() {
+            for parameter in parameters.items() {
+                self_.bind_type_param(parameter);
+            }
+        }
+        for field in class.fields() {
+            self_.resolve_type_annotation(field.ty());
         }
     }
 
@@ -853,6 +903,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
         self_.resolve_code(
             item.body().items().collect(),
+            item.body().classes().collect(),
             item.body().statements().collect(),
         );
     }

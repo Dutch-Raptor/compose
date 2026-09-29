@@ -405,6 +405,9 @@ impl<'a, 'b> Body<'a, 'b> {
 
     /// Enforce local write capability and retain the first-assignment trace.
     fn check_assignment(&mut self, lhs: Expr<'_>, assignment_span: Span) {
+        if matches!(lhs, Expr::FieldAccess(_)) {
+            return;
+        }
         if !is_place(lhs) {
             self.file
                 .error(lhs.span(), "assignment requires a mutable local binding");
@@ -827,6 +830,112 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
+    fn class_literal(&mut self, literal: compose_syntax::ast::ClassLiteral<'_>) -> Completion {
+        let Some(symbol) = self.file.symbol(literal.target().span()) else {
+            return Completion::Value(self.error(literal.target().span(), "unresolved class"));
+        };
+        let Some(class) = self.file.classes.get(&symbol).cloned() else {
+            return Completion::Value(self.error(
+                literal.target().span(),
+                "class literal requires a class type",
+            ));
+        };
+        let origin = self.file.origin(literal.span(), OriginKind::Definition);
+        let substitutions: BTreeMap<_, _> = class
+            .parameters
+            .iter()
+            .map(|parameter| (*parameter, self.solver.fresh(origin.clone())))
+            .collect();
+        let result = class.ty.lower(&mut self.solver, &origin, &substitutions);
+        let mut supplied = BTreeSet::new();
+        let mut completes = true;
+
+        for field in literal.fields() {
+            let value = self.expr(field.value());
+            completes &= value.completes_normally();
+            let name = field.name().as_str();
+            if !supplied.insert(name.to_owned()) {
+                self.file
+                    .error(field.name().span(), format!("duplicate field `{name}`"));
+                continue;
+            }
+            let Some(declared) = class.fields.iter().find(|candidate| candidate.name == name)
+            else {
+                self.file
+                    .error(field.name().span(), format!("unknown field `{name}`"));
+                continue;
+            };
+            if let Some(actual) = value.type_for_check() {
+                let expected = declared.ty.lower(&mut self.solver, &origin, &substitutions);
+                self.solver.equal(
+                    &expected,
+                    actual,
+                    self.file
+                        .origin(field.value().span(), OriginKind::Assignment),
+                );
+            }
+        }
+
+        for field in &class.fields {
+            if !supplied.contains(&field.name) {
+                self.file.error(
+                    literal.span(),
+                    format!("missing field `{}` in class literal", field.name),
+                );
+            }
+        }
+
+        if completes {
+            Completion::Value(result)
+        } else {
+            Completion::UnreachableValue(result)
+        }
+    }
+
+    fn class_field(&mut self, access: compose_syntax::ast::FieldAccess<'_>) -> Completion {
+        let receiver = self.expr(access.target());
+        let Some(receiver_ty) = receiver.type_for_check().cloned() else {
+            return Completion::NoNormalValue;
+        };
+        let head = self.solver.head(&receiver_ty);
+        let Ty::App(identity, arguments) = &head else {
+            return Completion::Value(self.error(access.span(), "unknown field"));
+        };
+        let Some(class) = self
+            .file
+            .classes
+            .values()
+            .find(|class| &class.identity == identity)
+            .cloned()
+        else {
+            return Completion::Value(self.error(access.span(), "unknown field"));
+        };
+        let Some(field) = class
+            .fields
+            .iter()
+            .find(|field| field.name == access.field().as_str())
+        else {
+            let message = format!("unknown field `{}`", access.field().as_str());
+            return Completion::Value(self.error(access.field().span(), &message));
+        };
+        let substitutions = class
+            .parameters
+            .iter()
+            .copied()
+            .zip(arguments.iter().cloned())
+            .collect();
+        let ty = field.ty.lower(
+            &mut self.solver,
+            &self.file.origin(access.span(), OriginKind::Definition),
+            &substitutions,
+        );
+        if receiver.completes_normally() {
+            Completion::Value(ty)
+        } else {
+            Completion::UnreachableValue(ty)
+        }
+    }
+
     /// Lower supported expression forms into body-local constraints.
     fn expr_inner(&mut self, expr: Expr<'_>) -> Completion {
         let span = expr.span();
@@ -886,6 +995,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 };
             }
             Expr::Array(literal) => return self.vector_literal(literal),
+            Expr::ClassLiteral(literal) => return self.class_literal(literal),
+            Expr::FieldAccess(access) => return self.class_field(access),
             Expr::WhileLoop(node) => return self.while_loop(node),
             Expr::ForLoop(node) => return self.for_loop(node),
             Expr::Conditional(cond) => return self.conditional(cond),
@@ -1052,7 +1163,7 @@ fn immutable_assignment_diagnostic(
 
 fn is_place(expr: Expr<'_>) -> bool {
     match expr {
-        Expr::Ident(_) => true,
+        Expr::Ident(_) | Expr::FieldAccess(_) => true,
         Expr::Parenthesized(par) => is_place(par.expr()),
         _ => false,
     }

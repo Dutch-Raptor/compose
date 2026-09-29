@@ -189,6 +189,14 @@ fn parameter_mutability_is_not_part_of_function_type_identity() {
 }
 
 #[test]
+fn checks_generic_class_literals_fields_and_identity_preserving_mutation() {
+    assert_valid(
+        "class Box<T> { value: T } let boxed = Box { value: 4 }; let value: Int = boxed.value; boxed.value = 5;",
+    );
+    assert_valid("class Node { next: Node }");
+}
+
+#[test]
 fn signatures_are_independent_and_generic_references_instantiate_freshly() {
     assert_valid("let a = id(4); let b = id(true); fn id<T>(x: T) -> T { x }");
     assert_valid("fn recur(x: Int) -> Int { recur(x) }");

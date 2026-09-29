@@ -67,6 +67,10 @@ impl<'a> CodeBlock<'a> {
     pub fn statements(self) -> impl DoubleEndedIterator<Item = Statement<'a>> {
         self.0.children().filter_map(SyntaxNode::cast)
     }
+
+    pub fn classes(self) -> impl DoubleEndedIterator<Item = crate::ast::ClassDecl<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
 }
 
 node! {

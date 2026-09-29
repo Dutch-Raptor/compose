@@ -1,6 +1,6 @@
 use crate::Eval;
 use crate::vm::Machine;
-use compose_library::diag::SourceResult;
+use compose_library::diag::{SourceResult, bail};
 use compose_syntax::ast::{AstNode, Expr};
 
 mod array;
@@ -52,6 +52,7 @@ impl Eval for Expr<'_> {
             Expr::IndexAccess(i) => i.eval(vm),
             Expr::MatchExpression(m) => m.eval(vm),
             Expr::IsExpression(i) => i.eval(vm),
+            Expr::ClassLiteral(_) => bail!(span, "class values are not implemented yet"),
         }?
         .spanned(span);
 
