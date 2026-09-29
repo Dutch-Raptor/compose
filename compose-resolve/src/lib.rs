@@ -11,8 +11,8 @@ use compose_library::sink::Sink;
 use compose_library::{SourceDiagnostic, Value, World, error};
 use compose_syntax::ast::ty::{Type, TypeForm};
 use compose_syntax::ast::{
-    Arg, AstNode, ClassDecl, Code, DestructuringItem, Expr, FnItem, Ident, ParamKind, Pattern,
-    Statement,
+    Arg, AstNode, ClassDecl, Code, DestructuringItem, Expr, FnItem, Ident, ImplBlock, ParamKind,
+    Pattern, Statement,
 };
 use compose_syntax::{Label, Span};
 pub use compose_typeinfo::SymbolId;
@@ -50,6 +50,7 @@ pub struct NameResolver<'a, 'w> {
     symbol_usage: Vec<SymbolUsage>,
     sink: Sink,
     emit_diagnostics: bool,
+    self_types: Vec<SymbolId>,
 }
 
 impl<'a, 'w> NameResolver<'a, 'w> {
@@ -90,6 +91,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             sink: Sink::default(),
             expr_to_symbol: FxHashMap::default(),
             emit_diagnostics: true,
+            self_types: Vec::new(),
         };
 
         // build the global scope
@@ -242,7 +244,12 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .get_expr_id(ident.span())
             .expect("span to exist in exprId table");
 
-        match self.get(name) {
+        let resolved = if name.as_str() == "Self" {
+            self.self_types.last().copied()
+        } else {
+            self.get(name)
+        };
+        match resolved {
             Some(id) => {
                 self.symbol_usage.push(SymbolUsage {
                     symbol_id: id,
@@ -285,6 +292,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         self.resolve_code(
             code.items().collect(),
             code.classes().collect(),
+            code.implementations().collect(),
             code.statements().collect(),
         );
 
@@ -397,7 +405,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .get_expr_id(ident.span())
             .expect("span to exist in exprId table");
         let symbol_id = self
-            .get(name.as_str())
+            .self_types
+            .last()
+            .copied()
+            .filter(|_| name.as_str() == "Self")
+            .or_else(|| self.get(name.as_str()))
             .or_else(|| primitive_type_alias(name.as_str()).and_then(|alias| self.get(alias)));
 
         let Some(symbol_id) = symbol_id else {
@@ -525,6 +537,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 self_.resolve_code(
                     code.items().collect(),
                     code.classes().collect(),
+                    code.implementations().collect(),
                     code.statements().collect(),
                 );
             }
@@ -740,6 +753,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 self_.resolve_code(
                     lambda.items().collect(),
                     lambda.classes().collect(),
+                    lambda.implementations().collect(),
                     lambda.statements().collect(),
                 );
             }
@@ -827,6 +841,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         &mut self,
         items: Vec<FnItem<'_>>,
         classes: Vec<ClassDecl<'_>>,
+        implementations: Vec<ImplBlock<'_>>,
         statements: Vec<Statement<'_>>,
     ) {
         self.declare_fn_items(&items);
@@ -838,6 +853,9 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         for class in classes {
             self.resolve_class(class);
         }
+        for implementation in implementations {
+            self.resolve_impl(implementation);
+        }
 
         if statements
             .iter()
@@ -847,6 +865,35 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 self.resolve_statement(statement);
             }
         }
+    }
+
+    fn resolve_impl(&mut self, implementation: ImplBlock<'_>) {
+        let source = ScopeSource::expr(
+            self.current_module_id(),
+            self.expr_id(implementation.span()),
+        );
+        let mut self_ = self.new_lexical_guard(source);
+        if let Some(parameters) = implementation.type_args() {
+            for parameter in parameters.items() {
+                self_.bind_type_param(parameter);
+            }
+        }
+        self_.resolve_type_annotation(implementation.target());
+        let target = implementation.target().ident();
+        let Some(owner) = self_
+            .expr_to_symbol
+            .get(&self_.expr_id(target.span()))
+            .copied()
+        else {
+            return;
+        };
+        self_.self_types.push(owner);
+        let methods: Vec<_> = implementation.methods().collect();
+        self_.declare_fn_items(&methods);
+        for method in methods {
+            self_.resolve_fn_item(method);
+        }
+        self_.self_types.pop();
     }
 
     fn resolve_class(&mut self, class: ClassDecl<'_>) {
@@ -905,6 +952,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         self_.resolve_code(
             item.body().items().collect(),
             item.body().classes().collect(),
+            item.body().implementations().collect(),
             item.body().statements().collect(),
         );
     }
@@ -1098,5 +1146,25 @@ mod tests {
             resolution.unresolved_symbols
         );
         assert_eq!(resolution.unresolved_symbols[0].name.as_str(), "local");
+    }
+
+    #[test]
+    fn resolves_inherent_impl_generics_self_and_method_bodies() {
+        let resolution = resolve(
+            r#"
+            class Box<T> { value: T }
+            impl<T> Box<T> {
+                pub fn make(value: T) -> Self { Self { value } }
+                pub fn get(self) -> T { self.value }
+            }
+            let value = Box::make(1).get();
+            "#,
+        );
+
+        assert!(
+            resolution.unresolved_symbols.is_empty(),
+            "expected impl symbols to resolve, got {:#?}",
+            resolution.unresolved_symbols
+        );
     }
 }
