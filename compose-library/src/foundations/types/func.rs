@@ -130,13 +130,13 @@ impl Func {
     }
 
     pub fn is_associated_function(&self) -> bool {
-        match self.kind {
+        match &self.kind {
             FuncKind::Native(n) => match n.fn_type {
                 FuncType::Method => false,
                 FuncType::MethodMut => false,
                 FuncType::Associated => true,
             },
-            FuncKind::Closure(_) => false,
+            FuncKind::Closure(closure) => closure.func_type == FuncType::Associated,
         }
     }
 }
@@ -180,6 +180,10 @@ pub struct Closure {
     pub name: Option<Spanned<EcoString>>,
     pub captured: Scope,
     pub unresolved_captures: HashMap<EcoString, Span>,
+    /// Whether this source function receives an implicit dot-call receiver.
+    pub func_type: FuncType,
+    /// Source class name made available as `Self` while invoking a method.
+    pub owner: Option<EcoString>,
 }
 
 impl PartialEq for Closure {
@@ -201,15 +205,18 @@ impl Closure {
                 .tap_mut(|v| v.sort_unstable())
                 .join(", ");
 
-            let params = self
-                .node
-                .cast::<ast::Lambda>()
-                .expect("Closure contains non lambda node")
-                .params()
-                .children()
-                .map(|p| p.to_untyped().to_text())
-                .collect::<Vec<_>>()
-                .join(", ");
+            let params = if let Some(lambda) = self.node.cast::<ast::Lambda>() {
+                lambda.params()
+            } else {
+                self.node
+                    .cast::<ast::FnItem>()
+                    .expect("closure contains a lambda or function item")
+                    .params()
+            }
+            .children()
+            .map(|p| p.to_untyped().to_text())
+            .collect::<Vec<_>>()
+            .join(", ");
 
             let (first_name, first_span) = captures
                 .next()
@@ -236,14 +243,22 @@ impl Closure {
 
 impl fmt::Display for Closure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let closure: ast::Lambda = self.node.cast().expect("closure");
-        let params = closure.params().to_untyped().to_text();
+        let params = if let Some(closure) = self.node.cast::<ast::Lambda>() {
+            closure.params()
+        } else {
+            self.node
+                .cast::<ast::FnItem>()
+                .expect("closure or function item")
+                .params()
+        }
+        .to_untyped()
+        .to_text();
 
         write!(f, "{} => ...", params)
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FuncType {
     Method,
     MethodMut,

@@ -151,3 +151,25 @@ fn class_assignment_aliases_heap_identity_and_fields_mutate_in_place() {
     );
     assert_eq!(value, Value::Int(7));
 }
+
+#[test]
+fn inherent_class_methods_execute_with_self_and_associated_construction() {
+    let value = assert_eval(
+        r#"
+        class Rect { h: Int, w: Int }
+        impl Rect {
+            pub fn new(h: Int, w: Int) -> Self { Self { h, w } }
+            pub fn width(self) -> Int { self.w }
+            pub fn resize(mut self, width: Int) -> Self {
+                self.w = width;
+                self
+            }
+        }
+        let rect = Rect::new(2, 3).resize(7);
+        assert::eq(rect.width(), 7);
+        let width = Rect::width;
+        width(rect)
+    "#,
+    );
+    assert_eq!(value, Value::Int(7));
+}

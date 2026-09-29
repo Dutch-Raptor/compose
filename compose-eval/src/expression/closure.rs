@@ -11,7 +11,7 @@ use compose_library::foundations::scope::{
     Binding, BindingKind, Scope, VariableAccessError, Visibility,
 };
 use compose_library::foundations::types::Func;
-use compose_library::foundations::types::func::Closure;
+use compose_library::foundations::types::func::{Closure, FuncType};
 use compose_syntax::ast::{AstNode, Expr, Ident, Param, ParamKind, Pattern};
 use compose_syntax::{Label, ast};
 use ecow::EcoVec;
@@ -99,6 +99,8 @@ impl Eval for ast::Lambda<'_> {
                 .count(),
             captured,
             unresolved_captures,
+            func_type: FuncType::Method,
+            owner: None,
         };
 
         if !vm.context.closure_capture.should_defer() {
@@ -178,12 +180,27 @@ fn define(
 //noinspection RsUnnecessaryQualifications - False Positive
 pub fn eval_lambda(closure: &Closure, vm: &mut Machine, args: Args) -> SourceResult<Value> {
     let vm = &mut vm.temp_root_guard();
-    let ast_closure = closure
-        .node
-        .cast::<ast::Lambda>()
-        .expect("closure is not an ast closure");
-    let params = ast_closure.params();
-    let statements = ast_closure.statements();
+    let (params, statements): (Vec<_>, Vec<_>) =
+        if let Some(ast_closure) = closure.node.cast::<ast::Lambda>() {
+            (
+                ast_closure.params().children().collect(),
+                ast_closure.statements().collect(),
+            )
+        } else {
+            let item = closure
+                .node
+                .cast::<ast::FnItem>()
+                .expect("closure is a lambda or function item");
+            (
+                item.params().children().collect(),
+                item.body().statements().collect(),
+            )
+        };
+    let owner = closure
+        .owner
+        .as_deref()
+        .and_then(|name| vm.get(name).ok())
+        .map(|binding| binding.read().clone());
 
     // Make sure a gc round is aware that the args are reachable
     vm.track_tmp_root(&args);
@@ -201,9 +218,17 @@ pub fn eval_lambda(closure: &Closure, vm: &mut Machine, args: Args) -> SourceRes
             for (k, v) in closure.captured.bindings() {
                 vm.bind(k.clone(), v.clone());
             }
+            if let Some(owner) = owner {
+                vm.bind(
+                    "Self".into(),
+                    Binding::new(owner, closure.node.span())
+                        .with_kind(BindingKind::Constant)
+                        .with_visibility(Visibility::Private),
+                );
+            }
 
             let mut defaults = closure.defaults.iter();
-            for p in params.children() {
+            for p in params {
                 match p.kind() {
                     ast::ParamKind::Pos(pattern) => match pattern {
                         Pattern::Single(Expr::Ident(ident)) => {

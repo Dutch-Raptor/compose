@@ -2,28 +2,97 @@ use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};
 use compose_library::Value;
 use compose_library::diag::{At, SourceResult, bail};
-use compose_library::foundations::scope::{BindingKind, Visibility};
-use compose_library::foundations::types::{ClassValue, Type};
-use compose_syntax::ast::{AstNode, ClassDecl, ClassLiteral};
+use compose_library::foundations::scope::{Binding, BindingKind, Scope, Visibility};
+use compose_library::foundations::types::func::{Closure, FuncType};
+use compose_library::foundations::types::{ClassValue, Func, Type};
+use compose_syntax::ast::{AstNode, ClassDecl, ClassLiteral, Expr, ImplBlock, ParamKind, Pattern};
 use ecow::EcoString;
 use std::collections::HashMap;
 
 impl Eval for ClassDecl<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
-        let name = self.name();
-        let fields = self
-            .fields()
-            .map(|field| field.name().get().clone())
-            .collect();
-        let ty = Type::class(name.get().clone(), fields);
-        vm.define(
-            name,
-            Value::Type(ty),
-            BindingKind::Constant,
-            Visibility::Private,
-        )?;
-        Ok(Evaluated::unit())
+        eval_class_with_impls(self, vm, &[])
     }
+}
+
+pub(crate) fn eval_class_with_impls(
+    class: ClassDecl<'_>,
+    vm: &mut Machine,
+    implementations: &[ImplBlock<'_>],
+) -> SourceResult<Evaluated> {
+    let name = class.name();
+    let fields = class
+        .fields()
+        .map(|field| field.name().get().clone())
+        .collect();
+    let mut scope = Scope::new_lexical();
+    for implementation in implementations {
+        if implementation.target().ident().as_str() != name.as_str() {
+            continue;
+        }
+        for method in implementation.methods() {
+            let method_name = method.name();
+            if scope.get(method_name.as_str()).is_some() {
+                bail!(
+                    method_name.span(),
+                    "duplicate inherent member `{}`",
+                    method_name.as_str()
+                )
+            }
+            let mut defaults = Vec::new();
+            for param in method.params().children() {
+                if let ParamKind::Named(named) = param.kind() {
+                    defaults.push(named.expr().eval(vm)?.value);
+                }
+            }
+            let receiver = method.params().children().next().is_some_and(|param| {
+                matches!(
+                    param.kind(),
+                    ParamKind::Pos(Pattern::Single(Expr::Ident(ident)))
+                        if ident.as_str() == "self" && param.type_annotation().is_none()
+                )
+            });
+            let closure = Closure {
+                name: Some(compose_library::diag::Spanned::new(
+                    method_name.get().clone(),
+                    method_name.span(),
+                )),
+                node: method.to_untyped().clone(),
+                defaults,
+                num_pos_params: method
+                    .params()
+                    .children()
+                    .filter(|param| matches!(param.kind(), ParamKind::Pos(_)))
+                    .count(),
+                captured: Scope::new_lexical(),
+                unresolved_captures: HashMap::new(),
+                func_type: if receiver {
+                    FuncType::Method
+                } else {
+                    FuncType::Associated
+                },
+                owner: Some(name.get().clone()),
+            };
+            scope.bind(
+                method_name.get().clone(),
+                Binding::new(Func::from(closure), method_name.span())
+                    .with_kind(BindingKind::Constant)
+                    .with_visibility(if method.is_public() {
+                        Visibility::Public
+                    } else {
+                        Visibility::Private
+                    }),
+            );
+        }
+    }
+    let ty = Type::class_with_scope(name.get().clone(), fields, scope);
+    vm.define(
+        name,
+        Value::Type(ty),
+        BindingKind::Constant,
+        Visibility::Private,
+    )?;
+    Ok(Evaluated::unit())
 }
 
 impl Eval for ClassLiteral<'_> {

@@ -198,9 +198,14 @@ pub fn eval_source_range(
         return Warned::new(Err(errors)).with_warnings(syntax_warnings);
     }
 
+    let implementations: Vec<_> = nodes
+        .iter()
+        .filter_map(|node| node.cast::<compose_syntax::ast::ImplBlock>())
+        .collect();
+
     for node in nodes {
         if let Some(class) = node.cast::<compose_syntax::ast::ClassDecl>()
-            && let Err(err) = class.eval(vm)
+            && let Err(err) = expression::eval_class_with_impls(class, vm, &implementations)
         {
             return build_err(&syntax_warnings, vm, err);
         }

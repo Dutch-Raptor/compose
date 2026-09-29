@@ -10,10 +10,11 @@ impl Eval for CodeBlock<'_> {
 
         let statements = self.statements();
         let classes: Vec<_> = self.classes().collect();
+        let implementations: Vec<_> = self.implementations().collect();
 
         vm.in_lexical_scope(|vm| {
             for class in classes {
-                class.eval(vm)?;
+                super::eval_class_with_impls(class, vm, &implementations)?;
             }
             for statement in statements {
                 result = statement.eval(vm)?;

@@ -25,6 +25,7 @@ mod range;
 mod unary;
 
 use crate::evaluated::Evaluated;
+pub(crate) use class::eval_class_with_impls;
 pub use closure::eval_lambda;
 
 impl Eval for Expr<'_> {

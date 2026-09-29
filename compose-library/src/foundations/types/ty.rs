@@ -51,11 +51,15 @@ impl Type {
     }
 
     pub fn class(name: EcoString, fields: Vec<EcoString>) -> Self {
+        Self::class_with_scope(name, fields, Scope::new_lexical())
+    }
+
+    pub fn class_with_scope(name: EcoString, fields: Vec<EcoString>, scope: Scope) -> Self {
         Self(TypeData::Class(Arc::new(ClassTypeData {
             identity: TypeName::new(name.as_str()),
             name,
             fields,
-            scope: Scope::new_lexical(),
+            scope,
         })))
     }
 
