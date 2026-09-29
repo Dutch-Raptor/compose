@@ -1,0 +1,30 @@
+class Rect {
+    height: Int,
+    width: Int,
+}
+
+// Inherent behavior lives in a separate block in the class's file.
+impl Rect {
+    // A function without `self` is called through the type.
+    pub fn new(height: Int, width: Int) -> Self {
+        Self { height, width }
+    }
+
+    // A first parameter named `self` makes this a receiver method.
+    pub fn area(self) -> Int {
+        self.height * self.width
+    }
+
+    pub fn resize(self, height: Int, width: Int) -> Self {
+        self.height = height;
+        self.width = width;
+        self
+    }
+}
+
+let rect = Rect::new(2, 3).resize(4, 5);
+let result: Int = rect.area();
+
+// Qualified receiver access produces an ordinary unbound function value.
+let area: Fn(Rect) -> Int = Rect::area;
+let qualified_result: Int = area(rect);

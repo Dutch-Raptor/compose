@@ -1,0 +1,21 @@
+class Pair<Left, Right> {
+    left: Left,
+    right: Right,
+}
+
+// The field values infer Pair<Int, Bool>.
+let inferred = Pair {
+    left: 4,
+    right: true,
+};
+
+let number: Int = inferred.left;
+let flag: Bool = inferred.right;
+
+// An expected type can also constrain generic construction.
+let annotated: Pair<String, Int> = Pair {
+    left: "four",
+    right: 4,
+};
+
+let text: String = annotated.left;

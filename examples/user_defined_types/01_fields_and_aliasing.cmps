@@ -1,0 +1,14 @@
+// Classes are reference types. Assigning a class value copies its reference,
+// so both bindings below refer to the same instance.
+class Counter {
+    value: Int,
+}
+
+let original = Counter { value: 1 };
+let alias = original;
+
+// `let` prevents rebinding `alias`; it does not freeze the referenced object.
+alias.value = 2;
+
+let observed_through_original: Int = original.value;
+let observed_through_alias: Int = alias.value;
