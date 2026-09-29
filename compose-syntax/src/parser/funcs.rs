@@ -13,9 +13,18 @@ use compose_utils::trace_fn;
 use std::collections::HashSet;
 
 pub fn fn_item(p: &mut Parser) {
+    fn_item_with_receiver(p, false);
+}
+
+pub fn fn_item_in_impl(p: &mut Parser) {
+    fn_item_with_receiver(p, true);
+}
+
+fn fn_item_with_receiver(p: &mut Parser, allow_receiver: bool) {
     trace_fn!("fn_item");
     let m = p.before_doc_comments();
 
+    p.eat_if(SyntaxKind::PubKW);
     p.assert(SyntaxKind::FnKw);
 
     p.expect(SyntaxKind::Ident);
@@ -31,7 +40,7 @@ pub fn fn_item(p: &mut Parser) {
     }
 
     while !p.current().is_terminator() {
-        param(p, &mut HashSet::new(), false);
+        param(p, &mut HashSet::new(), false, allow_receiver);
 
         if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
             p.insert_error_before("expected a comma between the function arguments")
@@ -106,7 +115,7 @@ pub(crate) fn lambda(p: &mut Parser) {
 
     let param_marker = p.marker();
     while !p.at_set(syntax_set!(Arrow, End)) {
-        param(p, &mut seen, true);
+        param(p, &mut seen, true, false);
 
         if !p.at(SyntaxKind::Arrow) && !p.eat_if(SyntaxKind::Comma) {
             p.insert_error_before("expected a comma between the function parameters")
@@ -233,7 +242,7 @@ pub fn closure_params(p: &mut Parser) -> bool {
 
     if !wrapped_in_parens {
         // Only allow one param if not wrapped
-        param(p, &mut seen, true);
+        param(p, &mut seen, true, false);
     } else {
         while !p.current().is_terminator() {
             if !p.at_set(set::PARAM) {
@@ -242,7 +251,7 @@ pub fn closure_params(p: &mut Parser) -> bool {
                 continue;
             }
 
-            param(p, &mut seen, true);
+            param(p, &mut seen, true, false);
 
             if !p.current().is_terminator() {
                 okay &= p.expect_or_recover(SyntaxKind::Comma, ARG_RECOVER);
@@ -264,7 +273,12 @@ pub fn closure_params(p: &mut Parser) -> bool {
     okay
 }
 
-fn param<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>, optional_type_annotations: bool) {
+fn param<'s>(
+    p: &mut Parser<'s>,
+    seen: &mut HashSet<&'s str>,
+    optional_type_annotations: bool,
+    allow_receiver: bool,
+) {
     trace_fn!("parse_param");
     let m = p.marker();
 
@@ -276,7 +290,8 @@ fn param<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>, optional_type_anno
     pattern::pattern(p, false, false, seen);
 
     let at_type_annot = p.at(SyntaxKind::Colon);
-    if !at_type_annot && !optional_type_annotations {
+    let is_receiver = allow_receiver && p[pat_m].text() == "self";
+    if !at_type_annot && !optional_type_annotations && !is_receiver {
         p.insert_error_here("type annotations are required here");
     }
 

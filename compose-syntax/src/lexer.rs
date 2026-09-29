@@ -310,6 +310,7 @@ fn keyword(ident: &str) -> Option<SyntaxKind> {
         "for" => SyntaxKind::ForKW,
         "if" => SyntaxKind::IfKW,
         "import" => SyntaxKind::ImportKW,
+        "impl" => SyntaxKind::ImplKW,
         "in" => SyntaxKind::InKW,
         "let" => SyntaxKind::LetKW,
         "loop" => SyntaxKind::LoopKW,

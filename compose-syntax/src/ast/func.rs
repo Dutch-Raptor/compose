@@ -44,6 +44,12 @@ node! {
 }
 
 impl<'a> FnItem<'a> {
+    pub fn is_public(self) -> bool {
+        self.0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::PubKW)
+    }
+
     pub fn documentation(self) -> Option<ecow::EcoString> {
         crate::ast::documentation(self.0)
     }

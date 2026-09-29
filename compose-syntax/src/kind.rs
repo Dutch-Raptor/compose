@@ -130,6 +130,8 @@ pub enum SyntaxKind {
     ClassField,
     ClassLiteral,
     ClassLiteralField,
+    ImplKW,
+    ImplBlock,
 }
 
 impl SyntaxKind {
@@ -283,6 +285,8 @@ impl SyntaxKind {
             SyntaxKind::ClassField => "class field",
             SyntaxKind::ClassLiteral => "class literal",
             SyntaxKind::ClassLiteralField => "class literal field",
+            SyntaxKind::ImplKW => "impl",
+            SyntaxKind::ImplBlock => "implementation block",
         }
     }
 
@@ -346,6 +350,7 @@ impl SyntaxKind {
                 | Self::MatchKW
                 | Self::FnKw
                 | Self::ClassKW
+                | Self::ImplKW
         )
     }
 }

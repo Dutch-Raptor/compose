@@ -4,6 +4,7 @@ use crate::parser::Parser;
 use crate::parser::classes::class_decl;
 use crate::parser::expressions::{code_expr_prec, code_expression};
 use crate::parser::funcs::fn_item;
+use crate::parser::implementations::impl_block;
 use crate::parser::ty::parse_type;
 use crate::parser::{ExprContext, pattern};
 use crate::precedence::Precedence;
@@ -57,13 +58,18 @@ pub(super) fn statement(p: &mut Parser) {
 pub(super) fn item(p: &mut Parser) {
     trace_fn!("parse_item");
 
-    if p.at(SyntaxKind::FnKw) {
+    if p.at(SyntaxKind::FnKw) || (p.at(SyntaxKind::PubKW) && p.peek_at(SyntaxKind::FnKw)) {
         fn_item(p);
         return;
     }
 
     if p.at(SyntaxKind::ClassKW) {
         class_decl(p);
+        return;
+    }
+
+    if p.at(SyntaxKind::ImplKW) {
+        impl_block(p);
         return;
     }
 
@@ -171,8 +177,12 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
 
         // Expect the end of an expression. Either a semicolon or a newline.
         let last_node = p.last_node();
-        let is_definition_item = last_node
-            .is_some_and(|node| matches!(node.kind(), SyntaxKind::FnItem | SyntaxKind::ClassDecl));
+        let is_definition_item = last_node.is_some_and(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::FnItem | SyntaxKind::ClassDecl | SyntaxKind::ImplBlock
+            )
+        });
         if !is_definition_item
             && !p.end()
             && !p.eat_if(SyntaxKind::Semicolon)
