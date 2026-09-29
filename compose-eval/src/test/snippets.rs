@@ -123,3 +123,15 @@ fn vector_constructor_and_unit_loop_results() {
     "#,
     );
 }
+
+#[test]
+fn mutating_native_methods_do_not_require_mutable_bindings() {
+    assert_eval(
+        r#"
+        let values = Vec::new();
+        values.push(1);
+        values.push(2);
+        assert::eq(values.len(), 2);
+    "#,
+    );
+}

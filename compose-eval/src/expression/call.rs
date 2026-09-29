@@ -7,8 +7,8 @@ use compose_library::foundations::args::{Arg, Args};
 use compose_library::foundations::scope::{NativeScope, UnboundItem};
 use compose_library::foundations::types::{Func, Type};
 use compose_syntax::ast::AstNode;
-use compose_syntax::{Label, Span, ast};
-use ecow::{EcoString, EcoVec, eco_format};
+use compose_syntax::{Span, ast};
+use ecow::{EcoString, EcoVec};
 use extension_traits::extension;
 
 impl Eval for ast::FuncCall<'_> {
@@ -72,16 +72,6 @@ impl ast::FuncCall<'_> {
 
         let target_ty = target.value.ty();
         if let Value::Func(func) = &callee {
-            if func.requires_mut_self() && !target.mutable {
-                let target_text = target_expr.to_untyped().to_text();
-                bail!(field.span(), "cannot call method `{}` on an immutable {}", field.as_str(), target_ty.name();
-                    label_message: "cannot call `{}` on `{target_text}` because it is not mutable", field.as_str();
-                    label: Label::secondary(target.origin.unwrap_or(Span::detached()), eco_format!("help: try making `{target_text}` mutable with `mut"));
-                    note: "only mutable variables can call methods that modify their contents";
-                    hint: "if mutation is not intended, you can use `.clone()` to create a new copy";
-                )
-            }
-
             if func.is_associated_function() {
                 return err_call_associated_function_as_method(
                     &target_ty,
@@ -99,18 +89,7 @@ impl ast::FuncCall<'_> {
 
     fn eval_regular_call(&self, vm: &mut Machine) -> SourceResult<(Evaluated, Args)> {
         let callee = self.callee().eval(vm)?;
-        let mutable_receiver = match &callee.value {
-            Value::Func(func) if func.requires_mut_self() => {
-                Some(func.name().unwrap_or("method").to_owned())
-            }
-            _ => None,
-        };
-        let args = if let Some(function_name) = mutable_receiver {
-            self.args().eval_with_mutable_receiver(vm, &function_name)?
-        } else {
-            self.args().eval(vm)?
-        }
-        .spanned(self.span());
+        let args = self.args().eval(vm)?.spanned(self.span());
         Ok((callee, args))
     }
 }
@@ -132,20 +111,7 @@ fn err_call_associated_function_as_method<T>(
 #[extension(trait EvalArgs)]
 impl ast::Args<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Args> {
-        self.eval_inner(vm, None)
-    }
-
-    fn eval_with_mutable_receiver(
-        self,
-        vm: &mut Machine,
-        function_name: &str,
-    ) -> SourceResult<Args> {
-        self.eval_inner(vm, Some(function_name))
-    }
-
-    fn eval_inner(self, vm: &mut Machine, mutable_receiver: Option<&str>) -> SourceResult<Args> {
         let mut items = EcoVec::with_capacity(self.items().count());
-        let mut checked_receiver = false;
 
         // If we are within a let binding, function args cannot refer to the let binding,
         // So there is no need to defer these errors
@@ -155,20 +121,6 @@ impl ast::Args<'_> {
                 match arg {
                     ast::Arg::Pos(expr) => {
                         let evaluated = expr.eval(vm)?;
-                        if let Some(function_name) = mutable_receiver
-                            && !checked_receiver
-                        {
-                            checked_receiver = true;
-                            if !evaluated.mutable {
-                                let value = expr.to_untyped().to_text();
-                                let receiver_ty = evaluated.value.ty();
-                                bail!(expr.span(), "cannot call method `{}` on an immutable {}", function_name, receiver_ty.name();
-                                    label_message: "the receiver `{value}` is immutable";
-                                    note: "this method requires a mutable receiver";
-                                    hint: "make `{value}` mutable with `let mut`";
-                                )
-                            }
-                        }
                         items.push(Arg {
                             span,
                             name: None,

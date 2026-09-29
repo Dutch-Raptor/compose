@@ -494,15 +494,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     "unknown or ambiguous method; annotate the receiver",
                 ));
             }
-            let (symbol, mode) = candidates[0];
-            if mode == compose_typeinfo::Receiver::Mutable
-                && self.access(access.target()) == Access::ReadOnly
-            {
-                self.file.error(
-                    access.target().span(),
-                    format!("{} requires a mutable receiver", access.field().as_str()),
-                );
-            }
+            let (symbol, _) = candidates[0];
             let Ty::Fn(parameters, result) = self.builtin(symbol, access.span()) else {
                 unreachable!("method signature");
             };

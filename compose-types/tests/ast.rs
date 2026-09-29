@@ -164,7 +164,6 @@ fn annotations_assignment_and_small_operator_surface() {
     for text in [
         "let n: Bool = 4;",
         "let x = 1; x = 2;",
-        "let v: Vec<Int> = Vec::new(); v.push(4);",
         "let n: Int;",
         "1 == 2",
     ] {
@@ -177,6 +176,7 @@ fn mutable_parameters_only_allow_local_rebinding() {
     assert_valid(
         "fn replace(mut current: Int, replacement: Int) -> Int { current = replacement; current } let original = 1; let result = replace(original, 2);",
     );
+    assert_valid("let values: Vec<Int> = Vec::new(); values.push(4);");
 }
 
 #[test]
