@@ -69,13 +69,17 @@ missing. Install the server as in step 1, then run **Restart Language Server**
 with a Compose file active. Reinstalling the extension alone will not install
 the language-server executable.
 
-The highlighting grammar lives in `tree-sitter-compose`; the compiler's Rust
-parser remains authoritative for diagnostics. It covers keywords, strings,
-numbers, comments, operators, function names, and bracket groups, without requiring
-complete code while typing. After grammar edits, run `tree-sitter generate
+The editor grammar lives in `tree-sitter-compose`; the compiler's Rust parser remains
+authoritative for diagnostics. It gives declarations and functions enough structure for
+Zed text-object navigation, while keeping expressions as tolerant token groups so useful
+editor structure survives incomplete code. After grammar edits, run `tree-sitter generate
 --no-bindings` from that directory, then run `node tree-sitter-compose/test/verify.mjs`
-and `node editors/zed/prepare.mjs` from the repository root. The checked-in generated
-parser means installing the extension does not require the Tree-sitter CLI.
+and `node editors/zed/prepare.mjs` from the repository root.
+
+The generated `src/parser.c`, `src/grammar.json`, and `src/node-types.json` are
+intentionally checked in. Zed fetches a pinned grammar revision and compiles its C parser;
+it does not evaluate `grammar.js` as part of installing this extension. Keeping these files
+in the grammar revision also lets consumers build without the Tree-sitter CLI or Node.js.
 
 On Windows setups where Node cannot resolve a junction, add
 `--preserve-symlinks --preserve-symlinks-main` to the Node commands. Building the

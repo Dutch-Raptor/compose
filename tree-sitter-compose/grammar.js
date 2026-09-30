@@ -1,21 +1,81 @@
-// A tolerant highlighting grammar, not a replacement for compose-syntax.
-// Keeping expressions as token groups lets highlighting survive incomplete code.
+// A tolerant editor grammar, not a replacement for compose-syntax.
+// Declarations are structured for navigation; expressions remain token groups so
+// highlighting and later text objects survive incomplete code.
 module.exports = grammar({
   name: 'compose',
   extras: $ => [/[ \t\n\r\v\f]/, $.line_comment, $.doc_comment, $.block_comment],
   word: $ => $.identifier,
   rules: {
-    source_file: $ => repeat($._token),
+    source_file: $ => repeat($._item),
+    _item: $ => choice(
+      $.class_declaration,
+      $.extension_declaration,
+      $.interface_declaration,
+      $.impl_block,
+      $.function_definition,
+      $._token,
+    ),
+    class_declaration: $ => prec(2, seq(
+      optional('pub'),
+      'class',
+      field('name', $.identifier),
+      optional($.type_parameters),
+      field('body', $.braces),
+    )),
+    extension_declaration: $ => prec(2, seq(
+      optional('pub'),
+      'extension',
+      field('name', $.identifier),
+      optional($.type_parameters),
+      'for',
+      field('target', $.type),
+      field('body', $.braces),
+    )),
+    interface_declaration: $ => prec(2, seq(
+      optional('pub'),
+      'interface',
+      field('name', $.identifier),
+      optional($.type_parameters),
+      field('body', $.braces),
+    )),
+    impl_block: $ => prec(2, seq(
+      'impl',
+      optional($.type_parameters),
+      choice(
+        seq(field('interface', $.type), 'for', field('target', $.type)),
+        field('target', $.type),
+      ),
+      field('body', $.braces),
+    )),
+    function_definition: $ => prec(2, seq(
+      optional('pub'),
+      'fn',
+      field('name', $.identifier),
+      optional($.type_parameters),
+      field('parameters', $.parentheses),
+      optional(seq('->', field('return_type', $.type))),
+      field('body', $.braces),
+    )),
+    type_parameters: $ => seq('<', $.identifier, repeat(seq(',', $.identifier)), optional(','), '>'),
+    type_arguments: $ => seq('<', $.type, repeat(seq(',', $.type)), optional(','), '>'),
+    type: $ => prec.right(choice(
+      $.parentheses,
+      seq(
+        $.identifier,
+        optional($.type_arguments),
+        optional(seq($.parentheses, '->', $.type)),
+      ),
+    )),
     _token: $ => choice(
       $.identifier, $.number, $.boolean, $.string, $.field,
       $.parentheses, $.brackets, $.braces, $.operator,
-      'as', 'break', 'continue', 'else', 'enum', 'for', 'if', 'import',
-      'in', 'let', 'loop', 'mut', 'ref', 'pub', 'return', 'while', 'match',
-      'is', 'fn', ',', ';', ':', '::', '.',
+      'as', 'break', 'class', 'continue', 'else', 'enum', 'extension', 'for',
+      'if', 'impl', 'import', 'in', 'interface', 'let', 'loop', 'match', 'mut',
+      'ref', 'pub', 'return', 'self', 'while', 'is', 'fn', ',', ';', ':', '::', '.',
     ),
-    parentheses: $ => seq('(', repeat($._token), ')'),
-    brackets: $ => seq('[', repeat($._token), ']'),
-    braces: $ => seq('{', repeat($._token), '}'),
+    parentheses: $ => seq('(', repeat($._item), ')'),
+    brackets: $ => seq('[', repeat($._item), ']'),
+    braces: $ => seq('{', repeat($._item), '}'),
     // Compose allows keywords as field names directly after a dot.
     field: $ => prec(1, seq('.', field('name', alias(token.immediate(/[\p{L}_][\p{L}\p{N}_]*/), $.identifier)))),
     identifier: _ => /[\p{L}_][\p{L}\p{N}_]*/,

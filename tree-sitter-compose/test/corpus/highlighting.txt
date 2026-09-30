@@ -29,8 +29,25 @@ pub fn identity<T>(value: T) -> T { value }
 let f = (x) => #{key: x};
 ---
 (source_file
-  (identifier) (operator) (identifier) (operator)
-  (parentheses (identifier) (identifier)) (operator) (identifier)
-  (braces (identifier))
+  (function_definition
+    (identifier)
+    (type_parameters (identifier))
+    (parentheses (identifier) (identifier))
+    (type (identifier))
+    (braces (identifier)))
   (identifier) (operator) (parentheses (identifier)) (operator) (operator)
   (braces (identifier) (identifier)))
+
+==================
+Incomplete declarations fall back without hiding later structure
+==================
+class Draft
+fn complete() {}
+---
+(source_file
+  (ERROR
+    (identifier))
+  (function_definition
+    (identifier)
+    (parentheses)
+    (braces)))

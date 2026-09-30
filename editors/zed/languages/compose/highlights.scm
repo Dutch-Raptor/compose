@@ -5,6 +5,10 @@
   (#match? @type.builtin "^(Bool|Int|bool|int|Vec|Fn)$"))
 ((identifier) @function . (parentheses))
 ("fn" . (identifier) @function)
+(function_definition name: (identifier) @function)
+(class_declaration name: (identifier) @type)
+(extension_declaration name: (identifier) @type)
+(interface_declaration name: (identifier) @type)
 (field name: (identifier) @property)
 ((field name: (identifier) @function) . (parentheses))
 
@@ -16,9 +20,9 @@
 (block_comment) @comment
 (doc_comment) @comment.doc
 
-["as" "break" "continue" "else" "enum" "for" "if" "import"
- "in" "let" "loop" "mut" "ref" "pub" "return" "while" "match"
- "is" "fn"] @keyword
+["as" "break" "class" "continue" "else" "enum" "extension" "for"
+ "if" "impl" "import" "in" "interface" "let" "loop" "match" "mut"
+ "ref" "pub" "return" "self" "while" "is" "fn"] @keyword
 (operator) @operator
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket
 ["," ";" ":" "::" "."] @punctuation.delimiter
