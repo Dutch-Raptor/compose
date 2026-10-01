@@ -1,6 +1,6 @@
-let create_take = (n) => {
-    let mut n = box::new(n);
-    |ref mut n| (a) => {
+let create_take = { n =>
+    let n = box::new(n);
+    { a =>
         *n -= 1;
         *n >= 0;
     };

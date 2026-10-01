@@ -3,14 +3,16 @@ class Pair<Left, Right> {
     right: Right,
 }
 
-// The field values infer Pair<Int, Bool>.
-let inferred = Pair {
-    left: 4,
-    right: true,
+let with_fn = Pair {
+    left: { x, y => x.push(y); x },
+    right: { false },
 };
 
-let number: Int = inferred.left;
-let flag: Bool = inferred.right;
+let a = { x, y => (x.left)(y, 4) };
+
+let b = a(with_fn, Vec::new());
+
+let _b: Vec<Int> = b;
 
 // An expected type can also constrain generic construction.
 let annotated: Pair<String, Int> = Pair {
@@ -18,4 +20,4 @@ let annotated: Pair<String, Int> = Pair {
     right: 4,
 };
 
-let text: String = annotated.left;
+let text = annotated.left;

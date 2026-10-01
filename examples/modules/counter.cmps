@@ -1,0 +1,12 @@
+pub class Counter { pub value: Int }
+
+impl Counter {
+    pub fn next(self) -> Int { self.value + 1 }
+}
+
+// Private declarations are visible in the module and its descendants.
+fn seed() -> Int { 7 }
+
+pub mod detail {
+    pub fn read() -> Int { super::seed() }
+}

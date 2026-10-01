@@ -1,7 +1,9 @@
 # The Compose Programming Language
 
 ```rust
-println("'Hello, world' from Compose!");
+fn main() {
+    println("'Hello, world' from Compose!");
+}
 ```
 
 Compose is a functionally flavoured interpreted programming language with Rust-like syntax.
@@ -54,7 +56,9 @@ compose --version
 Create a new file called `hello.cmps` with the following contents:
 
 ```rust
-println("Hello, from Compose!")
+fn main() {
+    println("Hello, from Compose!");
+}
 ```
 
 and run it:
@@ -64,6 +68,16 @@ compose file hello.cmps
 ```
 
 This should print `Hello, from Compose!` to the console.
+
+Normal `file`, `check`, and `infer` commands check the complete declared module
+tree before startup. Module top levels contain items only; execution begins in a
+root-level `fn main()` with no parameters and result `()` (which may be omitted)
+or `!`. REPL and embedding evaluation remain separate expression/statement APIs.
+
+Declare modules with `mod name;` or `mod name { ... }`, and import declarations
+with `use name::item;`. A minimal `compose.toml` marks a package boundary; direct
+files without one use their parent directory as the boundary. See the runnable
+[module example](examples/modules/README.md).
 
 ### Run a file
 

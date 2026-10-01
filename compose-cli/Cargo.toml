@@ -12,6 +12,7 @@ doc = false
 compose-library = { workspace = true }
 compose-eval = { workspace = true }
 compose-syntax = { workspace = true }
+compose-project = { workspace = true }
 compose-editor = { workspace = true }
 compose-utils = { workspace = true }
 compose-doc = { workspace = true }

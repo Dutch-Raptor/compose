@@ -40,7 +40,7 @@ enum Command {
     Explain(ExplainArgs),
     Resolve(FileArgs),
     Infer(FileArgs),
-    /// Parse, resolve names, and statically check a file without executing it.
+    /// Check an executable and its complete declared module tree without running it.
     Check(FileArgs),
 }
 

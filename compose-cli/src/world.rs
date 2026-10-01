@@ -1,5 +1,6 @@
 use compose_library::diag::{FileError, FileResult};
 use compose_library::{Library, World};
+use compose_project::{ModuleGraph, Project, SourceStore};
 use compose_syntax::{FileId, Source};
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -13,6 +14,8 @@ pub struct SystemWorld {
     entrypoint: FileId,
     root: PathBuf,
     library: Library,
+    project: Option<Project>,
+    disk_sources: Mutex<SourceStore>,
 }
 
 impl Debug for SystemWorld {
@@ -34,21 +37,22 @@ impl Debug for SystemWorld {
 }
 
 impl SystemWorld {
-    /// assumes the folder containing the file is the root
+    /// Use the enclosing package boundary, or the entry's parent for direct files.
     pub fn from_file(path: impl AsRef<Path>) -> FileResult<Self> {
         let path = path.as_ref();
         let canonical = path
             .canonicalize()
             .map_err(|e| FileError::from_io(e, path))?;
-        let root = canonical
-            .parent()
-            .ok_or_else(|| FileError::NotFound(canonical.clone()))?
-            .to_path_buf();
+        let project = Project::for_entry(path).map_err(|e| FileError::from_io(e, path))?;
+        let root = project.boundary.clone();
 
         // create a source from the file
-        let entrypoint = FileId::new(path);
-        let text = std::fs::read_to_string(path).map_err(|e| FileError::from_io(e, path))?;
-        let source = Source::new(entrypoint, text);
+        let mut disk_sources = SourceStore::default();
+        let source = disk_sources
+            .load(&canonical)
+            .map_err(|e| FileError::from_io(e, path))?
+            .source;
+        let entrypoint = source.id();
 
         let mut sources = HashMap::new();
         sources.insert(source.id(), source);
@@ -58,6 +62,8 @@ impl SystemWorld {
             entrypoint,
             root,
             library: Library::default(),
+            project: Some(project),
+            disk_sources: Mutex::new(disk_sources),
         })
     }
 
@@ -72,6 +78,8 @@ impl SystemWorld {
             entrypoint,
             root: PathBuf::new(),
             library: Library::default(),
+            project: None,
+            disk_sources: Mutex::new(SourceStore::default()),
         }
     }
 
@@ -85,6 +93,16 @@ impl SystemWorld {
         self.source(self.entrypoint)
     }
 
+    pub fn module_graph(&self) -> FileResult<ModuleGraph> {
+        let entry = self.entrypoint.path();
+        let path = entry.as_path();
+        let project = self.project.as_ref().ok_or_else(|| {
+            FileError::Other(Some("program startup requires a file entry point".into()))
+        })?;
+        ModuleGraph::build(project, &mut self.disk_sources.lock().unwrap(), path)
+            .map_err(|error| FileError::from_io(error, path))
+    }
+
     pub fn get_or_read_from_disk(&self, file_id: FileId) -> FileResult<Source> {
         let mut sources = self.sources.lock().unwrap();
         if let Some(source) = sources.get(&file_id) {
@@ -93,9 +111,20 @@ impl SystemWorld {
 
         // try to read from disk
         let path = file_id.path().as_path();
-        let text = std::fs::read_to_string(path).map_err(|e| FileError::from_io(e, path))?;
-        let source = Source::new(file_id, text);
-        sources.insert(source.id(), source.clone());
+        let checked = match &self.project {
+            Some(project) => project
+                .checked_path(path)
+                .map_err(|e| FileError::from_io(e, path))?,
+            None => return Err(FileError::NotFound(path.clone())),
+        };
+        let source = self
+            .disk_sources
+            .lock()
+            .unwrap()
+            .load(&checked)
+            .map_err(|e| FileError::from_io(e, path))?
+            .source;
+        sources.insert(file_id, source.clone());
         Ok(source)
     }
 }

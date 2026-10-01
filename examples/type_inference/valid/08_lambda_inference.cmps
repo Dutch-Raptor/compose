@@ -1,0 +1,60 @@
+class Pair<Left, Right> {
+    left: Left,
+    right: Right,
+}
+
+// Constraints travel through a generic class, a deferred field lookup, a
+// function call, and an initially empty vector. The final annotation confirms
+// the complete inferred path without contributing any new information.
+let with_push = Pair {
+    left: { values, value => values.push(value); values },
+    right: { false },
+};
+let call_left = { pair, values => (pair.left)(values, 4) };
+let numbers = call_left(with_push, Vec::new());
+let _numbers: Vec<Int> = numbers;
+
+// A captured value constrains a nested lambda. Later calls determine both the
+// captured type and the element type of the empty vector.
+let make_appender = { value =>
+    { values => values.push(value); values }
+};
+let append_true = make_appender(true);
+let flags = append_true(Vec::new());
+let _flags: Vec<Bool> = flags;
+
+// The Pair starts with two unannotated lambdas. Uses of its fields flow back
+// through the generic arguments and make both function types concrete.
+let operations = Pair {
+    left: { value => value + 1 },
+    right: { value => value * 2 },
+};
+let incremented = (operations.left)(20);
+let doubled = (operations.right)(incremented);
+let _answer: Int = doubled;
+
+// A local `_` can leave one part of an annotation to ordinary inference.
+// Calling the stored lambda supplies the missing generic argument.
+let partially_annotated: Pair<_, Bool> = Pair {
+    left: { value => value + 10 },
+    right: true,
+};
+let inferred_from_placeholder = (partially_annotated.left)(32);
+let _placeholder_result: Int = inferred_from_placeholder;
+
+// A collection annotation supplies a function type to every lambda element.
+// Parameter types are therefore known while each lambda body is checked.
+let steps: Vec<Fn(Int) -> Int> = [
+    { value => value + 1 },
+    { value => value * 2 },
+];
+
+// Branches share one result type, so either lambda can establish constraints
+// used while checking the other branch.
+let selected = if (true) {
+    { value => value }
+} else {
+    { value => value * 2 }
+};
+let selected_result = selected(21);
+let _selected_result: Int = selected_result;

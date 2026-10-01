@@ -1,0 +1,5 @@
+mod text {
+    pub fn greeting() -> String { "count" }
+}
+
+pub use text::greeting;

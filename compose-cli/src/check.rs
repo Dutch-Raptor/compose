@@ -1,6 +1,6 @@
 use crate::{FileArgs, error::CliError, world::SystemWorld};
 use compose_library::SourceDiagnostic;
-use compose_types::check_file;
+use compose_types::check_program;
 
 /// Both commands share parsing, checking, recovery and diagnostic ordering.
 pub fn check(args: FileArgs, show_types: bool) -> Result<(), CliError> {
@@ -12,7 +12,8 @@ pub fn check(args: FileArgs, show_types: bool) -> Result<(), CliError> {
     if args.print_tokens {
         crate::repl::print_tokens(source.text(), source.id());
     }
-    let report = check_file(&world)?;
+    let graph = world.module_graph()?;
+    let report = check_program(&world, &graph)?;
     crate::print_diagnostics(&world, &report.source_diagnostics(), &report.warnings)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     if show_types {
