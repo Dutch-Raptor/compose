@@ -318,7 +318,10 @@ impl Checker<'_> {
 
     /// Find the resolved symbol for this syntax occurrence.
     pub(crate) fn symbol(&self, span: Span) -> Option<SymbolId> {
-        self.resolution.expr_to_symbol.get(&self.id(span)).copied()
+        self.resolution
+            .expr_to_symbol
+            .get(&self.id(span))
+            .map(|symbol| self.resolution.symbol_table.canonical(*symbol))
     }
 
     fn source_identity(&self, symbol: SymbolId, fallback: &str) -> compose_typeinfo::TypeName {
@@ -519,8 +522,7 @@ impl Checker<'_> {
         }
         let result = match item.return_type() {
             Some(ty) => self.annotation(ty, &generics),
-            None if self.resolution.program.is_some() => DeclaredType::Unit,
-            None => self.missing(name, "function requires a return type annotation"),
+            None => DeclaredType::Unit,
         };
         self.signatures.insert(
             symbol,
@@ -895,8 +897,7 @@ impl Checker<'_> {
         }
         let result = match item.return_type() {
             Some(ty) => self.annotation_with_self(ty, &generics, Some(owner)),
-            None if self.resolution.program.is_some() => DeclaredType::Unit,
-            None => self.missing(name, "function requires a return type annotation"),
+            None => DeclaredType::Unit,
         };
         self.member_public.insert(symbol, item.is_public() || matches!(owner, DeclaredType::App(identity, _) if self.interfaces.contains(identity)));
         let duplicate = self

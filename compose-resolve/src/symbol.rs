@@ -22,6 +22,17 @@ impl SymbolTable {
         self.symbols.get(&symbol_id)
     }
 
+    /// Follow alias bindings while preserving their resolved source identity.
+    pub fn canonical(&self, mut id: SymbolId) -> SymbolId {
+        for _ in 0..self.symbols.len() {
+            match self.get(id).and_then(|symbol| symbol.alias_of) {
+                Some(target) => id = target,
+                None => return id,
+            }
+        }
+        id
+    }
+
     pub(crate) fn get_mut(&mut self, symbol_id: SymbolId) -> Option<&mut Symbol> {
         self.symbols.get_mut(&symbol_id)
     }
@@ -44,7 +55,10 @@ pub struct Symbol {
     pub module_id: ModuleId,
     /// The expression Id of the expression that declared this symbol
     pub symbol_origin: SymbolOrigin,
+    /// Immediate target binding; chains preserve each explicit import alias.
     pub alias_of: Option<SymbolId>,
+    /// Resolver-owned definition destination, independent of declaration syntax.
+    pub definition_location: Option<(compose_syntax::FileId, std::ops::Range<usize>)>,
     pub symbol_kind: SymbolKind,
 }
 
@@ -62,6 +76,7 @@ impl Symbol {
             module_id,
             symbol_origin,
             alias_of: None,
+            definition_location: None,
             symbol_kind: SymbolKind::Local,
         }
     }

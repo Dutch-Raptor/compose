@@ -90,6 +90,93 @@ impl World for Fixture {
 }
 
 #[test]
+fn aliases_have_binding_identity_and_modules_have_source_destinations() {
+    let root = "mod counter; mod folder; mod inline {} use counter::Counter as Count; use Count as Again; fn main() { let first: Count = Count {}; let second: Again = Again {}; if (true) { let local: Local = Local {}; use Count as Local; }; }";
+    let fixture = Fixture::new(&[
+        ("main.cmps", root),
+        ("counter.cmps", "pub class Counter {}"),
+        ("folder/mod.cmps", ""),
+    ]);
+    let report = fixture.valid();
+    let root_id = fixture.entry_point();
+    let symbol_at = |offset: usize| {
+        report
+            .resolution
+            .expr_to_symbol
+            .iter()
+            .find_map(|(expr, symbol)| {
+                let span = report.expression_ids.get_span(*expr)?;
+                (span.id() == Some(root_id) && span.range()?.start == offset).then_some(*symbol)
+            })
+            .unwrap()
+    };
+    let count = symbol_at(root.find("as Count").unwrap() + 3);
+    let again = symbol_at(root.find("as Again").unwrap() + 3);
+    let local = symbol_at(root.find("as Local").unwrap() + 3);
+    let counter = symbol_at(root.find("::Counter").unwrap() + 2);
+    let symbols = &report.resolution.symbol_table;
+    assert_ne!(count, counter);
+    assert_eq!(symbols.get(count).unwrap().alias_of, Some(counter));
+    assert_eq!(symbols.get(again).unwrap().alias_of, Some(count));
+    assert_eq!(symbols.get(local).unwrap().alias_of, Some(count));
+    assert_eq!(symbol_at(root.find("first: Count").unwrap() + 7), count);
+    assert_eq!(symbols.canonical(again), counter);
+    for (name, suffix) in [("counter", "counter.cmps"), ("folder", "folder/mod.cmps")] {
+        let symbol = symbols.get(symbol_at(root.find(name).unwrap())).unwrap();
+        let (file, range) = symbol.definition_location.as_ref().unwrap();
+        assert!(file.path().as_path().ends_with(suffix));
+        assert_eq!(*range, 0..0);
+    }
+    assert!(
+        symbols
+            .get(symbol_at(root.find("inline").unwrap()))
+            .unwrap()
+            .definition_location
+            .is_none()
+    );
+}
+
+#[test]
+fn reexport_aliases_and_module_aliases_retain_target_links() {
+    let fixture = Fixture::new(&[
+        (
+            "main.cmps",
+            "mod definitions; mod facade; use facade::Renamed as Final; use definitions as Models; fn main() { let value: Final = Final {}; let other: Models::Item = value; }",
+        ),
+        ("definitions.cmps", "pub class Item {}"),
+        ("facade.cmps", "pub use root::definitions::Item as Renamed;"),
+    ]);
+    let report = fixture.valid();
+    let symbols = &report.resolution.symbol_table;
+    let program = report.resolution.program.as_ref().unwrap();
+    let find = |name: &str| {
+        symbols
+            .iter()
+            .find(|(_, symbol)| {
+                symbol.name == name
+                    && (program.symbols.contains(&symbol.symbol_id)
+                        || program
+                            .alias_symbols
+                            .values()
+                            .any(|id| *id == symbol.symbol_id))
+            })
+            .unwrap()
+            .1
+    };
+    let final_alias = find("Final");
+    let renamed = find("Renamed");
+    let item = find("Item");
+    assert_eq!(final_alias.alias_of, Some(renamed.symbol_id));
+    assert_eq!(renamed.alias_of, Some(item.symbol_id));
+    let models = find("Models");
+    assert_eq!(
+        symbols.canonical(models.symbol_id),
+        find("definitions").symbol_id
+    );
+    assert!(models.definition_location.is_none());
+}
+
+#[test]
 fn module_calls_and_import_aliases_share_one_checked_signature() {
     let fixture = Fixture::new(&[
         (

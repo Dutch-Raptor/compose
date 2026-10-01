@@ -43,6 +43,25 @@ impl World for TestWorld {
 }
 
 #[test]
+fn omitted_function_and_member_results_default_to_unit() {
+    for source in [
+        "fn main() {} let result: () = main();",
+        "fn stop() { panic(\"stop\"); } let f: Fn() -> () = stop;",
+        "class Item {} impl Item { fn touch(self) {} fn make() -> Self { Item {} } } let result: () = Item::make().touch();",
+        "interface Touch { fn touch(self); } class Item {} impl Touch for Item { fn touch(self) {} } let value: Touch = Item {}; let result: () = value.touch();",
+    ] {
+        assert_valid(source);
+    }
+    for source in [
+        "fn value() { 4 }",
+        "class Item {} impl Item { fn value(self) { 4 } }",
+        "fn value() {} let result: Int = value();",
+    ] {
+        assert!(!check(source).is_valid(), "accepted {source}");
+    }
+}
+
+#[test]
 fn checks_declared_functions_and_module_bindings() {
     let world = TestWorld::new("fn answer() -> Int { 4 } let n = answer();");
     let report = check_file(&world).expect("source exists");

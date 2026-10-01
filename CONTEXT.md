@@ -173,6 +173,12 @@ Its identity comes from the selected entry source; a child function named `main`
 does not create another root.
 _Avoid_: Crate, implicitly imported directory
 
+**Import alias**:
+A distinct name binding introduced by `as` in a Compose import, referring to an
+imported symbol without creating a new type or callable declaration. Its defining
+site is the alias binding in the import, not the target's defining site.
+_Avoid_: Copied declaration, new nominal type
+
 **Compose package**:
 A source directory bounded by its `compose.toml`, containing application/example
 module trees but no nested packages. A source file belongs to only one package;

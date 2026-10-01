@@ -43,6 +43,8 @@ pub struct ResolutionResult {
 pub struct ProgramResolution {
     pub index: program::ProgramIndex,
     pub symbols: Vec<SymbolId>,
+    /// Distinct explicit alias bindings, keyed by their declaration name span.
+    pub alias_symbols: std::collections::BTreeMap<Span, SymbolId>,
 }
 
 struct LambdaFrame {
@@ -257,7 +259,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 let program = self.program.as_ref()?;
                 let module = self.graph_module?;
                 let declaration = program.index.resolve_path(module, &[name]).ok()?;
-                Some(program.symbols[declaration.0])
+                Some(
+                    program
+                        .binding_symbol(module, name)
+                        .unwrap_or(program.symbols[declaration.0]),
+                )
             })
             .or_else(|| self.global.get(name))
     }

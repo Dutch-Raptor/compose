@@ -38,6 +38,8 @@ pub struct ImportBinding {
     pub home: ModuleId,
     pub public: bool,
     pub span: Span,
+    pub explicit_alias: bool,
+    pub target_binding: Option<Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +77,23 @@ impl std::fmt::Display for PathError {
 }
 
 impl std::error::Error for PathError {}
+
+impl ProgramResolution {
+    pub(crate) fn binding_symbol(&self, module: ModuleId, name: &str) -> Option<crate::SymbolId> {
+        let binding = self.index.modules[module.0].bindings.get(name)?;
+        Some(
+            self.alias_symbols
+                .get(&binding.span)
+                .or_else(|| {
+                    binding
+                        .target_binding
+                        .and_then(|span| self.alias_symbols.get(&span))
+                })
+                .copied()
+                .unwrap_or(self.symbols[binding.declaration.0]),
+        )
+    }
+}
 
 impl NameResolver<'_, '_> {
     pub(crate) fn bind_linked_ident(
@@ -130,6 +149,12 @@ impl NameResolver<'_, '_> {
                 DeclarationKind::Function => SymbolKind::Function,
                 DeclarationKind::Class | DeclarationKind::Interface => SymbolKind::Type,
             });
+            if let DeclarationKind::Module(module) = declaration.kind {
+                let source = &graph.modules[module.0].source;
+                if module.0 == 0 || source.id() != graph.modules[declaration.home.0].source.id() {
+                    symbol.definition_location = Some((source.id(), 0..0));
+                }
+            }
             self.symbol_table.insert(symbol);
             if position != 0 {
                 self.expr_to_symbol
@@ -137,7 +162,48 @@ impl NameResolver<'_, '_> {
             }
             symbols.push(id);
         }
-        self.program = Some(ProgramResolution { index, symbols });
+        let mut alias_symbols = BTreeMap::new();
+        for module in &index.modules {
+            for (name, binding) in &module.bindings {
+                if binding.explicit_alias {
+                    let id = self.symbol_ids.next();
+                    let target = symbols[binding.declaration.0];
+                    let mut alias = Symbol::new(
+                        name.clone().into(),
+                        id,
+                        self.modules[binding.home.0 + 1].id,
+                        SymbolOrigin::Import(self.expr_id(binding.span)),
+                    );
+                    alias
+                        .with_kind(self.symbol(target).symbol_kind)
+                        .alias_of(target);
+                    self.symbol_table.insert(alias);
+                    alias_symbols.insert(binding.span, id);
+                }
+            }
+        }
+        for module in &index.modules {
+            for binding in module
+                .bindings
+                .values()
+                .filter(|binding| binding.explicit_alias)
+            {
+                if let Some(target) = binding
+                    .target_binding
+                    .and_then(|span| alias_symbols.get(&span))
+                {
+                    self.symbol_table
+                        .get_mut(alias_symbols[&binding.span])
+                        .unwrap()
+                        .alias_of(*target);
+                }
+            }
+        }
+        self.program = Some(ProgramResolution {
+            index,
+            symbols,
+            alias_symbols,
+        });
         for (position, module) in graph.modules.iter().enumerate() {
             self.graph_module = Some(ModuleId(position));
             self.current_module_idx = position + 1;
@@ -183,7 +249,7 @@ impl NameResolver<'_, '_> {
                 let declaration = program
                     .symbols
                     .iter()
-                    .position(|candidate| *candidate == symbol)
+                    .position(|candidate| *candidate == self.symbol_table.canonical(symbol))
                     .map(DeclarationId)
                     .ok_or_else(|| PathError::NotModule {
                         name: (*head).into(),
@@ -192,6 +258,30 @@ impl NameResolver<'_, '_> {
             }
         }
         program.index.resolve_path(module, components)
+    }
+
+    fn source_symbol(&self, components: &[&str]) -> Result<crate::SymbolId, PathError> {
+        let declaration = self.source_path(components)?;
+        if components.len() == 1 {
+            if let Some(symbol) = self.get(components[0]) {
+                return Ok(symbol);
+            }
+        } else {
+            let parent = self.source_path(&components[..components.len() - 1])?;
+            if let DeclarationKind::Module(module) =
+                self.program.as_ref().unwrap().index.declarations[parent.0].kind
+            {
+                if let Some(symbol) = self
+                    .program
+                    .as_ref()
+                    .unwrap()
+                    .binding_symbol(module, components.last().unwrap())
+                {
+                    return Ok(symbol);
+                }
+            }
+        }
+        Ok(self.program.as_ref().unwrap().symbols[declaration.0])
     }
 
     pub(crate) fn resolve_imports(&mut self, imports: &[UseDecl<'_>]) {
@@ -208,9 +298,8 @@ impl NameResolver<'_, '_> {
                     .iter()
                     .map(|(name, _)| name.as_str())
                     .collect();
-                match self.source_path(&components) {
-                    Ok(declaration) => {
-                        let symbol = self.program.as_ref().unwrap().symbols[declaration.0];
+                match self.source_symbol(&components) {
+                    Ok(target) => {
                         let (name, span) = path
                             .alias
                             .as_ref()
@@ -226,21 +315,56 @@ impl NameResolver<'_, '_> {
                         {
                             continue;
                         }
-                        if self
-                            .frames
-                            .current()
-                            .get(name)
-                            .is_some_and(|existing| existing != symbol)
-                        {
+                        if self.frames.current().get(name).is_some_and(|existing| {
+                            self.symbol_table.canonical(existing)
+                                != self.symbol_table.canonical(target)
+                        }) {
                             self.sink.error(compose_library::SourceDiagnostic::error(
                                 *span,
                                 format!("conflicting import binding `{name}`"),
                             ));
                             continue;
                         }
+                        // Record every source segment separately, before binding the alias.
+                        for (position, (_, source_span)) in path.components.iter().enumerate() {
+                            if let Ok(symbol) = self.source_symbol(&components[..=position]) {
+                                let expr_id = self.expr_id(*source_span);
+                                self.expr_to_symbol.insert(expr_id, symbol);
+                                self.symbol_usage.push(SymbolUsage {
+                                    symbol_id: symbol,
+                                    expr_id,
+                                });
+                            }
+                        }
+                        let symbol = if path.alias.is_some() {
+                            if let Some(symbol) =
+                                self.program.as_ref().unwrap().alias_symbols.get(span)
+                            {
+                                *symbol
+                            } else {
+                                let id = self.symbol_ids.next();
+                                let mut alias = Symbol::new(
+                                    name.clone(),
+                                    id,
+                                    self.current_module_id(),
+                                    SymbolOrigin::Import(self.expr_id(*span)),
+                                );
+                                alias
+                                    .with_kind(self.symbol(target).symbol_kind)
+                                    .alias_of(target);
+                                self.symbol_table.insert(alias);
+                                self.program
+                                    .as_mut()
+                                    .unwrap()
+                                    .alias_symbols
+                                    .insert(*span, id);
+                                id
+                            }
+                        } else {
+                            target
+                        };
                         self.frames.bind_lexical(name.clone(), symbol);
                         self.expr_to_symbol.insert(self.expr_id(*span), symbol);
-                        self.expr_to_symbol.insert(self.expr_id(path.span), symbol);
                     }
                     Err(PathError::Missing { .. }) => deferred.push(path),
                     Err(error) => self.sink.error(compose_library::SourceDiagnostic::error(
@@ -267,9 +391,21 @@ impl NameResolver<'_, '_> {
 
     pub(crate) fn resolve_type_path(&mut self, names: &[compose_syntax::ast::Ident<'_>]) {
         let components: Vec<_> = names.iter().map(|name| name.as_str()).collect();
+        for (position, name) in names.iter().enumerate().take(names.len().saturating_sub(1)) {
+            if let Ok(symbol) = self.source_symbol(&components[..=position]) {
+                let expr_id = self.expr_id(name.span());
+                self.expr_to_symbol.insert(expr_id, symbol);
+                self.symbol_usage.push(SymbolUsage {
+                    symbol_id: symbol,
+                    expr_id,
+                });
+            }
+        }
         match self.source_path(&components) {
             Ok(declaration) => {
-                let symbol = self.program.as_ref().unwrap().symbols[declaration.0];
+                let symbol = self
+                    .source_symbol(&components)
+                    .unwrap_or(self.program.as_ref().unwrap().symbols[declaration.0]);
                 let name = names.last().expect("nonempty type path");
                 let expr_id = self.expr_id(name.span());
                 self.expr_to_symbol.insert(expr_id, symbol);
@@ -296,10 +432,11 @@ impl NameResolver<'_, '_> {
         let Some(target) = self.expr_to_symbol.get(&self.expr_id(path.target().span())) else {
             return;
         };
-        let Some(declaration) = program.symbols.iter().position(|symbol| symbol == target) else {
+        let target = self.symbol_table.canonical(*target);
+        let Some(declaration) = program.symbols.iter().position(|symbol| *symbol == target) else {
             return;
         };
-        let DeclarationKind::Module(_) = program.index.declarations[declaration].kind else {
+        let DeclarationKind::Module(owner) = program.index.declarations[declaration].kind else {
             return;
         };
         let module = self.graph_module.unwrap();
@@ -309,7 +446,9 @@ impl NameResolver<'_, '_> {
             &[path.member().as_str()],
         ) {
             Ok(declaration) => {
-                let symbol = program.symbols[declaration.0];
+                let symbol = program
+                    .binding_symbol(owner, path.member().as_str())
+                    .unwrap_or(program.symbols[declaration.0]);
                 self.expr_to_symbol
                     .insert(self.expr_id(path.span()), symbol);
                 let expr_id = self.expr_id(path.member().span());
@@ -377,6 +516,19 @@ struct PendingImport {
 }
 
 impl ProgramIndex {
+    fn path_binding(&self, from: ModuleId, components: &[&str]) -> Option<&ImportBinding> {
+        let (last, prefix) = components.split_last()?;
+        let owner = if prefix.is_empty() {
+            from
+        } else {
+            match self.declarations[self.resolve_path(from, prefix).ok()?.0].kind {
+                DeclarationKind::Module(module) => module,
+                _ => return None,
+            }
+        };
+        self.resolve_path(from, components).ok()?;
+        self.modules[owner.0].bindings.get(*last)
+    }
     pub fn link(graph: &ModuleGraph) -> Self {
         let mut index = Self {
             modules: Vec::new(),
@@ -434,6 +586,8 @@ impl ProgramIndex {
                         home,
                         public: declaration.public,
                         span: declaration.name_span,
+                        explicit_alias: false,
+                        target_binding: None,
                     },
                 );
             }
@@ -468,6 +622,8 @@ impl ProgramIndex {
                             home,
                             public,
                             span: name.span(),
+                            explicit_alias: false,
+                            target_binding: None,
                         },
                     );
                 }
@@ -515,6 +671,14 @@ impl ProgramIndex {
                             },
                             |(name, span)| (name.to_string(), *span),
                         );
+                        let target_binding =
+                            index.path_binding(import.home, &components).map(|binding| {
+                                if binding.explicit_alias {
+                                    binding.span
+                                } else {
+                                    binding.target_binding.unwrap_or(binding.span)
+                                }
+                            });
                         index.insert(
                             import.home,
                             name,
@@ -523,6 +687,8 @@ impl ProgramIndex {
                                 home: import.home,
                                 public: import.public,
                                 span,
+                                explicit_alias: import.path.alias.is_some(),
+                                target_binding,
                             },
                         );
                         index.imports.insert(import.path.span, declaration);

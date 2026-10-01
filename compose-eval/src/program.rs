@@ -41,9 +41,10 @@ pub fn eval_program(graph: &ModuleGraph, vm: &mut Machine) -> Warned<SourceResul
     vm.interface_dispatch.clear();
     let symbols: std::collections::HashSet<_> = program.symbols.iter().copied().collect();
     for (expr, symbol) in &report.resolution.expr_to_symbol {
-        if symbols.contains(symbol) {
+        let symbol = report.resolution.symbol_table.canonical(*symbol);
+        if symbols.contains(&symbol) {
             if let Some(span) = report.expression_ids.get_span(*expr) {
-                vm.linked_symbols.insert(span, *symbol);
+                vm.linked_symbols.insert(span, symbol);
             }
         }
     }
