@@ -1,5 +1,9 @@
 # Compose static typing specification
 
+The [output callables milestone](output-callables-milestone-design.md) supersedes
+this initial document's exclusion of source-level `!`, fixed-positional-only
+callables, and unreachable-tail result constraints.
+
 The later [type system expansion](type-system-expansion-plan.md) builds on these
 inference rules with shared nominal declarations, library-provided members,
 String and Vec literals, and Unit-returning loops. The initial scope below records

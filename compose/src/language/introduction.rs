@@ -28,7 +28,8 @@ compose_doc! {
     ```
 
 
-    > Statements are always terminated with a semicolon.
+    > A semicolon discards an expression's value. Omit it on the final expression
+    > of a block or callable body to return that value.
 
     ---
 
@@ -141,7 +142,7 @@ compose_doc! {
     Functions and closures are called like this:
 
     ```compose
-    # let add = { x, y => x + y; };
+    # let add = { x, y => x + y };
     print("hi");
     add(1, 2);
     ```
@@ -156,12 +157,14 @@ compose_doc! {
 
     ### 4️⃣ Blocks as Expressions
 
-    Curly-brace blocks `{ ... }` let you group multiple expressions. A block **returns the value of its last expression**.
+    Curly-brace blocks `{ ... }` let you group multiple expressions. A block returns
+    the value of its last expression when it has no trailing semicolon; otherwise
+    it returns `()`.
 
     ```compose
     let result = {
         let y = 3;
-        y + 1;     // returns 4
+        y + 1      // returns 4
     };
     assert::eq(result, 4);
     ```
@@ -177,9 +180,9 @@ compose_doc! {
     ```compose
     let a = 15;
     let x = if (a > 10) {
-        "big";
+        "big"
     } else {
-        "small";
+        "small"
     };
     assert::eq(x, "big");
     ```
@@ -210,16 +213,17 @@ compose_doc! {
     Closures are expressions too. You can assign them, pass them, or immediately call them:
 
     ```compose
-    let double = { x => x * 2; };
+    let double = { x => x * 2 };
     let result = double(5);     // 10
     assert::eq(result, 10);
     ```
 
-    Closures can capture variables by reference if those variables are boxed:
+    Closures capture used outer bindings automatically. Box handles preserve shared
+    identity, so they can be used for state shared with the outer scope:
 
     ```compose
-    let mut b = box::new(3);
-    let get = { |ref b| => *b; };            // captures `b` by reference
+    let b = box::new(3);
+    let get = { => *b };
     assert::eq(get(), 3);
     *b = 6;
     assert::eq(get(), 6); // get() returns the updated value of `b`

@@ -8,6 +8,8 @@ interface or the target type. This orphan rule gives implicit interface use one 
 meaning throughout a program. The initial coherence unit is one module/source file. A
 future package or crate boundary may make several modules one unit, allowing
 implementations to live in separate files without weakening the ownership rule.
+The module-completion milestone now adopts a Compose package as that unit; see
+[ADR 0017](0017-package-coherence-and-module-privacy.md).
 
 Compose does not provide extension-interface implementations, locally selected interface
 witnesses, or a dedicated `newtype` declaration. Once ordinary nominal structs exist, a

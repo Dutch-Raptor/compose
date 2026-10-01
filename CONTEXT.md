@@ -6,6 +6,76 @@
 The primitives and interfaces defined by Compose itself for its language semantics.
 Libraries extend the available types and implement core interfaces.
 
+**Output function**:
+A library-provided function that writes the display representations of zero or more
+values and returns Unit. `print` and `println` are output functions, not statements
+or language intrinsics.
+_Avoid_: Print statement, output statement
+
+**Display interface**:
+The language-core contract for a value's user-facing output representation. Every
+argument to an output function and the message passed to `panic` must implement
+Display. Its `display(self) -> String` method produces that representation.
+_Avoid_: Debug representation, universal representation
+
+**Display value**:
+An existential interface value pairing any Display-implementing value with its
+implementation witness. A parameter declared directly as `Display` uses dynamic
+dispatch; concrete values are packaged only where Display is expected, while a
+generic parameter bounded by Display remains parametric.
+_Avoid_: Generic Display parameter, universal value
+
+**Existential coercion**:
+The expected-type conversion that packages a concrete value with its coherent
+interface implementation witness. The concrete source type remains distinguishable
+from the interface type to which the value is adapted.
+_Avoid_: Type erasure, implicit cast chain
+
+**Never type**:
+The uninhabited bottom type, written `!`. A non-completing expression of this type
+can satisfy any expected type without making `!` equal to that type; `!` may also
+appear normally as an argument to a generic type.
+_Avoid_: Error type, Unit, universal type
+
+**Never-returning callable**:
+A callable whose declared or inferred result type is `!`, meaning it has no normally
+completing path. A callable that never completes may still declare an ordinary result
+type because `!` satisfies that expected result; likewise, a function value returning
+`!` satisfies a same-parameter function type with any result type.
+_Avoid_: Unit-returning callable, runtime-error return
+
+**Panic function**:
+The shadowable, first-class library function with signature `Fn(Display) -> !`.
+It dynamically dispatches through the Display value and terminates evaluation with
+a runtime failure, which the language cannot currently recover from.
+_Avoid_: Panic statement, process exit
+
+**Assertion function**:
+The library-provided `assert` function that requires a Bool condition, accepts an
+optional named message, and normally returns Unit or fails at runtime. The message
+cannot be supplied positionally. Assertion helpers such as `assert::eq` and
+`assert::ne` are outside this term.
+_Avoid_: Assert statement, equality assertion
+
+**Variadic parameter**:
+A callable parameter that accepts zero or more positional arguments, each satisfying
+the parameter's declared element-type requirement. It is written `...name: Type`,
+binds a `Vec<Type>` in a source body, and follows all fixed positional parameters;
+native and user-defined functions share this model.
+_Avoid_: Built-in varargs, repeated overload
+
+**Optional named parameter**:
+A callable parameter that may be omitted or supplied by name but cannot be supplied
+positionally. Its default is evaluated for each omitted call in the declaration's
+surrounding scope, without access to any parameter of that callable; native functions,
+named functions, and closures share this model.
+_Avoid_: Optional positional parameter, built-in named argument
+
+**Named argument**:
+A call argument matched to one optional named parameter by name. Named arguments follow
+all positional arguments and must use known, unique names.
+_Avoid_: Keyword override, labeled positional argument
+
 **Body inference**:
 Compose's determination of types inside one function using its declared parameter
 and return types and the requirements of its body; checking other function bodies
@@ -61,7 +131,8 @@ _Avoid_: Object type, reference struct
 **Class field**:
 A mutable slot stored on a class instance. Code may assign a visible field through any
 binding to that instance; the binding's `mut` modifier governs rebinding the local name,
-not mutation of the instance. Class fields have no field-level mutability modifier.
+not mutation of the instance. Private fields are accessible within their defining
+module and its descendants; fields have no field-level mutability modifier.
 _Avoid_: Immutable field, mutable binding
 
 **Lexical item scope**:
@@ -92,14 +163,32 @@ _Avoid_: Read-only reference, mutable access capability, const reference
 
 **Home module**:
 The module that declares a class and therefore owns its inherent implementations
-and private surface. A source file is one module in the initial module model.
+and private surface, whether declared inline or backed by a source file. Private
+members remain accessible to that module and its descendants.
 _Avoid_: Parent package, defining scope
+
+**Root module**:
+The entry module that anchors one Compose module tree and is named by `root::`.
+Its identity comes from the selected entry source; a child function named `main`
+does not create another root.
+_Avoid_: Crate, implicitly imported directory
+
+**Compose package**:
+A source directory bounded by its `compose.toml`, containing application/example
+module trees but no nested packages. A source file belongs to only one package;
+references to other packages require an explicit dependency relationship.
+_Avoid_: Target, module tree, editor workspace
+
+**Executable target**:
+One runnable Compose application, example, or direct-file invocation, with its own
+root module and `main` function.
+_Avoid_: Package, source file, script mode
 
 **Coherence unit**:
 The statically analysed ownership boundary used by the interface orphan rule. A
 coherent interface implementation is legal when its coherence unit owns either the
-interface or the target type. Initially one module/file is one coherence unit; a
-future package or crate may contain several modules in one coherence unit.
+interface or the target type. One Compose package is one coherence unit, including
+all of its modules.
 _Avoid_: Home module, import scope
 
 **Inherent implementation**:
@@ -120,7 +209,7 @@ _Avoid_: Receiver binding, inferred return type
 A named collection of receiver methods and associated functions added to a type outside
 its inherent implementation. Its members participate in lookup only where that extension
 is active. A declaration implicitly activates itself wherever it is visible: throughout
-its block when local, or throughout its defining file when module scoped. An extension
+its block when local, or throughout its defining module when module scoped. An extension
 declaration is invalid if one of its contributed names conflicts with an inherent member
 of the target type. A module-scoped extension's visibility controls whether it can be
 imported, while each member controls whether external callers can use that member.
@@ -148,10 +237,11 @@ access through the interface remains available independently.
 _Avoid_: Global interface method injection, implementation activation
 
 **Extension use**:
-A file-scoped `use extension` directive that activates extension members for lookup through
+A module-scoped `use extension` directive that activates extension members for lookup through
 the target type or value. Its operand may be a fully qualified extension path or a local
 name introduced by an ordinary import. Activation never introduces a name binding, and
-ordinary imports never activate extension members.
+ordinary imports never activate extension members. Activation applies to that
+module's ordinary blocks, not automatically to separate child modules.
 _Avoid_: Activation import, wildcard implementation, global registration
 
 **Extension use filter**:
@@ -202,3 +292,56 @@ Fields may appear in any order, execute left-to-right as written, and use name s
 The instance is allocated only after every initializer completes, so partial instances
 and `self` are unavailable during initialization.
 _Avoid_: Default constructor, public initializer
+
+**Lambda expression**:
+An anonymous, non-recursive callable expression with one concrete structural function
+type inferred from its parameters, body, and uses before enclosing body inference
+finishes. A lambda does not introduce generic parameters; use a named function when
+recursion is required.
+_Avoid_: Generic lambda, recursive closure
+
+**Lambda result**:
+The single result type determined by a lambda's normally reachable returns and body
+tail, or ! when no path completes; unreachable returns do not widen an inferred !.
+An empty or discarded normally completing tail produces Unit, and return exits only
+the lambda.
+_Avoid_: Enclosing function return, unconstrained branch result
+
+**Contextual lambda typing**:
+Use of an expected function type from a lambda's annotation, argument position, return
+position, or other context to determine its parameter and result types while its body is
+checked. Contextual parameter types are available for member lookup inside the body.
+_Avoid_: Post-hoc lambda matching, standalone lambda inference
+
+**Lambda inference boundary**:
+A lambda's lexical and control-flow boundary within its enclosing body's inference.
+Captured types and contextual requirements remain shared, while lambda locals, returns,
+breaks, and continues do not escape the lambda.
+_Avoid_: Independent lambda inference session, nested function body
+
+**Lambda capture**:
+An automatically captured, immutable binding snapshot of an enclosing local or parameter,
+taken when the lambda is created using ordinary value semantics. A captured name cannot
+be rebound, while identity-preserving class values and box handles still refer to the same
+underlying state; use a box when the lambda and outer scope must share mutable state.
+Capture lists are not part of the language.
+_Avoid_: Mutable capture, shared outer binding, deep-frozen capture, explicit capture list
+
+**Deferred member obligation**:
+A member lookup postponed because its receiver type is still being inferred within the
+enclosing body. Later accepted requirements may determine the receiver and make the
+lookup decidable before body inference finishes.
+_Avoid_: Failed member lookup, annotation-required member
+
+**Body obligation resolution**:
+Compose's body-wide, progress-driven resolution of deferred typing operations after
+ordinary requirements are collected. Every expression participates in the same process;
+lambdas do not introduce a separate obligation mechanism or inference pass.
+_Avoid_: Lambda obligation pass, eager-only member resolution
+
+**Inference placeholder**:
+An `_` anywhere within a local type annotation that supplies no concrete requirement for
+that position. Each placeholder is independent and must be resolved by ordinary
+inference before the enclosing body finishes; function-item and other portable
+declarations remain fully annotated. It is neither `Unknown` nor a wildcard type.
+_Avoid_: Unknown type, inferred generic, wildcard

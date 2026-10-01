@@ -11,11 +11,11 @@ modifier.
 
 Likewise, `mut` on a function parameter permits reassignment of that parameter's local
 binding. It imposes no requirement on the caller and does not participate in function
-type identity. The same applies to `mut self` and to closure captures: they permit
-rebinding that local or captured name, while any captured class reference remains
-mutable as an object. This deliberately provides fewer guarantees than access-qualified
-references, but avoids permissions that can be bypassed or changed by ordinary aliasing,
-returns, and temporaries.
+type identity. The same applies to `mut self`. Lambda captures are the exception: capture
+bindings are always immutable snapshots and cannot be rebound. A captured class identity
+or box handle may still mutate its underlying object. This deliberately provides fewer
+guarantees than access-qualified references, but avoids permissions that can be bypassed
+or changed by ordinary aliasing, returns, and temporaries.
 
 Reassigning a parameter never changes the caller's binding. A mutable parameter holding a
 class reference may be redirected locally, but the caller retains its original reference;

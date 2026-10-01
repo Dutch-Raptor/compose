@@ -56,7 +56,7 @@ compose_doc!(
 
     > However, in this instance we might use the fact that `if` is an expression to assign the intended value to x directly.
     > ```compose
-    > let x = if (true) { 1; } else { 2; };
+    > let x = if (true) { 1 } else { 2 };
     > assert::eq(x, 1);
     > ```
 
@@ -141,7 +141,7 @@ compose_doc!(
     Function calls in Compose use parentheses to pass arguments, just like most languages:
 
     ```compose
-    # let add = { x, y => x + y; };
+    # let add = { x, y => x + y };
     print("Hello!");
     add(1, 2);
     ```
@@ -162,14 +162,14 @@ compose_doc!(
     Basic syntax:
 
     ```compose
-    let double = { x => x * 2; };
+    let double = { x => x * 2 };
     assert::eq(double(5), 10);
     ```
 
     Closures can take any number of arguments and produce a value:
 
     ```compose
-    let greet = { name => "Hi, " + name + "!"; };
+    let greet = { name => "Hi, " + name + "!" };
     assert::eq(greet("Pieter"), "Hi, Pieter!");
     ```
 
@@ -179,33 +179,28 @@ compose_doc!(
 
     ### 🧲 Capturing Variables
 
-    Closures can **capture variables** from their surrounding environment. In Compose, only **boxed values** (`box`) can be captured by reference. This helps ensure clarity and memory safety.
+    Closures automatically capture the local variables and parameters they use. Each
+    captured binding is an immutable snapshot taken when the closure is created.
 
-    Variables need to be captured explicitly using a capture list: `let closure = { |x| => x + 1; };` (the `|x|` part is the capture list).
-
-
-    #### ✅ Capturing by Reference
+    #### ✅ Sharing State with a Box
 
     ```compose
-    let mut b = box::new(10);
+    let b = box::new(10);
 
-    let get = { |ref b| => *b; };
+    let get = { => *b };
     assert::eq(get(), 10);
 
     *b = 20;
     assert::eq(get(), 20); // Closure sees the updated value
     ```
 
-    This is powerful when closures need to access or mutate shared state.
-
-    #### 🧯 Capturing Mutably
-
-    To mutate a captured box inside a closure, use `ref mut`:
+    Cloning a box value preserves its shared handle, so a closure can also mutate the
+    value stored in the box:
 
     ```compose
-    let mut b = box::new(1);
+    let b = box::new(1);
 
-    let inc = { |ref mut b| => *b = *b + 1; };
+    let inc = { => *b = *b + 1; };
 
     inc();
     assert::eq(*b, 2);
@@ -213,17 +208,17 @@ compose_doc!(
 
     ---
 
-    ### 🔒 Owned Captures (by value)
-
-    Compose also supports *owned captures*, where the closure takes ownership of a value from its environment:
+    ### 🔒 Captured Bindings
 
     ```compose
     let a = 42;
-    let closure = { |a| => a + 1; };
+    let closure = { => a + 1 };
     assert::eq(closure(), 43);
     ```
 
-    > Owned captures cannot refer to boxed values (you must use `ref` or `ref mut` instead).
+    A captured name cannot be reassigned. Create a `let mut` local inside the closure if
+    an invocation needs a private mutable copy; use a box when state must be shared with
+    the outer scope.
 
     ---
 
@@ -232,7 +227,7 @@ compose_doc!(
     Closures can be returned from functions or passed to other functions:
 
     ```compose
-    let make_adder = { base => { |base| x => x + base; }; };
+    let make_adder = { base => { x => x + base } };
 
     let add_five = make_adder(5);
     assert::eq(add_five(3), 8);
@@ -245,13 +240,12 @@ compose_doc!(
     ### ✅ Summary
 
     ```markdown
-    | Feature                | Syntax                           | Notes                                   |
-    | ---------------------- | -------------------------------- | --------------------------------------- |
-    | Basic closure          | `(x) => x * 2`                   | Anonymous function                      |
-    | Call closure           | `f(5)`                           | Works just like calling a function      |
-    | Capture by reference   | `|ref y| () => *y + 1`           | Can read the captured boxed value       |
-    | Capture by mut ref     | `|ref mut y| () => { *y += 1; }` | Can mutate the captured boxed value     |
-    | Owned capture (by val) | `|y| () => y + 1`                | Captures a copy (non-boxed values only) |
+    | Feature               | Syntax                 | Notes                                      |
+    | --------------------- | ---------------------- | ------------------------------------------ |
+    | Basic closure         | `{ x => x * 2 }`       | Anonymous function                         |
+    | Call closure          | `f(5)`                 | Works just like calling a function         |
+    | Automatic capture     | `{ => y + 1 }`         | Snapshots the binding at closure creation  |
+    | Shared boxed state    | `{ => *state += 1; }`  | Box handles preserve shared identity       |
     ```
 
     Compose makes closures easy to write and reason about, with clear scoping and safe capturing.

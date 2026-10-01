@@ -2,6 +2,12 @@
 
 Status: accepted.
 
+Module-system clarification: the [LSP completion plan](../lsp-completion-plan.md)
+replaces physical-file explicit activation with logical-module activation.
+Inline and file-backed modules behave alike; explicit activation applies to the
+module's ordinary blocks, not automatically to child modules. Block-local
+explicit activation remains deferred and must be supported by the scope model.
+
 Class, inherent-implementation, and extension declarations may occur in any lexical
 block. They are hoisted across that entire block rather than taking effect in runtime
 statement order. Only module-scoped items may be exported; applying `pub` to a local item

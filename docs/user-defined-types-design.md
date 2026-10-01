@@ -2,6 +2,12 @@
 
 Status: accepted design; implementation pending.
 
+Module-system follow-up: the [LSP completion plan](lsp-completion-plan.md) and
+[ADR 0017](adr/0017-package-coherence-and-module-privacy.md) refine this design
+with package-level interface coherence, descendant access to module-private
+fields/methods, and logical-module explicit extension activation. Those accepted
+rules supersede the older file-as-module assumptions below.
+
 This document consolidates the accepted language design for Compose's first
 source-defined nominal types. The first implementation adds reference-type classes,
 inherent implementations, and method extensions. Structs and general interfaces follow
