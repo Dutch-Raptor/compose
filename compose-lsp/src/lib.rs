@@ -1,6 +1,7 @@
 //! A small, synchronous LSP adapter over Compose's static checker.
 mod analysis;
 mod positions;
+mod workspace;
 
 use analysis::Document;
 use compose_library::Library;
@@ -54,6 +55,7 @@ pub fn run(connection: &Connection) -> Result<()> {
     )?;
     let mut server = Server {
         documents: HashMap::new(),
+        workspace: workspace::Workspace::default(),
         library: Library::default(),
         versioned_edits: params
             .capabilities
@@ -117,6 +119,7 @@ pub fn run(connection: &Connection) -> Result<()> {
 
 struct Server {
     documents: HashMap<Uri, Document>,
+    workspace: workspace::Workspace,
     library: Library,
     versioned_edits: bool,
     related_information: bool,
@@ -195,6 +198,7 @@ impl Server {
                 let text = params.text_document;
                 let document =
                     Document::new(text.uri.clone(), text.version, text.text, &self.library)?;
+                self.workspace.update(&text.uri, &document.text)?;
                 self.publish(connection, &document)?;
                 self.documents.insert(text.uri, document);
             }
@@ -226,12 +230,15 @@ impl Server {
                     text,
                     &self.library,
                 )?;
+                self.workspace
+                    .update(&params.text_document.uri, &document.text)?;
                 self.publish(connection, &document)?;
                 self.documents.insert(params.text_document.uri, document);
             }
             "textDocument/didClose" => {
                 let params: DidCloseTextDocumentParams = parse(notification.params)?;
                 self.documents.remove(&params.text_document.uri);
+                self.workspace.close(&params.text_document.uri)?;
                 Self::send_diagnostics(
                     connection,
                     PublishDiagnosticsParams::new(params.text_document.uri, vec![], None),

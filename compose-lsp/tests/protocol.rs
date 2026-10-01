@@ -313,6 +313,26 @@ fn hover_shows_inferred_types_and_named_generic_signatures() {
 }
 
 #[test]
+fn output_signatures_coercion_hover_and_never_warning() {
+    let mut client = Client::new();
+    let diagnostics = client.open(
+        URI,
+        "println(42);\nfn abort() -> ! { panic(\"stop\"); return; }\n",
+    );
+    let diagnostics = diagnostics["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.iter().filter(|d| d["severity"] == 2).count(), 1);
+    let hover = client.request("textDocument/hover", at(URI, 0, 9));
+    assert!(hover.to_string().contains("Int"), "{hover}");
+    assert!(
+        hover.to_string().contains("Coerced to `Display`"),
+        "{hover}"
+    );
+    let hover = client.request("textDocument/hover", at(URI, 0, 2));
+    assert!(hover.to_string().contains("...Display"), "{hover}");
+    client.close();
+}
+
+#[test]
 fn hover_shows_source_class_fields_and_methods() {
     let mut client = Client::new();
     client.open(

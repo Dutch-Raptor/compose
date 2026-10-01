@@ -1,0 +1,180 @@
+//! File-buffer lifecycle for the shared project source service. Semantic linking
+//! is a later layer; non-file documents retain their existing virtual identities.
+use compose_project::SourceStore;
+use lsp_types::Uri;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Default)]
+pub(crate) struct Workspace {
+    pub(crate) sources: SourceStore,
+    open_paths: HashMap<Uri, PathBuf>,
+}
+
+impl Workspace {
+    pub(crate) fn update(&mut self, uri: &Uri, text: &str) -> std::io::Result<()> {
+        // Remember the path across deletion/rename events while a buffer is open.
+        let path = self.open_paths.get(uri).cloned().or_else(|| file_path(uri));
+        if let Some(path) = path {
+            self.sources.set_overlay(&path, text.to_owned())?;
+            self.open_paths.insert(uri.clone(), path);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn close(&mut self, uri: &Uri) -> std::io::Result<()> {
+        if let Some(path) = self.open_paths.remove(uri) {
+            self.sources.close_overlay(&path)?;
+        }
+        Ok(())
+    }
+}
+
+/// URI escaping is not filesystem escaping: decode UTF-8 percent escapes but
+/// never form-url-decode `+`. Virtual/unsupported URIs must not trigger disk I/O.
+fn file_path(uri: &Uri) -> Option<PathBuf> {
+    let text = uri.as_str();
+    if !text.get(..5)?.eq_ignore_ascii_case("file:") {
+        return None;
+    }
+    let rest = &text[5..];
+    if rest.contains(['?', '#']) {
+        return None;
+    }
+    let (authority, path) = if let Some(rest) = rest.strip_prefix("//") {
+        let index = rest.find('/')?;
+        (&rest[..index], &rest[index..])
+    } else {
+        ("", rest)
+    };
+    if !path.starts_with('/') {
+        return None;
+    }
+    let mut decoded = Vec::new();
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = (*bytes.get(index + 1)? as char).to_digit(16)?;
+            let low = (*bytes.get(index + 2)? as char).to_digit(16)?;
+            decoded.push((high * 16 + low) as u8);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    let path = String::from_utf8(decoded).ok()?;
+    if path.contains('\0') {
+        return None;
+    }
+    let local = authority.is_empty() || authority.eq_ignore_ascii_case("localhost");
+    #[cfg(windows)]
+    {
+        if !local {
+            if authority.contains([':', '@', '%', '\\']) {
+                return None;
+            }
+            return Some(PathBuf::from(format!(
+                "\\\\{authority}{}",
+                path.replace('/', "\\")
+            )));
+        }
+        let path = if path.as_bytes().get(2) == Some(&b':') {
+            &path[1..]
+        } else {
+            &path
+        };
+        let path = PathBuf::from(path);
+        path.is_absolute().then_some(path)
+    }
+    #[cfg(not(windows))]
+    {
+        local.then(|| PathBuf::from(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_uris_never_access_filesystem() {
+        assert!(file_path(&"untitled:example".parse().unwrap()).is_none());
+        assert!(file_path(&"https://example.com/main.cmps".parse().unwrap()).is_none());
+        let mut workspace = Workspace::default();
+        workspace
+            .update(&"untitled:example".parse().unwrap(), "fn main() {}")
+            .unwrap();
+        assert_eq!(workspace.sources.revision(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_file_uris_decode_unicode_spaces_and_preserve_plus() {
+        let uri = "file:///C:/work/caf%C3%A9%20+%23.cmps".parse().unwrap();
+        assert_eq!(file_path(&uri), Some(PathBuf::from("C:/work/café +#.cmps")));
+        let uri = "file://localhost/C:/work/main.cmps".parse().unwrap();
+        assert_eq!(file_path(&uri), Some(PathBuf::from("C:/work/main.cmps")));
+        let uri = "file://server/share/main.cmps".parse().unwrap();
+        assert_eq!(
+            file_path(&uri),
+            Some(PathBuf::from(r"\\server\share\main.cmps"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_file_uris_decode_unicode_and_preserve_plus() {
+        let uri = "file:///work/caf%C3%A9%20+.cmps".parse().unwrap();
+        assert_eq!(file_path(&uri), Some(PathBuf::from("/work/café +.cmps")));
+    }
+
+    #[test]
+    fn queries_and_nul_paths_are_not_files() {
+        assert!(file_path(&"file:///work/main.cmps?query".parse().unwrap()).is_none());
+        assert!(file_path(&"file:///work/main.cmps#fragment".parse().unwrap()).is_none());
+        assert!(file_path(&"file:///work/%00.cmps".parse().unwrap()).is_none());
+        assert!(file_path(&"file:///work/%FF.cmps".parse().unwrap()).is_none());
+    }
+
+    #[test]
+    fn imported_buffer_updates_and_close_are_visible_to_shared_graphs() {
+        use compose_project::{ModuleGraph, Project};
+        let directory =
+            std::env::temp_dir().join(format!("compose-lsp-overlay-test-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let entry = directory.join("main.cmps");
+        let child = directory.join("child.cmps");
+        std::fs::write(&entry, "mod child; fn main() {}").unwrap();
+        std::fs::write(&child, "fn saved() {}").unwrap();
+        let raw = child.to_string_lossy().replace('\\', "/");
+        let path: String = raw
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() || b"/:._-".contains(&byte) {
+                    char::from(byte).to_string()
+                } else {
+                    format!("%{byte:02X}")
+                }
+            })
+            .collect();
+        #[cfg(windows)]
+        let uri: Uri = format!("file:///{path}").parse().unwrap();
+        #[cfg(not(windows))]
+        let uri: Uri = format!("file://{path}").parse().unwrap();
+        let project = Project::for_entry(&entry).unwrap();
+        let mut workspace = Workspace::default();
+        workspace.update(&uri, "fn unsaved() {}").unwrap();
+        let first = ModuleGraph::build(&project, &mut workspace.sources, &entry).unwrap();
+        assert_eq!(first.modules[1].source.text(), "fn unsaved() {}");
+        workspace.update(&uri, "fn edited() {}").unwrap();
+        let edited = ModuleGraph::build(&project, &mut workspace.sources, &entry).unwrap();
+        assert_eq!(edited.modules[1].source.text(), "fn edited() {}");
+        assert!(edited.modules[1].revision > first.modules[1].revision);
+        workspace.close(&uri).unwrap();
+        let closed = ModuleGraph::build(&project, &mut workspace.sources, &entry).unwrap();
+        assert_eq!(closed.modules[1].source.text(), "fn saved() {}");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

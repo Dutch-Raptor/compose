@@ -254,8 +254,29 @@ impl Document {
                 None,
             )
         };
-        let contents = match documentation {
-            Some(documentation) if !documentation.is_empty() => {
+        let coercion = report
+            .expression_ids
+            .get_expr_id(span)
+            .and_then(|expr| {
+                report
+                    .bodies
+                    .values()
+                    .find_map(|body| body.coercions.get(&expr))
+            })
+            .map(|(_, interface, _)| {
+                format!("\n\nCoerced to `{interface}` using its implementation.")
+            });
+        let contents = match (documentation, coercion) {
+            (documentation, Some(coercion)) => HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: format!(
+                    "```compose\n{value}\n```{coercion}{}",
+                    documentation
+                        .filter(|d| !d.is_empty())
+                        .map_or(String::new(), |d| format!("\n\n{d}"))
+                ),
+            }),
+            (Some(documentation), None) if !documentation.is_empty() => {
                 HoverContents::Markup(MarkupContent {
                     kind: MarkupKind::Markdown,
                     value: format!("```compose\n{value}\n```\n\n{documentation}"),
