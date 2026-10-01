@@ -1,25 +1,24 @@
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};
 use compose_library::diag::SourceResult;
-use compose_syntax::ast::CodeBlock;
+use compose_syntax::ast::{AstNode, CodeBlock};
 
 impl Eval for CodeBlock<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
         let flow = vm.flow.take();
         let mut result = Evaluated::unit();
 
-        let statements = self.statements();
-        let classes: Vec<_> = self.classes().collect();
-        let implementations: Vec<_> = self.implementations().collect();
+        let statements = compose_syntax::ast::code_statements(self.to_untyped());
 
         vm.in_lexical_scope(|vm| {
-            for class in classes {
-                super::eval_class_with_impls(class, vm, &implementations)?;
-            }
-            for statement in statements {
-                result = statement.eval(vm)?;
+            super::define_items(self.to_untyped(), vm)?;
+            for entry in statements {
+                result = entry.statement.eval(vm)?;
                 if vm.flow.is_some() {
                     break;
+                }
+                if entry.discarded {
+                    result = Evaluated::unit();
                 }
             }
             SourceResult::Ok(())
@@ -45,7 +44,7 @@ mod tests {
             let a = 4;
             let val = {
                 let a = 3;
-                a + 5;
+                a + 5
             };
             a + val;
         "#,
@@ -60,7 +59,7 @@ mod tests {
             r#"
             let a = 4;
             let val = {
-                a + 5;
+                a + 5
             };
             val;
         "#,

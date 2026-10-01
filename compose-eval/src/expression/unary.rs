@@ -51,12 +51,10 @@ impl Access for Unary<'_> {
 
 fn access_deref<'a>(unary: Unary, vm: &'a mut Machine) -> SourceResult<&'a mut Value> {
     let span = unary.span();
-    let expr = unary.expr();
-    let value_ref = expr.access(vm)?;
+    let value = unary.expr().eval(vm)?.value;
 
-    if let Value::Box(box_value) = value_ref {
-        let heap_ref = box_value.clone();
-        match heap_ref.get_mut(&mut vm.heap) {
+    if let Value::Box(box_value) = value {
+        match box_value.get_mut(&mut vm.heap) {
             Some(v) => Ok(v),
             None => bail!(span, "use after free. this is a bug"),
         }

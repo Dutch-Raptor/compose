@@ -1,0 +1,24 @@
+class Label { text: String }
+
+impl Display for Label {
+    fn display(self) -> String { self.text }
+}
+
+fn emit(...values: Display, suffix: String = "!") -> () {
+    println(values, suffix);
+}
+
+fn show<T>(value: T) -> () where T: Display {
+    println(value.display());
+}
+
+fn abort(message: Display) -> ! {
+    panic(message);
+}
+
+fn main() {
+    println(42, "items", true);
+    emit(1, "two", suffix: "done");
+    show(Label { text: "hello" });
+    assert(true, message: "checked assertions are ordinary calls");
+}

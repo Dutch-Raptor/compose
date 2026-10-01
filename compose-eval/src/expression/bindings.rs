@@ -2,7 +2,7 @@ use crate::Eval;
 use crate::evaluated::Evaluated;
 use crate::expression::pattern;
 use crate::expression::pattern::{PatternContext, PatternMatchResult};
-use crate::vm::{ErrorMode, Machine};
+use crate::vm::Machine;
 use compose_library::diag::{At, SourceResult, bail};
 use compose_library::foundations::scope::{BindingKind, Visibility};
 use compose_syntax::ast;
@@ -11,6 +11,9 @@ use compose_syntax::ast::AstNode;
 impl Eval for ast::Ident<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
         let span = self.span();
+        if let Some(value) = vm.linked_value(span) {
+            return Ok(Evaluated::new(value, false));
+        }
 
         let binding = vm.frames.top.scopes.get(&self).at(span)?;
 
@@ -42,12 +45,12 @@ impl<'a> Eval for ast::LetBinding<'a> {
             Visibility::Private
         };
 
-        let value = match init {
-            Some(expr) => {
-                vm.with_closure_capture_errors_mode(ErrorMode::Deferred, |vm| expr.eval(vm))?
-            }
+        let mut value = match init {
+            Some(expr) => expr.eval(vm)?,
             None => Evaluated::unit(),
         };
+        value.value =
+            super::coerce_annotation(value.value, self.type_annotation(), self.span(), vm)?;
 
         // handle control flow
         if vm.flow.is_some() {

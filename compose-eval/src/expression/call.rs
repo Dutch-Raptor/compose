@@ -1,5 +1,4 @@
 use crate::evaluated::Evaluated;
-use crate::vm::ErrorMode;
 use crate::{Eval, Machine};
 use compose_library::Value;
 use compose_library::diag::{At, SourceResult, Spanned, Trace, TracePoint, bail};
@@ -19,10 +18,20 @@ impl Eval for ast::FuncCall<'_> {
 
         let func = callee.value.cast::<Func>().at(callee_span)?;
 
-        func.call(vm, args).map(Evaluated::mutable).trace(
-            || TracePoint::Call(func.name().map(EcoString::from)),
-            self.span(),
-        )
+        func.call(vm, args)
+            .map_err(|mut errors| {
+                for error in errors.make_mut() {
+                    if error.span.is_detached() {
+                        error.span = self.span();
+                    }
+                }
+                errors
+            })
+            .map(Evaluated::mutable)
+            .trace(
+                || TracePoint::Call(func.name().map(EcoString::from)),
+                self.span(),
+            )
     }
 }
 
@@ -41,27 +50,62 @@ impl ast::FuncCall<'_> {
         field_access: &ast::FieldAccess,
         vm: &mut Machine,
     ) -> SourceResult<(Evaluated, Args)> {
+        let vm = &mut vm.temp_root_guard();
         let target_expr = field_access.target();
         let field = field_access.field();
 
         let target = target_expr.eval(vm)?;
+        vm.track_tmp_root(&target.value);
 
         let callee_binding = {
             let target_type = target.value.ty();
+            let selected_interface = vm
+                .interface_dispatch
+                .get(&field_access.span())
+                .or_else(|| vm.interface_dispatch.get(&field.span()));
+            let selected = selected_interface.and_then(|interface| {
+                vm.interface_witnesses
+                    .iter()
+                    .rev()
+                    .find(|(i, ty, _)| i == interface && ty == &target_type)
+                    .and_then(|(_, _, scope)| scope.get(field.as_str()))
+                    .cloned()
+            });
             let res = target_type.scope().try_get(&field);
 
-            match res {
-                Ok(binding) => binding.clone(),
-                Err(err) => {
-                    let value_scope = Value::scope();
-                    match value_scope.try_get(&field) {
-                        Ok(binding) => binding.clone(),
-                        Err(mut err2) => {
-                            err2.possible_misspellings.extend(err.possible_misspellings);
-                            return Err(err2.with_item(UnboundItem::FieldOrMethod(Some(
-                                target.value.ty().name().into(),
-                            ))))
-                            .at(field.span());
+            if let Some(binding) = selected {
+                binding
+            } else {
+                match res {
+                    Ok(binding) => binding.clone(),
+                    Err(err) => {
+                        let witnesses: Vec<_> = vm
+                            .interface_witnesses
+                            .iter()
+                            .filter(|(_, ty, _)| ty == &target_type)
+                            .filter_map(|(_, _, scope)| scope.get(field.as_str()).cloned())
+                            .collect();
+                        if witnesses.len() > 1 {
+                            bail!(
+                                field.span(),
+                                "ambiguous interface method `{}`",
+                                field.as_str()
+                            );
+                        }
+                        if let Some(binding) = witnesses.into_iter().next() {
+                            binding
+                        } else {
+                            let value_scope = Value::scope();
+                            match value_scope.try_get(&field) {
+                                Ok(binding) => binding.clone(),
+                                Err(mut err2) => {
+                                    err2.possible_misspellings.extend(err.possible_misspellings);
+                                    return Err(err2.with_item(UnboundItem::FieldOrMethod(Some(
+                                        target.value.ty().name().into(),
+                                    ))))
+                                    .at(field.span());
+                                }
+                            }
                         }
                     }
                 }
@@ -83,13 +127,19 @@ impl ast::FuncCall<'_> {
         }
 
         let mut args = self.args().eval(vm)?;
-        args.insert(0, target_expr.span(), target.value);
+        let receiver = match target.value {
+            Value::Interface(v) => v.value,
+            value => value,
+        };
+        args.insert(0, target_expr.span(), receiver);
 
         Ok((Evaluated::new(callee, target.mutable), args))
     }
 
     fn eval_regular_call(&self, vm: &mut Machine) -> SourceResult<(Evaluated, Args)> {
+        let vm = &mut vm.temp_root_guard();
         let callee = self.callee().eval(vm)?;
+        vm.track_tmp_root(&callee.value);
         let args = self.args().eval(vm)?.spanned(self.span());
         Ok((callee, args))
     }
@@ -112,32 +162,28 @@ fn err_call_associated_function_as_method<T>(
 #[extension(trait EvalArgs)]
 impl ast::Args<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Args> {
+        let vm = &mut vm.temp_root_guard();
         let mut items = EcoVec::with_capacity(self.items().count());
 
-        // If we are within a let binding, function args cannot refer to the let binding,
-        // So there is no need to defer these errors
-        vm.with_closure_capture_errors_mode(ErrorMode::Immediate, |vm| {
-            for arg in self.items() {
-                let span = arg.span();
-                match arg {
-                    ast::Arg::Pos(expr) => {
-                        let evaluated = expr.eval(vm)?;
-                        items.push(Arg {
-                            span,
-                            name: None,
-                            value: Spanned::new(evaluated.value, expr.span()),
-                        });
-                    }
-                    ast::Arg::Named(named) => items.push(Arg {
+        for arg in self.items() {
+            let span = arg.span();
+            match arg {
+                ast::Arg::Pos(expr) => {
+                    let evaluated = expr.eval(vm)?;
+                    items.push(Arg {
                         span,
-                        name: Some(named.name().get().into()),
-                        value: Spanned::new(named.expr().eval(vm)?.value, named.expr().span()),
-                    }),
+                        name: None,
+                        value: Spanned::new(evaluated.value, expr.span()),
+                    });
                 }
+                ast::Arg::Named(named) => items.push(Arg {
+                    span,
+                    name: Some(named.name().get().into()),
+                    value: Spanned::new(named.expr().eval(vm)?.value, named.expr().span()),
+                }),
             }
-
-            Ok(())
-        })?;
+            vm.track_tmp_root(&items.last().expect("evaluated argument").value.value);
+        }
 
         // Do not assign a span here, we want to assign the span at the callsite (the whole call)
         Ok(Args {

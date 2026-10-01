@@ -4,145 +4,65 @@ use crate::expression::pattern::{PatternContext, PatternMatchResult, destructure
 use crate::vm::{FlowEvent, TrackedContainer};
 use crate::{Eval, Machine};
 use compose_library::Value;
-use compose_library::diag::{IntoSourceDiagnostic, SourceResult, Spanned, bail, error};
+use compose_library::diag::{IntoSourceDiagnostic, SourceResult, Spanned, bail};
 use compose_library::foundations::args::Args;
 use compose_library::foundations::cast::IntoValue;
-use compose_library::foundations::scope::{
-    Binding, BindingKind, Scope, VariableAccessError, Visibility,
-};
+use compose_library::foundations::scope::{Binding, BindingKind, Scope, Visibility};
 use compose_library::foundations::types::Func;
 use compose_library::foundations::types::func::{Closure, FuncType};
 use compose_syntax::ast::{AstNode, Expr, Ident, Param, ParamKind, Pattern};
 use compose_syntax::{Label, ast};
-use ecow::EcoVec;
+use ecow::eco_vec;
 
 impl Eval for ast::Lambda<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
         let vm = &mut vm.temp_root_guard();
 
-        let mut defaults = Vec::new();
-        for param in self.params().children() {
-            if let ParamKind::Named(named) = param.kind() {
-                defaults.push(named.expr().eval(vm)?.value);
-            }
-        }
-
-        let captured = {
-            let mut errors = EcoVec::new();
-            let mut scope = Scope::new_lexical();
-            for capture in self.captures().children() {
-                let span = capture.binding().span();
-                let name = capture.binding().get();
-                let binding = match vm.get(&capture.binding()).cloned() {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let VariableAccessError::Unbound(unbound) = e else {
-                            errors.push(e.into_source_diagnostic(span));
-                            continue;
-                        };
-
-                        let mut err = error!(
-                            span, "unknown variable `{name}` in closure capture list";
-                            label_message: "variable `{name}` is not defined in the outer scope and cannot be captured";
-                        );
-                        if let Some(msg) = unbound.misspellings_hint_message() {
-                            err.hint(msg);
-                        }
-                        errors.push(err);
-
-                        continue;
-                    }
-                };
-
-                let value = match validate_capture(capture, &binding, vm) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        errors.extend(e.into_iter());
-                        continue;
-                    }
-                };
-
-                scope.bind(
-                    name.clone(),
-                    Binding::new(value.clone(), span).with_kind(match capture.is_mut() {
-                        true => BindingKind::Mutable,
-                        false => BindingKind::Immutable { first_assign: None },
-                    }),
-                );
-            }
-
-            if !errors.is_empty() {
-                return Err(errors);
-            }
-
-            scope
-        };
-
-        let unresolved_captures = {
+        let captures = {
             let mut visitor = CapturesVisitor::new(
                 &vm.frames.top.scopes,
                 Some(vm.engine.world.library()),
-                &captured,
+                &Scope::new_lexical(),
             );
+            visitor.ignore_linked(&vm.linked_symbols);
             visitor.visit_lambda(self);
             visitor.finish()
         };
 
+        // Captures are immutable binding snapshots. Cloning a value preserves the
+        // identity of reference-like values such as boxes and class instances.
+        let mut captured = Scope::new_lexical();
+        for (name, span) in captures {
+            let binding = vm
+                .get(&name)
+                .map_err(|error| eco_vec![error.into_source_diagnostic(span)])?
+                .clone();
+            let value = binding.read_checked(span, vm.sink_mut()).clone();
+            captured.bind(
+                name,
+                Binding::new(value, span).with_kind(BindingKind::Immutable { first_assign: None }),
+            );
+        }
+
         let closure = Closure {
             name: None,
             node: self.to_untyped().clone(),
-            defaults,
+            declarations: Vec::new(),
             num_pos_params: self
                 .params()
                 .children()
                 .filter(|p| matches!(p.kind(), ast::ParamKind::Pos(_)))
                 .count(),
             captured,
-            unresolved_captures,
             func_type: FuncType::Method,
             owner: None,
         };
-
-        if !vm.context.closure_capture.should_defer() {
-            closure.resolve_captures()?
-        }
 
         Ok(Func::from(closure)
             .into_value()
             .spanned(self.span())
             .mutable())
     }
-}
-
-fn validate_capture<'a>(
-    capture: ast::Capture,
-    binding: &'a Binding,
-    vm: &mut Machine,
-) -> SourceResult<&'a Value> {
-    let span = capture.binding().span();
-    let name = capture.binding().get();
-    if capture.is_mut() && capture.is_ref() && !binding.kind().is_mut() {
-        bail!(
-            capture.span(), "cannot capture variable `{name}` as `ref mut` because it is not declared as mutable";
-            label_message: "capture is declared as a mutable reference";
-            label: Label::secondary(binding.span(), "was defined as immutable here");
-            note: "captured mutable references must match the mutability of the original declaration";
-            hint: "declare the variable as mutable: `let mut {name} = ...`";
-            hint: "or remove `mut` from the capture: `|ref {name}, ...|";
-        );
-    }
-
-    let value = binding.read_checked(span, vm.sink_mut());
-
-    if capture.is_ref() && !value.is_box() {
-        bail!(
-            span, "cannot capture non reference type by reference";
-            label_message: "this captures by reference";
-            note: "only boxed values can be captured by reference"
-        );
-    }
-
-    Ok(value)
 }
 
 fn define(
@@ -196,11 +116,36 @@ pub fn eval_lambda(closure: &Closure, vm: &mut Machine, args: Args) -> SourceRes
                 item.body().statements().collect(),
             )
         };
-    let owner = closure
-        .owner
-        .as_deref()
-        .and_then(|name| vm.get(name).ok())
-        .map(|binding| binding.read().clone());
+    let owner = vm.linked_owner(closure.node.span()).or_else(|| {
+        closure
+            .owner
+            .as_deref()
+            .and_then(|name| vm.get(name).ok())
+            .map(|binding| binding.read().clone())
+    });
+    let parameters: Vec<_> = params
+        .iter()
+        .map(|p| {
+            let name = p.name().map(|name| name.as_str().to_owned());
+            match p.kind() {
+                ParamKind::Named(_) => {
+                    compose_typeinfo::FunctionParameter::optional(name.expect("named"), ())
+                }
+                _ if p.is_variadic() => compose_typeinfo::FunctionParameter::variadic(name, ()),
+                _ => compose_typeinfo::FunctionParameter::new(name, ()),
+            }
+        })
+        .collect();
+    if let Err(message) = compose_typeinfo::semantic::match_arguments(
+        &parameters,
+        &args
+            .items
+            .iter()
+            .map(|arg| arg.name.clone())
+            .collect::<Vec<_>>(),
+    ) {
+        bail!(args.span, "{message}");
+    }
 
     // Make sure a gc round is aware that the args are reachable
     vm.track_tmp_root(&args);
@@ -227,17 +172,49 @@ pub fn eval_lambda(closure: &Closure, vm: &mut Machine, args: Args) -> SourceRes
                 );
             }
 
-            let mut defaults = closure.defaults.iter();
-            for p in params {
+            define_functions(&closure.declarations, vm)?;
+            // Evaluate defaults before introducing any of this callable's parameters.
+            let mut values = Vec::new();
+            for p in &params {
+                let mut value = if p.is_variadic() {
+                    let elements: Vec<Value> = args.all()?;
+                    let elements = elements
+                        .into_iter()
+                        .map(|v| super::coerce_annotation(v, p.type_annotation(), p.span(), vm))
+                        .collect::<SourceResult<Vec<_>>>()?;
+                    Spanned::new(
+                        Value::Vec(compose_library::foundations::types::VecValue::from(
+                            &mut vm.heap,
+                            elements,
+                        )),
+                        p.span(),
+                    )
+                } else if let ParamKind::Named(named) = p.kind() {
+                    match args.named::<Spanned<Value>>(named.name().as_str())? {
+                        Some(value) => value,
+                        None => Spanned::new(named.expr().eval(vm)?.value, named.expr().span()),
+                    }
+                } else {
+                    args.expect::<Spanned<Value>>(
+                        p.name().map_or("parameter", |name| name.as_str()),
+                    )?
+                };
+                if !p.is_variadic() {
+                    value.value =
+                        super::coerce_annotation(value.value, p.type_annotation(), value.span, vm)?;
+                }
+                vm.track_tmp_root(&value.value);
+                values.push(value);
+            }
+            args.finish()?;
+            for (p, value) in params.into_iter().zip(values) {
                 match p.kind() {
                     ast::ParamKind::Pos(pattern) => match pattern {
                         Pattern::Single(Expr::Ident(ident)) => {
-                            define(vm, ident, args.expect(&ident)?, p)?;
+                            define(vm, ident, value, p)?;
                         }
                         pattern => {
-                            let Some(v) = args.eat()? else {
-                                bail!(pattern.span(), "missing argument for this parameter");
-                            };
+                            let v = value.value;
                             let binding_kind = match p.is_mut() {
                                 false => BindingKind::Param,
                                 true => BindingKind::ParamMut,
@@ -258,27 +235,40 @@ pub fn eval_lambda(closure: &Closure, vm: &mut Machine, args: Args) -> SourceRes
                     },
                     ast::ParamKind::Named(named) => {
                         let name = named.name();
-                        let default = defaults.next().unwrap();
-                        let value = args
-                            .named(&name)?
-                            .unwrap_or_else(|| Spanned::new(default.clone(), named.expr().span()));
                         define(vm, name, value, p)?;
                     }
                 }
             }
 
             // Ensure all args have been used
-            args.finish()?;
-
             let mut output = Value::unit();
-            for statement in statements {
+            let body_node = closure
+                .node
+                .cast::<ast::FnItem>()
+                .map(|item| item.body().to_untyped())
+                .unwrap_or(&closure.node);
+            super::define_items(body_node, vm)?;
+            let discarded: Vec<_> = ast::code_statements(body_node)
+                .iter()
+                .map(|entry| entry.discarded)
+                .collect();
+            for (index, statement) in statements.into_iter().enumerate() {
                 output = statement.eval(vm)?.value;
                 match &vm.flow {
                     None => {}
                     Some(FlowEvent::Return(_, Some(explicit))) => {
                         let explicit = explicit.clone();
                         vm.flow = None;
-                        return Ok(explicit);
+                        let annotation = closure
+                            .node
+                            .cast::<ast::FnItem>()
+                            .and_then(|item| item.return_type());
+                        return super::coerce_annotation(
+                            explicit,
+                            annotation,
+                            closure.node.span(),
+                            vm,
+                        );
                     }
                     Some(FlowEvent::Return(_, None)) => {
                         vm.flow = None;
@@ -286,15 +276,73 @@ pub fn eval_lambda(closure: &Closure, vm: &mut Machine, args: Args) -> SourceRes
                     }
                     Some(other) => bail!(other.forbidden()),
                 }
+                if discarded.get(index).copied().unwrap_or(false) {
+                    output = Value::unit();
+                }
             }
 
-            SourceResult::Ok(output)
+            let annotation = closure
+                .node
+                .cast::<ast::FnItem>()
+                .and_then(|item| item.return_type());
+            super::coerce_annotation(output, annotation, closure.node.span(), vm)
         })
         .track_tmp_root(vm);
 
     vm.maybe_gc();
 
     result
+}
+
+pub(crate) fn define_functions(
+    nodes: &[compose_syntax::SyntaxNode],
+    vm: &mut Machine,
+) -> SourceResult<()> {
+    let sibling_names: std::collections::HashSet<_> = nodes
+        .iter()
+        .filter_map(|node| node.cast::<ast::FnItem>())
+        .map(|item| item.name().get().clone())
+        .collect();
+    let mut captured = Scope::new_lexical();
+    for scope in &vm.frames.top.scopes.stack {
+        for (name, binding) in scope.bindings() {
+            if !sibling_names.contains(name)
+                && matches!(binding.read(), Value::Type(_) | Value::Func(_))
+            {
+                captured.bind(name.clone(), binding.clone());
+            }
+        }
+    }
+    for node in nodes {
+        let Some(item) = node.cast::<ast::FnItem>() else {
+            continue;
+        };
+        let name = item.name();
+        let closure = Closure {
+            node: node.clone(),
+            declarations: nodes.to_vec(),
+            num_pos_params: item
+                .params()
+                .children()
+                .filter(|p| matches!(p.kind(), ParamKind::Pos(_)) && !p.is_variadic())
+                .count(),
+            name: Some(Spanned::new(name.get().clone(), name.span())),
+            captured: captured.clone(),
+            func_type: FuncType::Associated,
+            owner: None,
+        };
+        vm.bind(
+            name.get().clone(),
+            Binding::new(Func::from(closure), name.span())
+                .with_kind(BindingKind::Constant)
+                .with_visibility(if item.is_public() {
+                    Visibility::Public
+                } else {
+                    Visibility::Private
+                }),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -306,17 +354,26 @@ mod tests {
         assert_eval(
             r#"
             let a = 10;
-            let f = { |a| => a + 1 };
+            let f = { => a + 1 };
             assert::eq(f(), 11);
         "#,
         );
 
         assert_eval(
             r#"
+            let mut value = 1;
+            let snapshot = { => value };
+            value = 2;
+            assert::eq(snapshot(), 1);
+        "#,
+        );
+
+        assert_eval(
+            r#"
             let mut a = box::new(5);
-            let f = { |ref mut a| =>
+            let f = { =>
                 *a += 1;
-                *a;
+                *a
             };
             assert::eq(f(), 6);
         "#,
@@ -326,7 +383,7 @@ mod tests {
             r#"
             let a = 2;
             let b = 3;
-            let f = { |a, b| => a * b };
+            let f = { => a * b };
             assert::eq(f(), 6);
         "#,
         );
@@ -335,8 +392,8 @@ mod tests {
             r#"
             let mut name = box::new("Alice");
             let age = 30;
-            let show = { |ref name, age| =>
-                "Name: " + *name + ", Age: " + age.to_string();
+            let show = { =>
+                "Name: " + *name + ", Age: " + age.to_string()
             };
             assert::eq(show(), "Name: Alice, Age: 30");
             *name = "Bob";

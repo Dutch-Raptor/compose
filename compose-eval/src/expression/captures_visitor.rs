@@ -15,6 +15,7 @@ pub struct CapturesVisitor<'a> {
     internal: Scopes<'a>,
     /// The variables that are captured.
     captures: HashMap<EcoString, Span>,
+    linked: std::collections::HashSet<Span>,
 }
 
 impl<'a> CapturesVisitor<'a> {
@@ -23,6 +24,7 @@ impl<'a> CapturesVisitor<'a> {
             external,
             internal: Scopes::new(library),
             captures: HashMap::new(),
+            linked: Default::default(),
         };
 
         for (k, v) in existing.bindings() {
@@ -34,7 +36,15 @@ impl<'a> CapturesVisitor<'a> {
 
         visitor
     }
+    pub(crate) fn ignore_linked(&mut self, symbols: &HashMap<Span, compose_resolve::SymbolId>) {
+        self.linked.extend(symbols.keys().copied());
+    }
     pub(crate) fn visit_lambda(&mut self, closure: ast::Lambda<'a>) {
+        for param in closure.params().children() {
+            if let ParamKind::Named(named) = param.kind() {
+                self.visit_expr(named.expr());
+            }
+        }
         for param in closure.params().children() {
             match param.kind() {
                 ParamKind::Pos(pat) => {
@@ -46,10 +56,6 @@ impl<'a> CapturesVisitor<'a> {
                     self.bind(named.name());
                 }
             }
-        }
-
-        for capture in closure.captures().children() {
-            self.bind(capture.binding());
         }
 
         for statement in closure.statements() {
@@ -99,6 +105,9 @@ impl<'a> CapturesVisitor<'a> {
     }
 
     fn visit_expr(&mut self, expr: Expr<'a>) {
+        if self.linked.contains(&expr.span()) {
+            return;
+        }
         match expr {
             Expr::Ident(ident) => self.capture(ident),
             Expr::CodeBlock(block) => self.visit_code_block(block),
@@ -112,14 +121,24 @@ impl<'a> CapturesVisitor<'a> {
                     }
                 }
 
-                for capture in closure.captures().children() {
-                    self.capture(capture.binding());
+                // A nested lambda may need a value that is only available through
+                // this lambda. Walk it in its own lexical scope so those transitive
+                // dependencies are captured without leaking its locals.
+                self.internal.enter_lexical();
+                for param in closure.params().children() {
+                    match param.kind() {
+                        ParamKind::Pos(pattern) => {
+                            for ident in pattern.bindings() {
+                                self.bind(ident);
+                            }
+                        }
+                        ParamKind::Named(named) => self.bind(named.name()),
+                    }
                 }
-
-                // NOTE: For now we do not try to analyse the body of the closure.
-                // This is because the closure might try to recursively call itself
-                // and in simple ast walking, that is really hard to resolve correctly.
-                // Any capture errors in the body will be caught when the outer body is evaluated.
+                for statement in closure.statements() {
+                    self.visit_statement(statement);
+                }
+                self.internal.exit_lexical();
             }
             Expr::ForLoop(for_loop) => {
                 // Created in outer scope
@@ -234,6 +253,7 @@ impl<'a> CapturesVisitor<'a> {
                 self.internal.exit_flow();
             }
             Expr::ClassLiteral(literal) => {
+                self.visit_expr(literal.target());
                 for field in literal.fields() {
                     self.visit_expr(field.value());
                 }
@@ -377,28 +397,26 @@ mod tests {
     }
 
     #[test]
-    fn closure_definition_does_not_capture_from_body() {
-        test("let f = { => x + y; }", &[]);
+    fn closure_definition_captures_transitive_dependencies() {
+        test("let f = { => x + y; }", &["x", "y"]);
     }
 
     #[test]
-    fn closure_with_capture_list_captures_explicit_names() {
-        test("let f = { |x| => x + y; }", &["x"]);
-    }
-
-    #[test]
-    fn closure_body_referencing_outer_name_does_not_force_capture() {
-        test("let f = { |x| => f(); }", &["x"]);
+    fn nested_closure_captures_external_names_transitively() {
+        test("let f = { => { => x + y; }; }", &["x", "y"]);
     }
 
     #[test]
     fn closure_does_not_capture_positional_parameters() {
-        test("let f = { x, y, z => f(); }", &[]);
+        test("let f = { x, y, z => f(); }", &["f"]);
     }
 
     #[test]
     fn closure_with_named_parameters_captures_default_values() {
-        test("let f = { x = x, y = y, z = z => f(); }", &["x", "y", "z"]);
+        test(
+            "let f = { x = x, y = y, z = z => f(); }",
+            &["f", "x", "y", "z"],
+        );
     }
 
     #[test]

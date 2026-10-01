@@ -25,14 +25,86 @@ use std::fmt::Debug;
 use std::ops::DerefMut;
 
 pub struct Machine<'a> {
+    pub(crate) linked_symbols: std::collections::HashMap<Span, compose_resolve::SymbolId>,
+    pub(crate) linked_values: std::collections::HashMap<compose_resolve::SymbolId, Value>,
+    pub(crate) linked_names: std::collections::HashMap<Span, String>,
+    pub(crate) linked_owners: std::collections::HashMap<Span, compose_resolve::SymbolId>,
+    pub(crate) program_mode: bool,
+    pub coercions: std::collections::HashMap<Span, String>,
+    pub interface_dispatch: std::collections::HashMap<Span, String>,
+    pub interface_specs: std::collections::HashMap<String, Vec<String>>,
+    pub interface_witnesses: Vec<(
+        String,
+        compose_library::foundations::types::Type,
+        compose_library::foundations::scope::Scope,
+    )>,
     pub frames: StackFrames<'a>,
     pub flow: Option<FlowEvent>,
     pub engine: Engine<'a>,
-    pub context: EvalContext,
     pub heap: Heap,
 }
 
 impl<'a> Vm<'a> for Machine<'a> {
+    fn coerce_interface(
+        &mut self,
+        value: Value,
+        interface: &str,
+        span: Span,
+    ) -> SourceResult<Value> {
+        if let Value::Interface(existing) = &value {
+            if existing.ty.name() == interface {
+                return Ok(value);
+            }
+            return Err(ecow::eco_vec![compose_library::diag::error!(
+                span,
+                "cross-interface coercion is not supported"
+            )]);
+        }
+        let target = value.ty();
+        let scope = if let Some((_, _, scope)) = self
+            .interface_witnesses
+            .iter()
+            .rev()
+            .find(|(i, t, _)| i == interface && t == &target)
+        {
+            scope.clone()
+        } else if interface == "Display"
+            && matches!(
+                &value,
+                Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Unit(_) | Value::Vec(_)
+            )
+        {
+            if let Value::Vec(vector) = &value {
+                let values = vector.heap_ref().get_unwrap(&self.heap).to_vec();
+                for value in values {
+                    self.coerce_interface(value, "Display", span)?;
+                }
+            }
+            let mut scope = compose_library::foundations::scope::Scope::new_lexical();
+            use compose_library::foundations::scope::NativeScope;
+            scope.bind(
+                "display".into(),
+                Value::scope()
+                    .get("display")
+                    .expect("native display method")
+                    .clone(),
+            );
+            scope
+        } else {
+            return Err(ecow::eco_vec![compose_library::diag::error!(
+                span,
+                "{target} does not implement {interface}"
+            )]);
+        };
+        let ty = compose_library::foundations::types::Type::class_with_scope(
+            interface.into(),
+            vec![],
+            scope,
+        );
+        Ok(Value::Interface(Box::new(
+            compose_library::foundations::value::InterfaceValue { value, ty },
+        )))
+    }
     fn heap(&self) -> &Heap {
         &self.heap
     }
@@ -49,9 +121,43 @@ impl<'a> Vm<'a> for Machine<'a> {
         &mut self.engine
     }
 
-    fn call_func(&mut self, func: &Func, args: Args) -> SourceResult<Value> {
+    fn call_func(&mut self, func: &Func, mut args: Args) -> SourceResult<Value> {
+        args.validate()?;
+        if let FuncKind::Native(native) = &func.kind {
+            if let Some(signature) = native.signature() {
+                let names = args
+                    .items
+                    .iter()
+                    .map(|a| a.name.clone())
+                    .collect::<Vec<_>>();
+                let matched =
+                    compose_typeinfo::semantic::match_arguments(&signature.parameters, &names)
+                        .map_err(|message| {
+                            ecow::eco_vec![compose_library::diag::error!(args.span, "{message}")]
+                        })?;
+                for (argument, index) in args.items.make_mut().iter_mut().zip(matched) {
+                    if let compose_typeinfo::TypeExpr::App(interface, arguments) =
+                        &signature.parameters[index].ty
+                    {
+                        if arguments.is_empty()
+                            && self.interface_specs.contains_key(&interface.to_string())
+                        {
+                            argument.value.value = self.coerce_interface(
+                                argument.value.value.clone(),
+                                &interface.to_string(),
+                                argument.value.span,
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
         match &func.kind {
-            FuncKind::Native(native) => native.call(self, args),
+            FuncKind::Native(native) => self.temp_root_scope(|vm| {
+                vm.track_tmp_root(func);
+                vm.track_tmp_root(&args);
+                native.call(vm, args)
+            }),
             FuncKind::Closure(closure) => eval_lambda(closure, self, args),
         }
     }
@@ -60,13 +166,24 @@ impl<'a> Vm<'a> for Machine<'a> {
 impl<'a> Machine<'a> {
     pub fn new(world: &'a dyn World) -> Self {
         Self {
+            linked_symbols: Default::default(),
+            linked_values: Default::default(),
+            linked_names: Default::default(),
+            linked_owners: Default::default(),
+            program_mode: false,
+            coercions: std::collections::HashMap::new(),
+            interface_dispatch: std::collections::HashMap::new(),
+            interface_specs: std::collections::HashMap::from([(
+                "Display".into(),
+                vec!["display".into()],
+            )]),
+            interface_witnesses: Vec::new(),
             frames: StackFrames::new(Some(world.library())),
             flow: None,
             engine: Engine {
                 sink: Sink::default(),
                 world,
             },
-            context: Default::default(),
             heap: Heap::new(),
         }
     }
@@ -83,6 +200,8 @@ impl<'a> Machine<'a> {
 
     pub fn maybe_gc(&mut self) {
         let roots = VmRoots {
+            linked: &self.linked_values,
+            witnesses: &self.interface_witnesses,
             frames: &self.frames,
             flow: &self.flow,
         };
@@ -303,23 +422,28 @@ impl<'a> Machine<'a> {
         self.scopes().get(name)
     }
 
-    pub fn get_mut(&mut self, name: &str) -> Result<&mut Binding, VariableAccessError> {
-        self.scopes_mut().get_mut(name)
+    pub(crate) fn linked_value(&self, span: Span) -> Option<Value> {
+        if !self.program_mode {
+            return None;
+        }
+        self.linked_symbols
+            .get(&span)
+            .and_then(|id| self.linked_values.get(id))
+            .cloned()
     }
 
-    /// Run f with closure capture errors deferred.
-    ///
-    /// This makes the caller responsible for either handling or emitting the unresolved errors.
-    pub fn with_closure_capture_errors_mode<T>(
-        &mut self,
-        mode: ErrorMode,
-        f: impl FnOnce(&mut Machine) -> SourceResult<T>,
-    ) -> SourceResult<T> {
-        let old = self.context.closure_capture;
-        self.context.closure_capture = mode;
-        let result = f(self);
-        self.context.closure_capture = old;
-        result
+    pub(crate) fn linked_owner(&self, span: Span) -> Option<Value> {
+        if !self.program_mode {
+            return None;
+        }
+        self.linked_owners
+            .get(&span)
+            .and_then(|id| self.linked_values.get(id))
+            .cloned()
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Result<&mut Binding, VariableAccessError> {
+        self.scopes_mut().get_mut(name)
     }
 }
 
@@ -371,35 +495,28 @@ impl FlowEvent {
 
 #[derive(Debug)]
 pub struct VmRoots<'a> {
+    pub linked: &'a std::collections::HashMap<compose_resolve::SymbolId, Value>,
+    pub witnesses: &'a [(
+        String,
+        compose_library::foundations::types::Type,
+        compose_library::foundations::scope::Scope,
+    )],
     pub frames: &'a StackFrames<'a>,
     pub flow: &'a Option<FlowEvent>,
 }
 
 impl Trace for VmRoots<'_> {
     fn visit_refs(&self, f: &mut dyn FnMut(UntypedRef)) {
+        for value in self.linked.values() {
+            value.visit_refs(f);
+        }
         self.frames.visit_refs(f);
+        for (_, _, scope) in self.witnesses {
+            scope.visit_refs(f);
+        }
         if let Some(flow) = self.flow {
             flow.visit_refs(f);
         }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct EvalContext {
-    pub closure_capture: ErrorMode,
-}
-
-/// Whether to defer an error or immediately emit it
-#[derive(Debug, Clone, Copy, Default)]
-pub enum ErrorMode {
-    #[default]
-    Immediate,
-    Deferred,
-}
-
-impl ErrorMode {
-    pub fn should_defer(&self) -> bool {
-        matches!(self, Self::Deferred)
     }
 }
 

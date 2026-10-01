@@ -20,6 +20,10 @@ mod flow_variables;
 #[cfg(test)]
 mod iterators;
 #[cfg(test)]
+mod module_foundations;
+#[cfg(test)]
+mod output_callables;
+#[cfg(test)]
 mod snippets;
 
 pub struct TestWorld {
@@ -35,7 +39,7 @@ impl Clone for TestWorld {
             sources: Mutex::new(self.sources.lock().unwrap().clone()),
             entrypoint: self.entrypoint,
             library: self.library.clone(),
-            stdout: Mutex::new(String::new()),
+            stdout: Mutex::new(self.stdout.lock().unwrap().clone()),
         }
     }
 }

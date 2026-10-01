@@ -44,10 +44,10 @@ fn closure_recursion() {
         // Recursively clamps a value to <= 0;
         let no_pos = { v =>
             if (v > 0) {
-                no_pos(v - 1);
+                no_pos(v - 1)
             } else {
-                v;
-            };
+                v
+            }
         };
 
         assert::eq(no_pos(5), 0);
@@ -62,10 +62,10 @@ fn closure_recursion_2() {
     let input = r#"
         let fact = { n  =>
             if (n == 0) {
-                1;
+                1
             } else {
-                n * fact(n - 1);
-            };
+                n * fact(n - 1)
+            }
         };
         
         assert::eq(fact(5), 120);
@@ -79,11 +79,11 @@ fn closure_capturing() {
     let input = r#"
         let create_counter = { from = 0 =>
             let mut cur = box::new(from);
-            { |ref mut cur| =>
+            { =>
                 let ret = *cur;
                 *cur += 1;
-                ret;
-            };
+                ret
+            }
         };
 
         let counter = create_counter(from: 3);

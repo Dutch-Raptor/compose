@@ -7,6 +7,7 @@ The Compose Interpreter
 mod access;
 mod evaluated;
 mod expression;
+mod program;
 mod statement;
 pub mod test;
 mod vm;
@@ -17,6 +18,7 @@ use compose_library::{Value, Vm};
 use compose_syntax::{Source, Span};
 use ecow::{EcoVec, eco_vec};
 pub use evaluated::Evaluated;
+pub use program::eval_program;
 use std::cmp::min;
 use std::ops::Range;
 
@@ -177,6 +179,23 @@ pub fn eval_source_range(
 ) -> Warned<SourceResult<Value>> {
     let mut result = Value::unit();
 
+    // Consume portable checker decisions without requiring legacy runtime-only
+    // programs to pass static checking. No inference variables enter the VM.
+    if let Ok(report) = compose_types::check_file(vm.engine.world) {
+        for (expr, interface) in &report.interface_dispatch {
+            if let Some(span) = report.expression_ids.get_span(*expr) {
+                vm.interface_dispatch.insert(span, interface.to_string());
+            }
+        }
+        for body in report.bodies.values() {
+            for (expr, (_, interface, _)) in &body.coercions {
+                if let Some(span) = report.expression_ids.get_span(*expr) {
+                    vm.coercions.insert(span, interface.to_string());
+                }
+            }
+        }
+    }
+
     let nodes = source.root_node().to_children();
     let range_start = min(eval_range.start, nodes.len());
     let range_end = min(eval_range.end, nodes.len());
@@ -197,6 +216,11 @@ pub fn eval_source_range(
     if !errors.is_empty() {
         return Warned::new(Err(errors)).with_warnings(syntax_warnings);
     }
+    for node in nodes {
+        if let Err(error) = expression::reject_unlinked_items(node) {
+            return Warned::new(Err(error)).with_warnings(syntax_warnings);
+        }
+    }
 
     let implementations: Vec<_> = nodes
         .iter()
@@ -211,6 +235,17 @@ pub fn eval_source_range(
         }
     }
 
+    let functions: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.cast::<compose_syntax::ast::FnItem>().is_some())
+        .cloned()
+        .collect();
+    if let Err(err) = expression::define_functions(&functions, vm) {
+        return build_err(&syntax_warnings, vm, err);
+    }
+    if let Err(err) = expression::define_interfaces(nodes, vm) {
+        return build_err(&syntax_warnings, vm, err);
+    }
     for node in nodes {
         let Some(statement) = node.cast::<compose_syntax::ast::Statement>() else {
             continue;

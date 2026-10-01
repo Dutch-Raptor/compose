@@ -59,25 +59,20 @@ pub fn destructure_into_flow(
         value,
         PatternContext::FlowBinding,
         MatchPath::new(),
-        &mut |vm, expr, value| {
-            match expr {
-                Expr::Ident(ident) => {
-                    let name = ident.get();
-                    let spanned = value
-                        .named(Spanned::new(name.clone(), ident.span()))
-                        // Now that the names have been added, make sure any deferred errors are resolved
-                        .resolved()?;
+        &mut |vm, expr, value| match expr {
+            Expr::Ident(ident) => {
+                let name = ident.get();
+                let spanned = value.named(Spanned::new(name.clone(), ident.span()));
 
-                    vm.scopes_mut()
-                        .top_flow_mut()
-                        .expect("running in a flow")
-                        .try_bind(name.clone(), Binding::new(spanned, expr.span()))
-                        .at(expr.span())?;
+                vm.scopes_mut()
+                    .top_flow_mut()
+                    .expect("running in a flow")
+                    .try_bind(name.clone(), Binding::new(spanned, expr.span()))
+                    .at(expr.span())?;
 
-                    Ok(())
-                }
-                _ => bail!(expr.span(), "cannot destructure pattern",),
+                Ok(())
             }
+            _ => bail!(expr.span(), "cannot destructure pattern",),
         },
     )
 }
@@ -162,10 +157,7 @@ pub fn destructure_pattern(
         &mut |vm, expr, value| match expr {
             Expr::Ident(ident) => {
                 let name = ident.get().clone();
-                let spanned = value
-                    .named(Spanned::new(name, ident.span()))
-                    // Now that the names have been added, make sure any deferred errors are resolved
-                    .resolved()?;
+                let spanned = value.named(Spanned::new(name, ident.span()));
 
                 vm.define(ident, spanned, binding_kind, visibility)?;
 

@@ -27,10 +27,22 @@ pub(crate) fn eval_class_with_impls(
         .collect();
     let mut scope = Scope::new_lexical();
     for implementation in implementations {
-        if implementation.target().ident().as_str() != name.as_str() {
+        if implementation.interface().is_some() {
+            continue;
+        }
+        let target = implementation.target().ident();
+        let same = if vm.program_mode {
+            vm.linked_symbols.get(&target.span()) == vm.linked_symbols.get(&name.span())
+        } else {
+            target.as_str() == name.as_str()
+        };
+        if !same {
             continue;
         }
         for method in implementation.methods() {
+            if let Some(symbol) = vm.linked_symbols.get(&name.span()).copied() {
+                vm.linked_owners.insert(method.span(), symbol);
+            }
             let method_name = method.name();
             if scope.get(method_name.as_str()).is_some() {
                 bail!(
@@ -38,12 +50,6 @@ pub(crate) fn eval_class_with_impls(
                     "duplicate inherent member `{}`",
                     method_name.as_str()
                 )
-            }
-            let mut defaults = Vec::new();
-            for param in method.params().children() {
-                if let ParamKind::Named(named) = param.kind() {
-                    defaults.push(named.expr().eval(vm)?.value);
-                }
             }
             let receiver = method.params().children().next().is_some_and(|param| {
                 matches!(
@@ -58,14 +64,13 @@ pub(crate) fn eval_class_with_impls(
                     method_name.span(),
                 )),
                 node: method.to_untyped().clone(),
-                defaults,
+                declarations: Vec::new(),
                 num_pos_params: method
                     .params()
                     .children()
                     .filter(|param| matches!(param.kind(), ParamKind::Pos(_)))
                     .count(),
                 captured: Scope::new_lexical(),
-                unresolved_captures: HashMap::new(),
                 func_type: if receiver {
                     FuncType::Method
                 } else {
@@ -85,7 +90,11 @@ pub(crate) fn eval_class_with_impls(
             );
         }
     }
-    let ty = Type::class_with_scope(name.get().clone(), fields, scope);
+    let runtime_name = vm
+        .linked_names
+        .get(&name.span())
+        .map_or_else(|| name.get().clone(), |name| name.as_str().into());
+    let ty = Type::class_with_scope(runtime_name, fields, scope);
     vm.define(
         name,
         Value::Type(ty),

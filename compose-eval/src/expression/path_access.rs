@@ -1,15 +1,41 @@
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};
-use compose_library::diag::SourceResult;
+use compose_library::Value;
+use compose_library::diag::{SourceResult, bail};
 use compose_syntax::ast;
 use compose_syntax::ast::AstNode;
 
 impl Eval for ast::PathAccess<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
+        if let Some(value) = vm.linked_value(self.span()) {
+            return Ok(Evaluated::new(value, false));
+        }
         let target_expr = self.target();
         let member = self.member();
 
         let target = target_expr.eval(vm)?;
+
+        if let Value::Type(ty) = &target.value {
+            if ty.scope().get(member.as_str()).is_none() {
+                let candidates: Vec<_> = vm
+                    .interface_witnesses
+                    .iter()
+                    .filter(|(_, concrete, _)| concrete == ty)
+                    .filter_map(|(_, _, scope)| scope.get(member.as_str()).cloned())
+                    .collect();
+                if candidates.len() > 1 {
+                    bail!(
+                        member.span(),
+                        "ambiguous interface member `{}`",
+                        member.as_str()
+                    );
+                }
+                if let Some(binding) = candidates.into_iter().next() {
+                    let value = binding.read_checked(member.span(), vm.sink_mut()).clone();
+                    return Ok(target.with_value(value));
+                }
+            }
+        }
 
         let ctx = vm.syntax_ctx();
 
