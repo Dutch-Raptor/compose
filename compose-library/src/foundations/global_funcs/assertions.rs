@@ -6,7 +6,7 @@ use compose_library::{Value, Vm};
 use compose_macros::{func, scope};
 use ecow::EcoString;
 
-#[func(scope, runtime_only)]
+#[func(scope)]
 pub fn assert(cond: bool, #[named] message: Option<EcoString>) -> StrResult<()> {
     if !cond {
         match message {

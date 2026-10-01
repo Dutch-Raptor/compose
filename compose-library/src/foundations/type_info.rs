@@ -29,6 +29,62 @@ pub fn standard_type_info() -> TypeInfoRegistry {
     registry.set_vector(definition.identity.clone());
     registry.add_type("Vec", definition, ty);
     registry.add_type("String", Str::definition(), DeclaredType::Str);
+    let display = compose_typeinfo::semantic::display_identity();
+    let display_ty = DeclaredType::App(display.clone(), vec![]);
+    registry.add_type(
+        "Display",
+        compose_typeinfo::TypeDefinition {
+            identity: display.clone(),
+            parameters: vec![],
+            kind: compose_typeinfo::DefinitionKind::Interface,
+            methods: vec![compose_typeinfo::MethodDefinition {
+                name: "display".into(),
+                receiver: compose_typeinfo::Receiver::Shared,
+                signature: compose_typeinfo::CallableSignature::new(
+                    vec![],
+                    vec![compose_typeinfo::FunctionParameter::positional(
+                        display_ty.clone(),
+                    )],
+                    DeclaredType::Str,
+                ),
+            }],
+        },
+        display_ty,
+    );
+    for target in [
+        DeclaredType::Int,
+        DeclaredType::Bool,
+        DeclaredType::Str,
+        DeclaredType::Unit,
+    ] {
+        registry.add_implementation(compose_typeinfo::InterfaceImplementation {
+            interface: display.clone(),
+            target,
+            bounds: vec![],
+        });
+    }
+    let element = compose_typeinfo::SymbolId::fresh();
+    registry.add_implementation(compose_typeinfo::InterfaceImplementation {
+        interface: display.clone(),
+        target: DeclaredType::App(
+            VecValue::definition().identity,
+            vec![DeclaredType::Param(element)],
+        ),
+        bounds: vec![(DeclaredType::Param(element), display)],
+    });
+    use crate::foundations::global_funcs::{assert, panic, print, println};
+    use crate::foundations::types::func::NativeFunc;
+    for data in [
+        assert::data(),
+        panic::data(),
+        print::data(),
+        println::data(),
+    ] {
+        registry.add_function(
+            data.name,
+            data.signature().expect("checked output callable").clone(),
+        );
+    }
     registry
         .finish()
         .expect("standard-library declarations must be valid")

@@ -14,6 +14,24 @@ pub struct Args {
 }
 
 impl Args {
+    pub fn validate(&self) -> SourceResult<()> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut named = false;
+        for item in &self.items {
+            if let Some(name) = &item.name {
+                named = true;
+                if !seen.insert(name) {
+                    bail!(item.span, "duplicate named argument `{name}`");
+                }
+            } else if named {
+                bail!(
+                    item.span,
+                    "positional arguments must precede named arguments"
+                );
+            }
+        }
+        Ok(())
+    }
     pub fn new<T: IntoValue>(span: Span, items: impl IntoIterator<Item = T>) -> Self {
         let items = items
             .into_iter()
@@ -84,6 +102,7 @@ impl Args {
     where
         T: FromValue<Spanned<Value>>,
     {
+        self.validate()?;
         let mut found = None;
 
         for i in (0..self.items.len()).rev() {

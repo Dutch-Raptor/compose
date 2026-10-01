@@ -126,12 +126,6 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
         }
         return Ok(quote! { None });
     }
-    if func.params.iter().any(|p| p.variadic || p.named) {
-        bail!(
-            func.rust_name,
-            "named/variadic parameters require explicit runtime_only until supported by checking"
-        );
-    }
     let mut generics = Vec::new();
     let (params, ret) = if let Some(text) = &func.signature {
         let signature: ExplicitSignature = syn::parse_str(text)?;
@@ -156,7 +150,21 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
         (signature.params, signature.result)
     } else {
         let mut params: Vec<Type> = func.special.self_.iter().map(|p| p.ty.clone()).collect();
-        params.extend(func.params.iter().map(|p| p.ty.clone()));
+        for p in &func.params {
+            let ty = if let Some(interface) = &p.interface {
+                interface.clone()
+            } else if p.variadic || p.named {
+                let Type::Path(path) = &p.ty else {
+                    bail!(p.ty, "expected Vec or Option parameter");
+                };
+                first_generic_ty(path.path.segments.last().unwrap())
+                    .ok_or_else(|| syn::Error::new_spanned(&p.ty, "expected one element type"))?
+                    .clone()
+            } else {
+                p.ty.clone()
+            };
+            params.push(ty);
+        }
         (params, func.return_type.clone())
     };
     let declarations = generics
@@ -175,8 +183,16 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
     let params = params
         .iter()
         .zip(parameter_names.iter())
-        .map(|(ty, name)| {
+        .enumerate()
+        .map(|(index, (ty, name))| {
             let ty = ty_tokens(ty, &generics)?;
+            let mode = index.checked_sub(usize::from(method)).and_then(|index| func.params.get(index));
+            if mode.is_some_and(|p| p.named) {
+                return Ok(quote! { ::compose_typeinfo::FunctionParameter::optional(#name.to_string(), #ty) });
+            }
+            if mode.is_some_and(|p| p.variadic) {
+                return Ok(quote! { ::compose_typeinfo::FunctionParameter::variadic(Some(#name.to_string()), #ty) });
+            }
             let name = if method {
                 quote! { Some(#name.to_string()) }
             } else {
@@ -193,7 +209,7 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
     let ret = ty_tokens(&ret, &generics)?;
     Ok(quote! { Some({
         #(#declarations)*
-        ::compose_typeinfo::CallableSignature { type_parameters: vec![#(#binders),*], parameters: vec![#(#params),*], result: #ret }
+        ::compose_typeinfo::CallableSignature { type_parameters: vec![#(#binders),*], parameters: vec![#(#params),*], result: #ret, bounds: vec![] }
     }) })
 }
 /// Compose-facing signature syntax, independent of the Rust implementation types.
@@ -226,6 +242,7 @@ impl Parse for ExplicitSignature {
 fn ty_tokens(ty: &Type, generics: &[Ident]) -> Result<TokenStream> {
     let base = quote! { ::compose_typeinfo::semantic::DeclaredType };
     Ok(match ty {
+        Type::Never(_) => quote! { #base::Never },
         Type::Tuple(t) if t.elems.is_empty() => quote! { #base::Unit },
         Type::Reference(r) => return ty_tokens(&r.elem, generics),
         Type::Path(path) => {
@@ -238,6 +255,9 @@ fn ty_tokens(ty: &Type, generics: &[Ident]) -> Result<TokenStream> {
                 "bool" | "Bool" => quote! { #base::Bool },
                 "i64" | "usize" | "Int" => quote! { #base::Int },
                 "EcoString" | "String" | "Str" => quote! { #base::Str },
+                "ComposeDisplay" | "Display" => {
+                    quote! { #base::App(::compose_typeinfo::semantic::display_identity(), vec![]) }
+                }
                 "StrResult" | "SourceResult" => {
                     return ty_tokens(
                         first_generic_ty(segment)

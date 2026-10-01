@@ -401,7 +401,7 @@ fn a_missing_else_requires_unit_and_returning_branches_have_no_join_type() {
         None,
         &origin(17),
     );
-    assert_eq!(both, Completion::NoNormalValue);
+    assert_eq!(both, Completion::UnreachableValue(Ty::Never));
     let result = body.finish();
     assert_eq!(result.diagnostics.len(), 1);
     assert_eq!(
@@ -419,7 +419,7 @@ fn a_missing_else_requires_unit_and_returning_branches_have_no_join_type() {
         assert_eq!(result.expression_types[&ExprId::new(id)], Type::Unit);
     }
     assert_eq!(result.expression_types[&ExprId::new(10)], Type::Int);
-    assert!(!result.expression_types.contains_key(&ExprId::new(14)));
+    assert_eq!(result.expression_types[&ExprId::new(14)], Type::Never);
     assert!(result.non_completing.contains(&ExprId::new(14)));
 }
 

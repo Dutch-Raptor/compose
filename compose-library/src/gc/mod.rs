@@ -258,6 +258,10 @@ impl Trace for Value {
     fn visit_refs(&self, f: &mut dyn FnMut(UntypedRef)) {
         match self {
             Value::Int(_) => {}
+            Value::Interface(value) => {
+                value.value.visit_refs(f);
+                value.ty.visit_refs(f);
+            }
             Value::Bool(_) => {}
             Value::Unit(_) => {}
             Value::Str(_) => {}

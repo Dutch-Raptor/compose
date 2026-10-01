@@ -51,6 +51,10 @@ impl Default for Library {
         global.define_type::<MapValue>();
         global.define_type::<VecValue>();
         global.define_type::<RangeValue>();
+        global.define("Int", Type::of::<i64>());
+        global.define("Bool", Type::of::<bool>());
+        global.define("Unit", Type::of::<foundations::types::UnitValue>());
+        global.define("Display", Type::class("Display".into(), vec![]));
 
         global.define("std", Module::new("std", global.clone()));
 

@@ -13,6 +13,14 @@ pub trait Vm<'a> {
     fn engine_mut(&mut self) -> &mut Engine<'a>;
 
     fn call_func(&mut self, func: &Func, args: Args) -> SourceResult<Value>;
+
+    /// Package a concrete value with a direct interface witness.
+    fn coerce_interface(
+        &mut self,
+        value: Value,
+        interface: &str,
+        span: compose_syntax::Span,
+    ) -> SourceResult<Value>;
 }
 
 #[cfg(test)]

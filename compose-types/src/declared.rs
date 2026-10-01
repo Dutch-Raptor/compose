@@ -31,6 +31,7 @@ impl LowerDeclared for DeclaredType {
             Self::Int => Ty::Int,
             Self::Bool => Ty::Bool,
             Self::Unit => Ty::Unit,
+            Self::Never => Ty::Never,
             Self::App(name, args) => Ty::App(
                 name.clone(),
                 args.iter()
@@ -43,10 +44,7 @@ impl LowerDeclared for DeclaredType {
                 parameters
                     .iter()
                     .map(|parameter| {
-                        compose_typeinfo::FunctionParameter::new(
-                            parameter.name.clone(),
-                            parameter.ty.lower(solver, origin, substitutions),
-                        )
+                        parameter.map_type(parameter.ty.lower(solver, origin, substitutions))
                     })
                     .collect(),
                 result.lower(solver, origin, substitutions),
@@ -64,11 +62,15 @@ pub(crate) trait InstantiateDeclaration {
 
 impl InstantiateDeclaration for DeclaredSignature {
     fn instantiate(&self, solver: &mut TypeResolver, origin: &Origin) -> Ty {
-        let substitutions = self
+        let substitutions: BTreeMap<_, _> = self
             .type_parameters
             .iter()
             .map(|id| (*id, solver.fresh_parameter(*id, origin.clone())))
             .collect();
+        for (ty, interface) in &self.bounds {
+            let ty = ty.lower(solver, origin, &substitutions);
+            solver.require_bound(ty, interface.clone(), origin.clone());
+        }
         DeclaredType::Fn(self.parameters.clone(), Box::new(self.result.clone())).lower(
             solver,
             origin,

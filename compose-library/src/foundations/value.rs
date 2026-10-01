@@ -18,6 +18,8 @@ use std::{fmt, iter};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    /// Existential payload and the selected interface method table.
+    Interface(Box<InterfaceValue>),
     Int(i64),
     Bool(bool),
     Unit(UnitValue),
@@ -33,8 +35,50 @@ pub enum Value {
     Class(ClassValue),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct InterfaceValue {
+    pub value: Value,
+    pub ty: Type,
+}
+
 #[scope]
 impl Value {
+    #[func(runtime_only)]
+    pub fn display(&self, vm: &mut dyn Vm) -> SourceResult<EcoString> {
+        match self {
+            Value::Interface(value) => {
+                if let Some(binding) = value.ty.scope().get("display") {
+                    let func = binding.read().clone().cast::<Func>().at(Span::detached())?;
+                    return vm
+                        .call_func(&func, Args::new(Span::detached(), [value.value.clone()]))?
+                        .cast::<EcoString>()
+                        .at(Span::detached());
+                }
+                value.value.display(vm)
+            }
+            Value::Str(v) => Ok(v.0.clone()),
+            Value::Int(v) => Ok(eco_format!("{v}")),
+            Value::Bool(v) => Ok(eco_format!("{v}")),
+            Value::Unit(_) => Ok("()".into()),
+            Value::Vec(v) => {
+                let elements = v.heap_ref().get_unwrap(vm.heap()).to_vec();
+                let mut result = EcoString::from("[");
+                for (i, element) in elements.iter().enumerate() {
+                    if i > 0 {
+                        result.push_str(", ");
+                    }
+                    result.push_str(&element.display(vm)?);
+                }
+                result.push(']');
+                Ok(result)
+            }
+            other => {
+                let packaged = vm.coerce_interface(other.clone(), "Display", Span::detached())?;
+                packaged.display(vm)
+            }
+        }
+    }
+
     #[func(name = "to_string", runtime_only)]
     pub fn to_string(self, vm: &dyn Vm) -> EcoString {
         self.repr(vm)
@@ -43,6 +87,7 @@ impl Value {
     #[func(name = "clone", runtime_only)]
     pub fn shallow_clone(self, vm: &mut dyn Vm) -> StrResult<Self> {
         Ok(match self {
+            Value::Interface(v) => Value::Interface(v),
             Value::Int(v) => Value::Int(v),
             Value::Bool(v) => Value::Bool(v),
             Value::Unit(v) => Value::Unit(v),
@@ -76,6 +121,7 @@ impl Value {
     #[func(runtime_only)]
     pub fn ty(&self) -> Type {
         match self {
+            Value::Interface(v) => v.ty.clone(),
             Value::Int(_) => Type::of::<i64>(),
             Value::Bool(_) => Type::of::<bool>(),
             Value::Unit(_) => Type::of::<UnitValue>(),
@@ -118,6 +164,7 @@ impl Value {
     pub fn named(self, name: Spanned<EcoString>) -> Self {
         match self {
             Value::Func(v) => Value::Func(v.named(name)),
+            Value::Interface(v) => Value::Interface(v),
 
             other @ (Value::Int(_)
             | Value::Bool(_)
@@ -131,16 +178,6 @@ impl Value {
             | Value::Map(_)
             | Value::Module(_)) => other,
             Value::Class(value) => Value::Class(value),
-        }
-    }
-
-    pub fn resolved(self) -> SourceResult<Self> {
-        match self {
-            Value::Func(f) => {
-                f.resolve()?;
-                Ok(Value::Func(f))
-            }
-            _ => Ok(self),
         }
     }
 
@@ -217,6 +254,7 @@ impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::Int(v) => write!(f, "{}", v),
+            Value::Interface(v) => write!(f, "{}", v.value),
             Value::Bool(v) => write!(f, "{}", v),
             Value::Unit(_) => write!(f, "()"),
             Value::Str(v) => write!(f, "{}", v),
@@ -237,6 +275,7 @@ impl Repr for Value {
     fn repr(&self, vm: &dyn Vm) -> EcoString {
         match self {
             Value::Int(v) => eco_format!("{v}"),
+            Value::Interface(v) => v.value.repr(vm),
             Value::Bool(v) => eco_format!("{v}"),
             Value::Unit(_) => eco_format!("()"),
             Value::Str(v) => v.repr(vm),

@@ -55,6 +55,197 @@ fn checks_declared_functions_and_module_bindings() {
     );
 }
 
+#[test]
+fn output_callables_defaults_and_never() {
+    for source in [
+        "print(); println(1, true, (), \"text\", [1, 2]); assert(true); assert(false, message: \"details\");",
+        "fn fail() -> ! { panic(\"failed\"); } fn number() -> Int { fail(); return 4; }",
+        "fn emit(...values: Display, suffix: String = \"!\") -> () { println(values, suffix); } emit(1, true, suffix: \"?\"); let f: Fn(...Display, suffix?: String) -> () = emit; f(1);",
+        "let offset = 2; let add = { value: Int = offset => value }; let result: Int = add();",
+        "fn show<T>(value: T) -> () where T: Display { println(value); } show(1); show(\"text\");",
+        "let die = { => panic(\"failed\"); return 4; }; let f: Fn() -> Int = die;",
+    ] {
+        assert_valid(source);
+    }
+    for source in [
+        "println({ => 1 });",
+        "assert(1);",
+        "assert(true, unknown: \"bad\");",
+        "fn invalid() -> Int { panic(\"failed\"); return false; }",
+        "fn invalid() -> ! { 4 }",
+        "fn invalid(value: Int, other: Int = value) -> Int { other }",
+        "fn show<T>(value: T) -> () { println(value); }",
+    ] {
+        let report = check(source);
+        assert!(!report.is_valid(), "accepted {source}");
+    }
+    let report = check("fn f() -> Int { panic(\"x\"); return 4; return 5; }");
+    assert_eq!(report.warnings.len(), 1);
+}
+
+#[test]
+fn source_interface_witnesses_and_coercions() {
+    assert_valid(
+        "interface Named { fn name(self) -> String; fn make() -> Self; } class Label { text: String } impl Named for Label { fn name(self) -> String { self.text } fn make() -> Self { Label { text: \"created\" } } } let value: Named = Label::make(); let text = value.name();",
+    );
+    let report = check(
+        "class Label { text: String } impl Display for Label { fn display(self) -> String { self.text } } fn show(value: Display) -> String { value.display() } let label = Label { text: \"hello\" }; let text = show(label);",
+    );
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+    assert!(
+        report
+            .bodies
+            .values()
+            .any(|body| !body.coercions.is_empty())
+    );
+    assert_valid(
+        "interface Named { fn name(self) -> String; } class Label { text: String } impl Named for Label { fn name(self) -> String { self.text } } fn name(value: Named) -> String { value.name() } let text = name(Label { text: \"hello\" });",
+    );
+    assert_valid(
+        "fn text<T>(value: T) -> String where T: Display { value.display() } let n = text(1);",
+    );
+    assert_valid(
+        "interface Named { fn name(self) -> String; } class Wrapper<T> { value: T } impl<T> Named for Wrapper<T> where T: Display { fn name(self) -> String { self.value.display() } } let n: Named = Wrapper { value: 1 };",
+    );
+    assert_valid(
+        "interface A { fn a(self) -> String; } interface B { fn b(self) -> String; } fn both<T>(value: T) -> () where T: A + B, T: Display { println(value.a(), value.b(), value); }",
+    );
+    for source in [
+        "class Label { text: String } impl Display for Label { fn display(self) -> Int { 1 } }",
+        "class Label { text: String } impl Display for Label {}",
+        "impl Display for Int { fn display(self) -> String { \"x\" } }",
+        "class Label { text: String } impl Display for Label { fn display(self) -> String { self.text } } impl Display for Label { fn display(self) -> String { self.text } }",
+        "let values = [1,2]; let packed: Vec<Display> = values;",
+        "interface Named { fn name(self) -> String; } fn use<T>(value: T) -> () where T: Named { println(value); }",
+    ] {
+        assert!(!check(source).is_valid(), "accepted {source}");
+    }
+    assert_valid("let packed: Vec<Display> = [1, true, \"text\"]; println(packed);");
+}
+
+#[test]
+fn callable_modes_and_dead_code_preserve_type_identity() {
+    assert_valid(
+        "let f: Fn(a?: Int, b?: Bool) -> Int = { b: Bool = true, a: Int = 1 => a }; let x = f(b: false);",
+    );
+    assert_valid("let captured = 2; let f = { value: Int = captured => value }; let x: Int = f();");
+    assert_valid("fn f() -> ! { panic(\"x\"); let f = { => 1 }; f() }");
+    assert_valid("let die = { => panic(\"x\"); { => true } }; let f: Fn() -> Int = die;");
+    for source in [
+        "fn bad(...values: Int = 1) -> () {}",
+        "fn bad(...values: Int, more: Int) -> () {}",
+        "fn bad(value: Int, value: Int) -> () {}",
+        "assert(true, message: \"x\", false);",
+        "assert(true, message: \"x\", message: \"y\");",
+        "fn f();",
+    ] {
+        assert!(!check(source).is_valid(), "accepted {source}");
+    }
+}
+
+#[test]
+fn checks_contextual_lambdas_local_placeholders_and_implicit_captures() {
+    assert_valid(
+        "fn apply(f: Fn(Int) -> Int, value: Int) -> Int { f(value) }\n\
+         let offset = 1;\n\
+         let increment: Fn(_) -> _ = { value => value + offset };\n\
+         let result = apply(increment, 2);\n\
+         let replace: Fn(Int) -> Int = { mut value => value = 2; value };\n\
+         let length: Fn(String) -> Int = ({ value => value.len() });\n\
+         let functions: Vec<Fn(Int) -> Int> = [{ value => value + 1 }];\n\
+         let choose: Fn(Int) -> Int = if (true) { { value => value + 1 } } else { { value => value + 2 } };",
+    );
+}
+
+#[test]
+fn later_uses_resolve_lambda_member_obligations() {
+    assert_valid(
+        "fn apply(f: Fn(Vec<Int>) -> (), value: Vec<Int>) -> () { f(value) }\n\
+         let append = { values => values.push(1); };\n\
+         apply(append, Vec::new());",
+    );
+}
+
+#[test]
+fn captured_bindings_cannot_be_reassigned() {
+    let text = "let value = 1; let change = { => value = 2; };";
+    let report = check(text);
+    let errors = report.source_diagnostics();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].message, "captured bindings cannot be reassigned");
+    assert!(
+        errors[0]
+            .hints
+            .iter()
+            .any(|hint| hint.contains("local copy"))
+    );
+}
+
+#[test]
+fn lambdas_are_monomorphic_and_must_resolve_concretely() {
+    assert_valid("let identity = { value => value }; let one: Int = identity(1);");
+
+    let reused = check(
+        "let identity = { value => value }; let one: Int = identity(1); let flag: Bool = identity(true);",
+    );
+    assert!(!reused.is_valid(), "accepted a polymorphic local lambda");
+
+    let unresolved = check("let identity = { value => value };");
+    assert_eq!(
+        unresolved
+            .source_diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.message.contains("cannot infer"))
+            .count(),
+        1,
+        "{:?}",
+        unresolved.source_diagnostics()
+    );
+}
+
+#[test]
+fn nested_lambdas_capture_transitively_and_keep_return_boundaries() {
+    assert_valid(
+        "let offset = 1; let make = { value => { extra => value + extra + offset } }; let add = make(2); let result: Int = add(3);",
+    );
+    assert_valid(
+        "fn outer() -> Bool { let f: Fn(Int) -> Int = { value => return value; }; f(1); true }",
+    );
+}
+
+#[test]
+fn inference_placeholders_work_recursively_only_in_local_annotations() {
+    assert_valid(
+        "let values: Vec<_> = [1, 2]; let mapper: Fn(_) -> Vec<_> = { value => [value] }; let result: Vec<Int> = mapper(1);",
+    );
+    for text in [
+        "fn bad(value: _) -> Int { 1 }",
+        "fn bad(value: Int) -> _ { value }",
+    ] {
+        let report = check(text);
+        assert!(!report.is_valid(), "accepted `{text}`");
+        assert!(report.source_diagnostics().iter().any(|diagnostic| {
+            diagnostic
+                .message
+                .contains("only allowed in local annotations")
+        }));
+    }
+}
+
+#[test]
+fn recursive_lambdas_remain_unresolved() {
+    let report = check("let recurse = { value => recurse(value) }; recurse(1);");
+    assert!(!report.is_valid());
+    assert!(
+        report
+            .source_diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("unresolved symbol")),
+        "{:?}",
+        report.source_diagnostics()
+    );
+}
+
 fn check(text: &str) -> compose_types::FileCheckResult {
     check_file(&TestWorld::new(text)).expect("source exists")
 }
@@ -514,6 +705,7 @@ fn supplied_library_controls_nominal_declarations_and_signatures() {
         .register_function(
             "supplied",
             CallableSignature {
+                bounds: vec![],
                 type_parameters: vec![],
                 parameters: vec![compose_typeinfo::FunctionParameter::new(
                     Some("value".into()),

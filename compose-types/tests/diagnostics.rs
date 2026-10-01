@@ -4,6 +4,25 @@ use compose_types::{DiagnosticPayload, OriginKind, Ty, Type, TypeResolver};
 use support::{Fixture, only_diagnostic};
 
 #[test]
+fn single_file_checking_does_not_silently_ignore_unlinked_module_items() {
+    for text in [
+        "mod child;",
+        "use root::child;",
+        "mod inline { fn f() -> () {} }",
+    ] {
+        let fixture = Fixture::new(text);
+        let report = compose_types::check_file(&fixture).unwrap();
+        assert!(!report.is_valid());
+        assert!(
+            report
+                .source_diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("require program linking"))
+        );
+    }
+}
+
+#[test]
 fn missing_type_has_a_fix_at_the_original_local_binding() {
     let fixture = Fixture::new(concat!(
         "let [[binding:factory]] = [[constructor:Vec::new]];\n",
@@ -68,6 +87,11 @@ fn annotation_fix_uses_the_binding_type_and_links_equal_holes() {
         (
             "fn identity<T>(value: T) -> T { value } let operation = identity;",
             ": Fn(T) -> T",
+            vec![1, 1],
+        ),
+        (
+            "let identity = { value => value };",
+            ": Fn(T1) -> T1",
             vec![1, 1],
         ),
         (
@@ -145,22 +169,27 @@ fn inference_requests_identify_the_missing_type_inside_the_definition() {
     for (source, shape, paths) in [
         (
             "let factory = Vec::new;",
-            "Fn() -> Vec<{unknown}>",
+            "Fn() -> Vec<?T1>",
             vec!["function return / vector element"],
         ),
         (
             "let empty = Vec::new(); let alias = empty;",
-            "Vec<{unknown}>",
+            "Vec<?T1>",
             vec!["vector element"],
         ),
         (
             "fn identity<T>(value: T) -> T { value } let operation = identity;",
-            "Fn({unknown}) -> {unknown}",
+            "Fn(?T1) -> ?T1",
+            vec!["function parameter 1", "function return"],
+        ),
+        (
+            "let identity = { value => value };",
+            "Fn(?T1) -> ?T1",
             vec!["function parameter 1", "function return"],
         ),
         (
             "fn first<T, U>(a: T, b: U) -> T { a } let operation = first;",
-            "Fn({unknown}, {unknown}) -> {unknown}",
+            "Fn(?T1, ?T2) -> ?T1",
             vec![
                 "function parameter 1",
                 "function parameter 2",
@@ -212,14 +241,14 @@ fn annotation_shapes_only_mark_holes_owned_by_that_request() {
     let first = result.diagnostics.as_slice()[1].to_source_diagnostic();
     assert_eq!(
         first.label_message.as_deref(),
-        Some("partially inferred type: `Fn({unknown}, Unknown) -> Unknown`")
+        Some("partially inferred type: `Fn(?T1, Unknown) -> Unknown`")
     );
     assert_eq!(first.hints[0], "add a type annotation at this definition");
     assert!(first.notes.is_empty());
     let second = result.diagnostics.as_slice()[2].to_source_diagnostic();
     assert_eq!(
         second.label_message.as_deref(),
-        Some("partially inferred type: `{unknown}`")
+        Some("partially inferred type: `?T1`")
     );
     assert!(second.notes.is_empty());
 }
@@ -677,6 +706,7 @@ fn function_components_keep_their_own_establishments_through_calls() {
     let result = body.call(
         &callable,
         &[compose_types::Argument {
+            name: None,
             ty: Ty::Int,
             origin: fixture.origin("call", OriginKind::Argument { index: 0 }),
         }],

@@ -15,6 +15,7 @@ pub trait Comparison {
 impl Comparison for Value {
     fn equals(&self, other: &Value, heap: &Heap) -> StrResult<bool> {
         match (self, other) {
+            (Value::Interface(_), _) => bail!("interface equality is not defined"),
             (Value::Int(left), Value::Int(right)) => Ok(left == right),
             (Value::Bool(left), Value::Bool(right)) => Ok(left == right),
             (Value::Str(left), Value::Str(right)) => Ok(left == right),

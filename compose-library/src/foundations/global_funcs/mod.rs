@@ -1,5 +1,5 @@
 use crate::Value;
-use crate::diag::{StrResult, bail};
+use crate::diag::At;
 use compose_macros::func;
 use ecow::EcoString;
 use std::io::Write;
@@ -7,42 +7,49 @@ use std::io::Write;
 mod assertions;
 
 pub use assertions::*;
-use compose_library::repr::Repr;
 use compose_library::vm::Vm;
 
-#[func(runtime_only)]
-pub fn panic(vm: &mut dyn Vm, msg: Value) -> StrResult<()> {
-    bail!("Panic: {}", msg.repr(vm));
+#[func(signature = "(Display) -> !")]
+pub fn panic(vm: &mut dyn Vm, msg: Value) -> compose_library::SourceResult<()> {
+    compose_library::diag::bail!(
+        compose_syntax::Span::detached(),
+        "Panic: {}",
+        msg.display(vm)?
+    );
 }
 
-#[func(runtime_only)]
+#[func]
 pub fn print(
     vm: &mut dyn Vm,
     #[variadic(interface = ComposeDisplay)] print_args: Vec<Value>,
-) -> StrResult<()> {
+) -> compose_library::SourceResult<()> {
+    let joined = join_args(&print_args, vm)?;
     vm.engine()
         .world
-        .write(&mut |wtr: &mut dyn Write| write!(wtr, "{}", join_args(&print_args, vm)))
-        .map_err(|e| e.to_string().into())
+        .write(&mut |wtr: &mut dyn Write| write!(wtr, "{joined}"))
+        .map_err(|e| ecow::EcoString::from(e.to_string()))
+        .at(compose_syntax::Span::detached())
 }
-#[func(runtime_only)]
+#[func]
 pub fn println(
     vm: &mut dyn Vm,
     #[variadic(interface = ComposeDisplay)] print_args: Vec<Value>,
-) -> StrResult<()> {
+) -> compose_library::SourceResult<()> {
+    let joined = join_args(&print_args, vm)?;
     vm.engine()
         .world
-        .write(&mut |wtr: &mut dyn Write| writeln!(wtr, "{}", join_args(&print_args, vm)))
-        .map_err(|e| e.to_string().into())
+        .write(&mut |wtr: &mut dyn Write| writeln!(wtr, "{joined}"))
+        .map_err(|e| ecow::EcoString::from(e.to_string()))
+        .at(compose_syntax::Span::detached())
 }
 
-fn join_args(args: &[Value], vm: &dyn Vm) -> EcoString {
+fn join_args(args: &[Value], vm: &mut dyn Vm) -> compose_library::SourceResult<EcoString> {
     let mut joined = EcoString::new();
-    for arg in args {
-        if !joined.is_empty() {
+    for (index, arg) in args.iter().enumerate() {
+        if index != 0 {
             joined.push(' ');
         }
-        joined.push_str(&arg.repr(vm));
+        joined.push_str(&arg.display(vm)?);
     }
-    joined
+    Ok(joined)
 }

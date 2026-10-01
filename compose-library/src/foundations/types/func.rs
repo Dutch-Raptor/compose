@@ -1,21 +1,18 @@
 use crate::diag::{SourceResult, StrResult, bail};
 use crate::foundations::args::Args;
 use crate::vm::Vm;
-use compose_error_codes::E0010_UNCAPTURED_VARIABLE;
 use compose_library::Value;
-use compose_library::diag::{Spanned, error};
+use compose_library::diag::Spanned;
 use compose_library::foundations::scope::Scope;
 use compose_library::gc::{Trace, UntypedRef};
 use compose_library::sink::Sink;
 use compose_macros::{cast, ty};
 use compose_syntax::ast::AstNode;
-use compose_syntax::{Label, Span, SyntaxNode, ast};
+use compose_syntax::{Span, SyntaxNode, ast};
 use compose_utils::Static;
-use ecow::{EcoString, eco_format, eco_vec};
-use std::collections::HashMap;
+use ecow::EcoString;
 use std::fmt;
 use std::sync::LazyLock;
-use tap::Tap;
 
 #[derive(Clone, Debug, PartialEq)]
 #[ty(cast)]
@@ -34,20 +31,9 @@ impl Func {
 
     pub(crate) fn named(mut self, name: Spanned<EcoString>) -> Func {
         if let FuncKind::Closure(closure) = &mut self.kind {
-            closure.unresolved_captures.remove(&name.value);
             closure.name = Some(name);
         }
         self
-    }
-
-    pub(crate) fn resolve(&self) -> SourceResult<()> {
-        match &self.kind {
-            FuncKind::Closure(closure) => {
-                closure.resolve_captures()?;
-            }
-            FuncKind::Native(_) => {}
-        }
-        Ok(())
     }
 
     pub(crate) fn span(&self) -> Span {
@@ -72,7 +58,6 @@ impl Trace for Func {
             }
             FuncKind::Closure(closure) => {
                 closure.captured.visit_refs(f);
-                closure.defaults.iter().for_each(|v| v.visit_refs(f));
             }
         }
     }
@@ -99,7 +84,7 @@ impl Func {
     pub fn name(&self) -> Option<&str> {
         match &self.kind {
             FuncKind::Native(native) => Some(native.0.name),
-            FuncKind::Closure(_) => None,
+            FuncKind::Closure(closure) => closure.name.as_ref().map(|name| name.value.as_str()),
         }
     }
 
@@ -174,12 +159,12 @@ impl NativeFuncData {
 #[derive(Debug, Clone)]
 pub struct Closure {
     pub node: SyntaxNode,
-    pub defaults: Vec<Value>,
+    /// Hoisted sibling function declarations, recreated without capturing runtime locals.
+    pub declarations: Vec<SyntaxNode>,
     pub num_pos_params: usize,
     /// Source-visible callable name.
     pub name: Option<Spanned<EcoString>>,
     pub captured: Scope,
-    pub unresolved_captures: HashMap<EcoString, Span>,
     /// Whether this source function receives an implicit dot-call receiver.
     pub func_type: FuncType,
     /// Source class name made available as `Self` while invoking a method.
@@ -189,55 +174,6 @@ pub struct Closure {
 impl PartialEq for Closure {
     fn eq(&self, other: &Self) -> bool {
         self.node == other.node
-    }
-}
-
-impl Closure {
-    pub fn resolve_captures(&self) -> SourceResult<()> {
-        if !self.unresolved_captures.is_empty() {
-            let mut captures = self.unresolved_captures.iter();
-
-            let names = self
-                .unresolved_captures
-                .keys()
-                .map(|name| name.trim())
-                .collect::<Vec<_>>()
-                .tap_mut(|v| v.sort_unstable())
-                .join(", ");
-
-            let params = if let Some(lambda) = self.node.cast::<ast::Lambda>() {
-                lambda.params()
-            } else {
-                self.node
-                    .cast::<ast::FnItem>()
-                    .expect("closure contains a lambda or function item")
-                    .params()
-            }
-            .children()
-            .map(|p| p.to_untyped().to_text())
-            .collect::<Vec<_>>()
-            .join(", ");
-
-            let (first_name, first_span) = captures
-                .next()
-                .expect("unresolved captures was checked to be non-empty");
-
-            let mut err = error!(*first_span, "closure uses outer variables that are not captured";
-                label_message: "outer variable `{first_name}` used here";
-                hint: "explicitly capture them by adding them to a capture list: `{{ |{names}| {params}=> ... }}`";
-                code: &E0010_UNCAPTURED_VARIABLE
-            );
-
-            for (name, span) in captures {
-                err = err.with_label(Label::primary(
-                    *span,
-                    eco_format!("outer variable `{name}` used here"),
-                ));
-            }
-
-            return Err(eco_vec!(err));
-        }
-        Ok(())
     }
 }
 

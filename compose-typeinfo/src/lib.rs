@@ -11,6 +11,6 @@ pub use registry::{
 };
 pub use semantic::{
     CallableSignature, DefinitionKind, FieldDefinition, FunctionParameter, FunctionSignature,
-    GenericParameter, MethodDefinition, Receiver, SymbolNames, TypeDefinition, TypeExpr, TypePath,
-    VariantDefinition,
+    GenericParameter, InterfaceImplementation, MethodDefinition, ParameterMode, Receiver,
+    SymbolNames, TypeDefinition, TypeExpr, TypePath, VariantDefinition,
 };

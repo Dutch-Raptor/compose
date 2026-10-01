@@ -22,6 +22,7 @@ fn nominal_definitions_preserve_generic_fields_variants_and_methods() {
             name: "replace".into(),
             receiver: Receiver::Mutable,
             signature: CallableSignature {
+                bounds: vec![],
                 type_parameters: vec![GenericParameter {
                     id: parameter,
                     name: "T".into(),
@@ -111,6 +112,7 @@ fn builder_reports_structured_declaration_invariant_failures() {
                 name: "replace".into(),
                 receiver: Receiver::Mutable,
                 signature: CallableSignature {
+                    bounds: vec![],
                     type_parameters: vec![],
                     parameters: vec![FunctionParameter::new(Some("self".into()), T::Int)],
                     result: T::Unit,

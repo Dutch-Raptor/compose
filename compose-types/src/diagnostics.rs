@@ -117,6 +117,10 @@ impl TypeDiagnostic {
 
     fn render(&self, symbols: Option<&SymbolTable>) -> SourceDiagnostic {
         let message = match &self.payload {
+            DiagnosticPayload::MissingImplementation { actual, interface } => format!(
+                "{} does not implement {interface}",
+                actual.display_with_symbols(symbols)
+            ),
             DiagnosticPayload::Mismatch { expected, actual } => {
                 let expected = expected.at_path(&self.path).expect("valid mismatch path");
                 let actual = actual.at_path(&self.path).expect("valid mismatch path");
@@ -219,10 +223,24 @@ impl TypeDiagnostic {
                 .map(|ty| ty.unknown_paths(|u| u.causes.contains(&self.id)))
                 .unwrap_or_default();
             if let Some(ty) = inferred.as_ref().filter(|_| !paths.is_empty()) {
+                let mut hole_names = std::collections::BTreeMap::new();
+                for path in &paths {
+                    let Some(Type::Unknown(unknown)) = ty.at_path(path) else {
+                        continue;
+                    };
+                    let next = hole_names.len() + 1;
+                    hole_names.entry(unknown.variable).or_insert(next);
+                }
                 diagnostic.label_message = Some(
                     format!(
                         "partially inferred type: `{}`",
-                        ty.display_with_hole(symbols, &|u| u.causes().contains(&self.id))
+                        ty.display_with_hole_names(symbols, &|u| {
+                            if u.causes().contains(&self.id) {
+                                hole_names.get(&u.variable).copied()
+                            } else {
+                                None
+                            }
+                        })
                     )
                     .into(),
                 );
@@ -289,10 +307,17 @@ fn annotation_snippet(
                 }
                 let next = NonZeroU32::new(u32::try_from(holes.len() + 1).ok()?)?;
                 let tab_stop = *holes.entry(unknown.variable).or_insert(next);
-                let name = unknown
+                let declared_name = unknown
                     .parameter
                     .and_then(|id| symbols?.get(id))
-                    .map_or("{unknown}", |symbol| symbol.name.as_str());
+                    .map(|symbol| symbol.name.as_str());
+                let fallback_name;
+                let name = if let Some(name) = declared_name {
+                    name
+                } else {
+                    fallback_name = format!("T{tab_stop}");
+                    &fallback_name
+                };
                 snippet.push_placeholder(tab_stop, name);
             }
             Type::App(name, args) => {
@@ -314,9 +339,12 @@ fn annotation_snippet(
                     if index > 0 {
                         snippet.push_text(", ");
                     }
-                    if let Some(name) = &parameter.name {
-                        snippet.push_text(name);
-                        snippet.push_text(": ");
+                    if parameter.mode == compose_typeinfo::ParameterMode::Variadic {
+                        snippet.push_text("...");
+                    }
+                    if parameter.mode == compose_typeinfo::ParameterMode::OptionalNamed {
+                        snippet.push_text(parameter.name.as_deref().unwrap_or("_"));
+                        snippet.push_text("?: ");
                     }
                     write(&parameter.ty, cause, symbols, snippet, holes)?;
                 }

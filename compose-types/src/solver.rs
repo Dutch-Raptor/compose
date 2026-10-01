@@ -33,6 +33,8 @@ enum ConflictReason {
 #[derive(Debug)]
 #[must_use]
 pub struct TypingResult {
+    /// Concrete-to-interface conversions, separate from the expression's own type.
+    pub coercions: BTreeMap<ExprId, (Type, compose_typeinfo::TypeName, usize)>,
     /// Recorded normal expressions; never contains live inference variables.
     pub expression_types: BTreeMap<ExprId, Type>,
     /// Monomorphic local types, keyed by the name resolver's binding identities.
@@ -103,6 +105,10 @@ struct IncompleteDefinition {
 /// the session that created them. Passing one to another session is API misuse
 /// and panics; ordinary source type errors produce structured diagnostics.
 pub struct TypeResolver {
+    interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
+    implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
+    bounds: Vec<(Ty, compose_typeinfo::TypeName)>,
+    interface_obligations: Vec<(Ty, compose_typeinfo::TypeName, Origin, bool)>,
     /// Transactional inference state, indexed only by body-owned variable IDs.
     variables: IdStore<TyVarId, Variable>,
     /// Types registered for later projection into the expression table.
@@ -125,12 +131,18 @@ pub struct TypeResolver {
     external_errors: BTreeSet<DiagnosticId>,
     /// Source-ordered candidate annotation locations; no effect on constraints.
     annotation_sites: Vec<(crate::AnnotationSite, Ty)>,
+    /// Variables whose bindings committed since the body last serviced obligations.
+    committed_bindings: Vec<TyVarId>,
 }
 
 impl Default for TypeResolver {
     fn default() -> Self {
         let session = SessionId::default();
         Self {
+            interfaces: std::collections::HashSet::new(),
+            implementations: Vec::new(),
+            bounds: Vec::new(),
+            interface_obligations: Vec::new(),
             variables: IdStore::new(session),
             origins: IdStore::new(session),
             diagnostics: Diagnostics::new(session),
@@ -142,13 +154,168 @@ impl Default for TypeResolver {
             non_completing: BTreeSet::new(),
             external_errors: BTreeSet::new(),
             annotation_sites: Vec::new(),
+            committed_bindings: Vec::new(),
         }
     }
 }
 
 impl TypeResolver {
+    pub(crate) fn interfaces(
+        &mut self,
+        names: std::collections::HashSet<compose_typeinfo::TypeName>,
+        implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
+    ) {
+        self.interfaces = names;
+        self.implementations = implementations;
+    }
+
+    pub(crate) fn assume_bound(&mut self, ty: Ty, interface: compose_typeinfo::TypeName) {
+        self.bounds.push((ty, interface));
+    }
+
+    pub(crate) fn require_bound(
+        &mut self,
+        ty: Ty,
+        interface: compose_typeinfo::TypeName,
+        origin: Origin,
+    ) {
+        self.interface_obligations
+            .push((ty, interface, origin, false));
+    }
+
+    fn matches_template(
+        &self,
+        template: &crate::DeclaredType,
+        actual: &Ty,
+        substitutions: &mut BTreeMap<SymbolId, Ty>,
+    ) -> bool {
+        let actual = self.head(actual);
+        match (template, &actual) {
+            (crate::DeclaredType::Param(id), _) => match substitutions.get(id) {
+                Some(previous) => self.head(previous) == actual,
+                None => {
+                    substitutions.insert(*id, actual);
+                    true
+                }
+            },
+            (crate::DeclaredType::Int, Ty::Int)
+            | (crate::DeclaredType::Bool, Ty::Bool)
+            | (crate::DeclaredType::Str, Ty::Str)
+            | (crate::DeclaredType::Unit, Ty::Unit) => true,
+            (crate::DeclaredType::App(a, args), Ty::App(b, actuals)) => {
+                a == b
+                    && args.len() == actuals.len()
+                    && args
+                        .iter()
+                        .zip(actuals)
+                        .all(|(t, a)| self.matches_template(t, a, substitutions))
+            }
+            _ => false,
+        }
+    }
+
+    fn witness(
+        &self,
+        actual: &Ty,
+        interface: &compose_typeinfo::TypeName,
+        depth: usize,
+    ) -> Option<usize> {
+        if depth > 64 {
+            return None;
+        }
+        let actual = self.head(actual);
+        if actual == Ty::App(interface.clone(), vec![])
+            || self
+                .bounds
+                .iter()
+                .any(|(ty, i)| i == interface && self.head(ty) == actual)
+        {
+            return Some(usize::MAX);
+        }
+        self.implementations
+            .iter()
+            .enumerate()
+            .find_map(|(index, implementation)| {
+                if &implementation.interface != interface {
+                    return None;
+                }
+                let mut substitutions = BTreeMap::new();
+                if !self.matches_template(&implementation.target, &actual, &mut substitutions) {
+                    return None;
+                }
+                let instantiate = |ty: &crate::DeclaredType| -> Ty {
+                    ty.map_leaves(&mut |v| match *v {}, &mut |_| {
+                        unreachable!("validated implementation")
+                    })
+                };
+                fn substitute(ty: Ty, substitutions: &BTreeMap<SymbolId, Ty>) -> Ty {
+                    match ty {
+                        Ty::Param(id) => substitutions.get(&id).cloned().unwrap_or(Ty::Param(id)),
+                        Ty::App(n, a) => Ty::App(
+                            n,
+                            a.into_iter()
+                                .map(|t| substitute(t, substitutions))
+                                .collect(),
+                        ),
+                        other => other,
+                    }
+                }
+                implementation
+                    .bounds
+                    .iter()
+                    .all(|(ty, i)| {
+                        self.witness(&substitute(instantiate(ty), &substitutions), i, depth + 1)
+                            .is_some()
+                    })
+                    .then_some(index)
+            })
+    }
+
+    pub(crate) fn supports_interface(
+        &self,
+        actual: &Ty,
+        interface: &compose_typeinfo::TypeName,
+    ) -> bool {
+        self.witness(actual, interface, 0).is_some()
+    }
+
+    /// Return the expected existential type while retaining the concrete producer.
+    pub(crate) fn existential(&mut self, expected: &Ty, actual: &Ty, origin: Origin) -> Option<Ty> {
+        let Ty::App(interface, args) = self.head(expected) else {
+            return None;
+        };
+        if !args.is_empty()
+            || !self.interfaces.contains(&interface)
+            || self.head(actual) == Ty::Never
+        {
+            return None;
+        }
+        if self.head(actual) != Ty::App(interface.clone(), vec![]) {
+            self.interface_obligations
+                .push((actual.clone(), interface.clone(), origin, true));
+        }
+        Some(Ty::App(interface, vec![]))
+    }
     pub(crate) fn record_annotation_site(&mut self, site: crate::AnnotationSite, ty: Ty) {
         self.annotation_sites.push((site, ty));
+    }
+
+    pub(crate) fn take_committed_bindings(&mut self) -> Vec<TyVarId> {
+        let mut bindings = std::mem::take(&mut self.committed_bindings);
+        bindings.sort_unstable();
+        bindings.dedup();
+        bindings
+    }
+
+    /// Return the source that introduced an inference variable without resolving
+    /// through it. Deferred operations use this to keep diagnostics attached to
+    /// the expression that supplied a value, rather than to the operation that
+    /// happened to wake up later.
+    pub(crate) fn owner_origin(&self, ty: &Ty) -> Option<Origin> {
+        let Ty::Var(variable) = ty else {
+            return None;
+        };
+        Some(self.origins[self.variables[*variable].owner].clone())
     }
     /// Create an empty body session for manually submitted typing operations.
     #[must_use]
@@ -198,6 +365,16 @@ impl TypeResolver {
         Ty::Var(id)
     }
 
+    /// Allocate a result hole owned by the same definition as an unresolved input.
+    pub(crate) fn fresh_dependent(&mut self, input: &Ty, fallback: Origin) -> Ty {
+        let ty = self.fresh(fallback);
+        let Ty::Var(created) = ty else { unreachable!() };
+        if let Ty::Var(owner) = self.resolve(input, &mut Provenance::default()) {
+            self.variables[created].owner = self.variables[*owner].owner;
+        }
+        Ty::Var(created)
+    }
+
     pub(crate) fn fresh_parameter(&mut self, parameter: SymbolId, origin: Origin) -> Ty {
         let ty = self.fresh(origin);
         let Ty::Var(id) = ty else { unreachable!() };
@@ -236,6 +413,10 @@ impl TypeResolver {
     /// Panics if the value type belongs to another body.
     pub fn record_completion(&mut self, expression: ExprId, completion: Completion) {
         match completion {
+            Completion::UnreachableValue(Ty::Never) => {
+                self.expressions.insert(expression, Ty::Never);
+                self.non_completing.insert(expression);
+            }
             Completion::Value(ty) => self.record_expression(expression, ty),
             Completion::NoNormalValue | Completion::UnreachableValue(_) => {
                 self.expressions.remove(&expression);
@@ -265,7 +446,9 @@ impl TypeResolver {
         let completes = implicit_else || branches.iter().any(|b| b.completion.completes_normally());
         let mut result = implicit_else.then_some(Ty::Unit);
         for (index, branch) in branches.into_iter().enumerate() {
-            if let Some(value) = branch.completion.type_for_check() {
+            if branch.completion.completes_normally()
+                && let Some(value) = branch.completion.type_for_check()
+            {
                 let expected = result.get_or_insert_with(|| self.fresh(origin.clone()));
                 let mut source = branch.origin;
                 source.kind = OriginKind::BranchResult {
@@ -273,15 +456,13 @@ impl TypeResolver {
                     index,
                     implicit_else,
                 };
-                self.equal(expected, value, source);
+                self.compatible(expected, value, source);
             }
         }
         let completion = if completes {
             Completion::Value(result.expect("a completing branch establishes a type"))
-        } else if let Some(result) = result {
-            Completion::UnreachableValue(result)
         } else {
-            Completion::NoNormalValue
+            Completion::UnreachableValue(Ty::Never)
         };
         self.record_completion(origin.expression, completion.clone());
         completion
@@ -331,10 +512,7 @@ impl TypeResolver {
                     .parameters
                     .iter()
                     .map(|parameter| {
-                        compose_typeinfo::FunctionParameter::new(
-                            parameter.name.clone(),
-                            Self::instantiate(&parameter.ty, &substitutions),
-                        )
+                        parameter.map_type(Self::instantiate(&parameter.ty, &substitutions))
                     })
                     .collect(),
                 Self::instantiate(&signature.result, &substitutions),
@@ -357,10 +535,7 @@ impl TypeResolver {
                 parameters
                     .iter()
                     .map(|parameter| {
-                        compose_typeinfo::FunctionParameter::new(
-                            parameter.name.clone(),
-                            Self::instantiate(&parameter.ty, substitutions),
-                        )
+                        parameter.map_type(Self::instantiate(&parameter.ty, substitutions))
                     })
                     .collect(),
                 Self::instantiate(result, substitutions),
@@ -435,16 +610,33 @@ impl TypeResolver {
                 return result;
             }
         };
-        if parameters.len() == arguments.len() {
-            for (index, (expected, argument)) in parameters.iter().zip(arguments).enumerate() {
+        let names: Vec<_> = arguments
+            .iter()
+            .map(|argument| argument.name.clone())
+            .collect();
+        if let Ok(matched) = compose_typeinfo::semantic::match_arguments(&parameters, &names) {
+            for (argument, index) in arguments.iter().zip(matched) {
+                let expected = &parameters[index];
                 let mut argument_origin = argument.origin.clone();
                 argument_origin.call_site = origin.call_site;
-                self.equal_with_provenance(
-                    &expected.ty,
-                    &argument.ty,
-                    argument_origin,
-                    provenance.component(TypePath::Parameter(index)),
-                );
+                if self.head(&argument.ty) != Ty::Never {
+                    if self
+                        .existential(&expected.ty, &argument.ty, argument_origin.clone())
+                        .is_none()
+                    {
+                        if matches!(self.head(&argument.ty), Ty::Fn(_, r) if self.head(&r) == Ty::Never)
+                        {
+                            self.compatible(&expected.ty, &argument.ty, argument_origin);
+                        } else {
+                            self.equal_with_provenance(
+                                &expected.ty,
+                                &argument.ty,
+                                argument_origin,
+                                provenance.component(TypePath::Parameter(index)),
+                            );
+                        }
+                    }
+                }
             }
         } else {
             self.equal_with_provenance(
@@ -506,6 +698,24 @@ impl TypeResolver {
         self.equal_with_provenance(expected, actual, origin, Provenance::default())
     }
 
+    /// Directional value compatibility; bottom conversion never establishes equality.
+    pub fn compatible(&mut self, expected: &Ty, actual: &Ty, origin: Origin) -> Outcome {
+        let actual_head = self.head(actual);
+        if actual_head == Ty::Never {
+            return Outcome::Satisfied;
+        }
+        if self.existential(expected, actual, origin.clone()).is_some() {
+            return Outcome::Satisfied;
+        }
+        if let (Ty::Fn(_, expected_result), Ty::Fn(parameters, actual_result)) =
+            (self.head(expected), actual_head)
+            && self.head(&actual_result) == Ty::Never
+        {
+            return self.equal(expected, &Ty::Fn(parameters, expected_result), origin);
+        }
+        self.equal(expected, actual, origin)
+    }
+
     /// Attach the source of a known type without introducing an equality.
     /// Structural projections and aliases carry this evidence just like inferred facts.
     pub(crate) fn declared(&mut self, ty: Ty, origin: Origin) -> Ty {
@@ -526,6 +736,7 @@ impl TypeResolver {
         self.validate(actual);
         let current = self.origins.push(origin.clone());
         let snapshot = self.variables.clone();
+        let event_checkpoint = self.committed_bindings.len();
         match self.unify(
             expected,
             actual,
@@ -559,6 +770,7 @@ impl TypeResolver {
                     })
                 });
                 self.variables = snapshot;
+                self.committed_bindings.truncate(event_checkpoint);
                 self.diagnostics.push(TypeDiagnostic {
                     id,
                     payload,
@@ -637,9 +849,34 @@ impl TypeResolver {
                 }
                 Ok(outcome)
             }
-            (Ty::Fn(a, ar), Ty::Fn(b, br)) if a.len() == b.len() => {
+            (Ty::Fn(a, ar), Ty::Fn(b, br))
+                if a.len() == b.len()
+                    && a.iter().all(|p| {
+                        b.iter().any(|q| {
+                            p.mode == q.mode
+                                && (p.mode != compose_typeinfo::ParameterMode::OptionalNamed
+                                    || p.name == q.name)
+                        })
+                    }) =>
+            {
                 let mut outcome = Outcome::Satisfied;
-                for (index, (a, b)) in a.iter().zip(b).enumerate() {
+                for (index, a) in a.iter().enumerate() {
+                    let b = if a.mode == compose_typeinfo::ParameterMode::OptionalNamed {
+                        b.iter()
+                            .find(|b| b.mode == a.mode && b.name == a.name)
+                            .expect("matched named parameter")
+                    } else {
+                        &b[index]
+                    };
+                    if a.mode != b.mode {
+                        return Err(Box::new(Conflict {
+                            reason: ConflictReason::Mismatch,
+                            expected,
+                            actual,
+                            establishment,
+                            path,
+                        }));
+                    }
                     let mut child = path.clone();
                     child.push(TypePath::Parameter(index));
                     if self.unify(
@@ -670,9 +907,13 @@ impl TypeResolver {
                 Ok(outcome)
             }
             (Ty::Fn(a, _), Ty::Fn(b, _)) => Err(Box::new(Conflict {
-                reason: ConflictReason::Arity {
-                    expected: a.len(),
-                    actual: b.len(),
+                reason: if a.len() == b.len() {
+                    ConflictReason::Mismatch
+                } else {
+                    ConflictReason::Arity {
+                        expected: a.len(),
+                        actual: b.len(),
+                    }
                 },
                 expected,
                 actual,
@@ -713,6 +954,7 @@ impl TypeResolver {
         let learned = self.learn_structure(ty, current);
         self.depend_on(&learned, &dependencies);
         self.variables[id].binding = Some(learned);
+        self.committed_bindings.push(id);
         self.variables[id].provenance = provenance;
         if blocked {
             Outcome::Blocked
@@ -783,10 +1025,7 @@ impl TypeResolver {
                 parameters
                     .iter()
                     .map(|parameter| {
-                        compose_typeinfo::FunctionParameter::new(
-                            parameter.name.clone(),
-                            self.learn_structure(&parameter.ty, current),
-                        )
+                        parameter.map_type(self.learn_structure(&parameter.ty, current))
                     })
                     .collect(),
                 self.learn_structure(result, current),
@@ -837,6 +1076,7 @@ impl TypeResolver {
             Ty::Int => Type::Int,
             Ty::Bool => Type::Bool,
             Ty::Unit => Type::Unit,
+            Ty::Never => Type::Never,
             Ty::Param(id) => Type::Param(*id),
             Ty::Unknown(unknown) => Type::Unknown(unknown.clone()),
             Ty::App(name, args) => Type::App(
@@ -847,12 +1087,7 @@ impl TypeResolver {
             Ty::Fn(parameters, result) => Type::Fn(
                 parameters
                     .iter()
-                    .map(|parameter| {
-                        compose_typeinfo::FunctionParameter::new(
-                            parameter.name.clone(),
-                            self.output(&parameter.ty, fallback),
-                        )
-                    })
+                    .map(|parameter| parameter.map_type(self.output(&parameter.ty, fallback)))
                     .collect(),
                 Box::new(self.output(result, fallback)),
             ),
@@ -983,7 +1218,34 @@ impl TypeResolver {
         for (id, suggestion) in suggestions {
             self.diagnostics.set_annotation_suggestion(id, suggestion);
         }
+        let mut coercions = BTreeMap::new();
+        let mut failed = std::collections::HashSet::new();
+        for (actual, interface, origin, conversion) in &self.interface_obligations {
+            if let Some(witness) = self.witness(actual, interface, 0) {
+                if *conversion {
+                    coercions.insert(
+                        origin.expression,
+                        (self.output(actual, None), interface.clone(), witness),
+                    );
+                }
+            } else if self.output(actual, None).unknown_paths(|_| true).is_empty()
+                && failed.insert((origin.expression, interface.clone()))
+            {
+                let id = self.diagnostics.next_id();
+                self.diagnostics.push(TypeDiagnostic {
+                    id,
+                    payload: DiagnosticPayload::MissingImplementation {
+                        actual: self.output(actual, None),
+                        interface: interface.clone(),
+                    },
+                    origin: origin.clone(),
+                    inference: None,
+                    path: vec![],
+                });
+            }
+        }
         TypingResult {
+            coercions,
             expression_types: self
                 .expressions
                 .iter()

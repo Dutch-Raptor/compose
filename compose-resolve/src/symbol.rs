@@ -22,6 +22,10 @@ impl SymbolTable {
         self.symbols.get(&symbol_id)
     }
 
+    pub(crate) fn get_mut(&mut self, symbol_id: SymbolId) -> Option<&mut Symbol> {
+        self.symbols.get_mut(&symbol_id)
+    }
+
     pub fn insert(&mut self, symbol: Symbol) -> &mut Symbol {
         self.symbols.entry(symbol.symbol_id).or_insert(symbol)
     }
@@ -107,31 +111,6 @@ impl SymbolOrigin {
                 | SymbolOrigin::Param(_)
                 | SymbolOrigin::Flow(_)
         )
-    }
-    pub(crate) fn article(&self) -> &'static str {
-        match self {
-            SymbolOrigin::Local(_) => "a",
-            SymbolOrigin::Static(_) => "a",
-            SymbolOrigin::Capture { .. } => "a",
-            SymbolOrigin::Param(_) => "a",
-            SymbolOrigin::Flow(_) => "a",
-            SymbolOrigin::Import(_) => "an",
-            SymbolOrigin::Glob(_) => "a",
-            SymbolOrigin::Implicit => "an",
-        }
-    }
-
-    pub(crate) fn noun(&self) -> &'static str {
-        match self {
-            SymbolOrigin::Local(_) => "local",
-            SymbolOrigin::Static(_) => "static",
-            SymbolOrigin::Capture { .. } => "captured variable",
-            SymbolOrigin::Param(_) => "parameter",
-            SymbolOrigin::Flow(_) => "flow variable",
-            SymbolOrigin::Import(_) => "import",
-            SymbolOrigin::Glob(_) => "glob import",
-            SymbolOrigin::Implicit => "implicit import",
-        }
     }
 }
 

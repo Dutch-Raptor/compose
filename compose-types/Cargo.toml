@@ -7,6 +7,7 @@ edition.workspace = true
 compose-typeinfo = {workspace = true}
 compose-error-codes = {workspace = true}
 compose-syntax = {workspace = true}
+compose-project = {workspace = true}
 compose-library = {workspace = true}
 compose-resolve = {workspace = true}
 

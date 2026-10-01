@@ -4,7 +4,7 @@ use std::fmt;
 
 /// A type tree shared by declarations, inference, and checked results.
 /// `V` and `E` select the variable and recovery payloads allowed in each phase.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum TypeExpr<V, E> {
     /// The core integer type.
     Int,
@@ -14,6 +14,8 @@ pub enum TypeExpr<V, E> {
     Str,
     /// The value of normally completing statements and loops.
     Unit,
+    /// The uninhabited bottom type: evaluation cannot produce a value.
+    Never,
     /// A nominal definition applied to arguments in declaration order.
     App(TypeName, Vec<Self>),
     /// A structural function type: positional parameters and result.
@@ -26,18 +28,59 @@ pub enum TypeExpr<V, E> {
     Var(V),
 }
 
-/// One positional function parameter.
+impl<V: PartialEq, E: PartialEq> PartialEq for TypeExpr<V, E> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int, Self::Int)
+            | (Self::Bool, Self::Bool)
+            | (Self::Str, Self::Str)
+            | (Self::Unit, Self::Unit)
+            | (Self::Never, Self::Never) => true,
+            (Self::Param(a), Self::Param(b)) => a == b,
+            (Self::Unknown(a), Self::Unknown(b)) => a == b,
+            (Self::Var(a), Self::Var(b)) => a == b,
+            (Self::App(a, x), Self::App(b, y)) => a == b && x == y,
+            (Self::Fn(a, x), Self::Fn(b, y)) => {
+                x == y
+                    && a.len() == b.len()
+                    && a.iter().enumerate().all(|(index, p)| {
+                        if p.mode == ParameterMode::OptionalNamed {
+                            b.iter().any(|q| p == q)
+                        } else {
+                            b.get(index) == Some(p)
+                        }
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+impl<V: Eq, E: Eq> Eq for TypeExpr<V, E> {}
+
+/// The argument matching capability of a callable parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParameterMode {
+    #[default]
+    Positional,
+    Variadic,
+    OptionalNamed,
+}
+
+/// One callable parameter.
 #[derive(Debug, Clone)]
 pub struct FunctionParameter<T> {
     /// Optional source name, used to explain callable contracts.
     pub name: Option<String>,
     /// The value type accepted by this parameter.
     pub ty: T,
+    pub mode: ParameterMode,
 }
 
 impl<T: PartialEq> PartialEq for FunctionParameter<T> {
     fn eq(&self, other: &Self) -> bool {
         self.ty == other.ty
+            && self.mode == other.mode
+            && (self.mode != ParameterMode::OptionalNamed || self.name == other.name)
     }
 }
 
@@ -46,13 +89,133 @@ impl<T: Eq> Eq for FunctionParameter<T> {}
 impl<T> FunctionParameter<T> {
     /// Create a positional parameter with an optional source name.
     pub const fn new(name: Option<String>, ty: T) -> Self {
-        Self { name, ty }
+        Self {
+            name,
+            ty,
+            mode: ParameterMode::Positional,
+        }
     }
 
     /// Create an unnamed shared parameter.
     pub const fn positional(ty: T) -> Self {
         Self::new(None, ty)
     }
+
+    pub fn variadic(name: Option<String>, ty: T) -> Self {
+        Self {
+            name,
+            ty,
+            mode: ParameterMode::Variadic,
+        }
+    }
+
+    pub fn optional(name: String, ty: T) -> Self {
+        Self {
+            name: Some(name),
+            ty,
+            mode: ParameterMode::OptionalNamed,
+        }
+    }
+
+    pub fn map_type<U>(&self, ty: U) -> FunctionParameter<U> {
+        FunctionParameter {
+            name: self.name.clone(),
+            ty,
+            mode: self.mode,
+        }
+    }
+}
+
+/// Validate the ordered positional, variadic, then optional-named regions.
+pub fn validate_parameters<T>(parameters: &[FunctionParameter<T>]) -> Result<(), String> {
+    let mut variadic = false;
+    let mut named = false;
+    let mut names = std::collections::BTreeSet::new();
+    for parameter in parameters {
+        if let Some(name) = &parameter.name {
+            if !names.insert(name) {
+                return Err(format!("duplicate parameter `{name}`"));
+            }
+        }
+        match parameter.mode {
+            ParameterMode::Positional if variadic || named => {
+                return Err(
+                    "positional parameters must precede variadic and named parameters".into(),
+                );
+            }
+            ParameterMode::Variadic if variadic || named => {
+                return Err(
+                    "at most one variadic parameter is allowed, before named parameters".into(),
+                );
+            }
+            ParameterMode::Variadic => variadic = true,
+            ParameterMode::OptionalNamed => {
+                named = true;
+                parameter
+                    .name
+                    .as_ref()
+                    .ok_or("named parameter requires a name")?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Match each supplied argument to its declared parameter without evaluating values.
+pub fn match_arguments<T>(
+    parameters: &[FunctionParameter<T>],
+    arguments: &[Option<String>],
+) -> Result<Vec<usize>, String> {
+    validate_parameters(parameters)?;
+    let fixed: Vec<_> = parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.mode == ParameterMode::Positional)
+        .map(|(i, _)| i)
+        .collect();
+    let variadic = parameters
+        .iter()
+        .position(|p| p.mode == ParameterMode::Variadic);
+    let mut position = 0;
+    let mut named = false;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut matched = Vec::new();
+    for argument in arguments {
+        if let Some(name) = argument {
+            named = true;
+            if !seen.insert(name) {
+                return Err(format!("duplicate named argument `{name}`"));
+            }
+            matched.push(
+                parameters
+                    .iter()
+                    .position(|p| {
+                        p.mode == ParameterMode::OptionalNamed && p.name.as_ref() == Some(name)
+                    })
+                    .ok_or_else(|| format!("unknown named argument `{name}`"))?,
+            );
+        } else {
+            if named {
+                return Err("positional arguments must precede named arguments".into());
+            }
+            matched.push(
+                fixed
+                    .get(position)
+                    .copied()
+                    .or(variadic)
+                    .ok_or("too many positional arguments")?,
+            );
+            position += 1;
+        }
+    }
+    if position < fixed.len() {
+        return Err(format!(
+            "expected {} positional arguments, found {position}",
+            fixed.len()
+        ));
+    }
+    Ok(matched)
 }
 
 /// Recovery information retained when a type cannot be determined.
@@ -102,6 +265,7 @@ impl<V, E> TypeExpr<V, E> {
             Self::Bool => TypeExpr::Bool,
             Self::Str => TypeExpr::Str,
             Self::Unit => TypeExpr::Unit,
+            Self::Never => TypeExpr::Never,
             Self::Param(id) => TypeExpr::Param(*id),
             Self::Var(v) => TypeExpr::Var(variable(v)),
             Self::Unknown(e) => TypeExpr::Unknown(error(e)),
@@ -111,12 +275,7 @@ impl<V, E> TypeExpr<V, E> {
             ),
             Self::Fn(args, ret) => TypeExpr::Fn(
                 args.iter()
-                    .map(|parameter| {
-                        FunctionParameter::new(
-                            parameter.name.clone(),
-                            parameter.ty.map_leaves(variable, error),
-                        )
-                    })
+                    .map(|parameter| parameter.map_type(parameter.ty.map_leaves(variable, error)))
                     .collect(),
                 Box::new(ret.map_leaves(variable, error)),
             ),
@@ -166,6 +325,7 @@ impl<V, E> TypeExpr<V, E> {
             ty: self,
             symbols: symbols.map(|s| s as &dyn SymbolNames),
             hole: None,
+            hole_name: None,
         }
     }
 
@@ -179,6 +339,21 @@ impl<V, E> TypeExpr<V, E> {
             ty: self,
             symbols: symbols.map(|s| s as &dyn SymbolNames),
             hole: Some(hole),
+            hole_name: None,
+        }
+    }
+
+    /// Format selected recovery leaves as numbered inference variables.
+    pub fn display_with_hole_names<'a, N: SymbolNames>(
+        &'a self,
+        symbols: Option<&'a N>,
+        hole_name: &'a dyn Fn(&E) -> Option<usize>,
+    ) -> impl fmt::Display + 'a {
+        TypeDisplay {
+            ty: self,
+            symbols: symbols.map(|s| s as &dyn SymbolNames),
+            hole: None,
+            hole_name: Some(hole_name),
         }
     }
 
@@ -226,6 +401,8 @@ struct TypeDisplay<'a, V, E> {
     symbols: Option<&'a dyn SymbolNames>,
     /// Select recovery leaves to highlight in diagnostic snippets.
     hole: Option<&'a dyn Fn(&E) -> bool>,
+    /// Assign stable display identities to selected recovery leaves.
+    hole_name: Option<&'a dyn Fn(&E) -> Option<usize>>,
 }
 
 impl<V, E> fmt::Display for TypeDisplay<'_, V, E> {
@@ -234,17 +411,25 @@ impl<V, E> fmt::Display for TypeDisplay<'_, V, E> {
             ty,
             symbols: self.symbols,
             hole: self.hole,
+            hole_name: self.hole_name,
         };
         match self.ty {
             TypeExpr::Int => f.write_str("Int"),
             TypeExpr::Bool => f.write_str("Bool"),
             TypeExpr::Str => f.write_str("String"),
             TypeExpr::Unit => f.write_str("()"),
-            TypeExpr::Unknown(e) => f.write_str(if self.hole.is_some_and(|p| p(e)) {
-                "{unknown}"
-            } else {
-                "Unknown"
-            }),
+            TypeExpr::Never => f.write_str("!"),
+            TypeExpr::Unknown(e) => {
+                if let Some(index) = self.hole_name.and_then(|name| name(e)) {
+                    write!(f, "?T{index}")
+                } else {
+                    f.write_str(if self.hole.is_some_and(|p| p(e)) {
+                        "{unknown}"
+                    } else {
+                        "Unknown"
+                    })
+                }
+            }
             TypeExpr::Var(_) => f.write_str("?T"),
             TypeExpr::Param(id) => match self.symbols.and_then(|s| s.symbol_name(*id)) {
                 Some(name) => f.write_str(name),
@@ -270,8 +455,11 @@ impl<V, E> fmt::Display for TypeDisplay<'_, V, E> {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    if let Some(name) = &parameter.name {
-                        write!(f, "{name}: ")?;
+                    if parameter.mode == ParameterMode::Variadic {
+                        f.write_str("...")?;
+                    }
+                    if parameter.mode == ParameterMode::OptionalNamed {
+                        write!(f, "{}?: ", parameter.name.as_deref().unwrap_or("_"))?;
                     }
                     write!(f, "{}", child(&parameter.ty))?;
                 }
@@ -287,6 +475,7 @@ impl<V, E> fmt::Display for TypeExpr<V, E> {
             ty: self,
             symbols: None,
             hole: None,
+            hole_name: None,
         }
         .fmt(f)
     }
@@ -313,6 +502,8 @@ pub struct FunctionSignature<T, P = SymbolId> {
     pub parameters: Vec<FunctionParameter<T>>,
     /// The value type produced by a normally completing call.
     pub result: T,
+    /// Conjunctive interface requirements, instantiated together with this signature.
+    pub bounds: Vec<(T, TypeName)>,
 }
 
 impl<T, P> FunctionSignature<T, P> {
@@ -326,6 +517,7 @@ impl<T, P> FunctionSignature<T, P> {
             type_parameters,
             parameters,
             result,
+            bounds: Vec::new(),
         }
     }
 }
@@ -354,12 +546,21 @@ pub struct VariantDefinition {
 /// The declared shape of a nominal type, without runtime layout.
 #[derive(Debug, Clone)]
 pub enum DefinitionKind {
+    /// An existential interface with dynamically callable receiver methods.
+    Interface,
     /// An opaque backing type whose fields are not exposed.
     Native,
     /// A record with declared fields.
     Struct(Vec<FieldDefinition>),
     /// A nominal sum of declared variants.
     Enum(Vec<VariantDefinition>),
+}
+
+/// Stable identity of the core Display interface, shared by native signatures.
+pub fn display_identity() -> TypeName {
+    static ID: std::sync::LazyLock<TypeName> =
+        std::sync::LazyLock::new(|| TypeName::new("Display"));
+    ID.clone()
 }
 
 /// The access required to invoke a declared member.
@@ -395,4 +596,15 @@ pub struct TypeDefinition {
     pub kind: DefinitionKind,
     /// Members exposed to static checking.
     pub methods: Vec<MethodDefinition>,
+}
+
+/// A coherent interface implementation template, including required evidence.
+#[derive(Debug, Clone)]
+pub struct InterfaceImplementation<T = DeclaredType> {
+    /// Interface provided by this witness.
+    pub interface: TypeName,
+    /// Concrete type pattern; generic parameters are instantiated by matching.
+    pub target: T,
+    /// Bounds required for the substituted target parameters.
+    pub bounds: Vec<(T, TypeName)>,
 }

@@ -299,4 +299,20 @@ impl Frames {
     pub(crate) fn bind_lexical(&mut self, name: EcoString, symbol_id: SymbolId) {
         self.top_scopes_mut().bind_lexical(name, symbol_id);
     }
+
+    pub(crate) fn bind_in_lexical(
+        &mut self,
+        scope_id: ScopeId,
+        name: EcoString,
+        symbol_id: SymbolId,
+    ) {
+        let scope = self
+            .stack
+            .iter_mut()
+            .flat_map(|scopes| scopes.stack.iter_mut())
+            .find(|scope| scope.id == scope_id)
+            .expect("lambda lexical scope must still be active");
+        debug_assert_eq!(scope.kind, ScopeKind::Lexical);
+        scope.bind(name, symbol_id);
+    }
 }

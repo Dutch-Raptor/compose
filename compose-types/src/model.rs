@@ -87,6 +87,11 @@ pub enum DiagnosticKind {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticPayload {
+    /// No direct witness satisfies a required interface.
+    MissingImplementation {
+        actual: Type,
+        interface: compose_typeinfo::TypeName,
+    },
     /// Incompatible types, including their full enclosing structure.
     /// The diagnostic's path identifies the conflicting component in both types.
     Mismatch {
@@ -149,7 +154,7 @@ impl DiagnosticPayload {
     #[must_use]
     pub const fn kind(&self) -> DiagnosticKind {
         match *self {
-            Self::Mismatch { .. } => DiagnosticKind::Mismatch,
+            Self::Mismatch { .. } | Self::MissingImplementation { .. } => DiagnosticKind::Mismatch,
             Self::InfiniteType { .. } => DiagnosticKind::InfiniteType,
             Self::NotCallable { .. } => DiagnosticKind::NotCallable,
             Self::Arity { expected, actual } => DiagnosticKind::Arity { expected, actual },
@@ -316,6 +321,7 @@ impl SignatureValidity for Signature {
 /// An already checked argument expression and its call-site provenance.
 #[derive(Debug, Clone)]
 pub struct Argument {
+    pub name: Option<String>,
     /// Available type, which may still contain inference variables or Unknowns.
     pub ty: Ty,
     /// Location of the supplied value, used if the parameter equality fails.
@@ -326,7 +332,11 @@ impl Argument {
     /// Pair an argument type with its origin.
     #[must_use]
     pub const fn new(ty: Ty, origin: Origin) -> Self {
-        Self { ty, origin }
+        Self {
+            ty,
+            origin,
+            name: None,
+        }
     }
 }
 
@@ -358,7 +368,7 @@ impl Completion {
     /// Whether evaluation can produce a value and continue normally.
     #[must_use]
     pub const fn completes_normally(&self) -> bool {
-        matches!(self, Self::Value(_))
+        matches!(self, Self::Value(ty) if !matches!(ty, Ty::Never))
     }
 }
 

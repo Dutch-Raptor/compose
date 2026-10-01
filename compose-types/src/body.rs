@@ -2,17 +2,20 @@
 use crate::check::Checker;
 use crate::declared::{InstantiateDeclaration, LowerDeclared};
 use crate::{
-    Argument, Completion, Origin, OriginKind, Ty, TypeRequirement, TypeResolver, TypingResult,
+    Argument, Completion, Origin, OriginKind, Ty, TyVarId, TypeRequirement, TypeResolver,
+    TypingResult,
 };
 use compose_error_codes::E0004_MUTATE_IMMUTABLE_VARIABLE;
 use compose_library::SourceDiagnostic;
 use compose_resolve::{ExprId, SymbolId};
+use compose_syntax::ast::ty::{Type as AstType, TypeForm};
 use compose_syntax::ast::{
     Arg, AssignOp, AstNode, BinOp, CodeBlock, Condition, Conditional, Expr, FnItem, FuncCall,
-    Ident, LetBinding, ParamKind, Pattern, Statement, UnOp, body_is_malformed, code_statements,
+    Ident, Lambda, LetBinding, ParamKind, Pattern, Statement, UnOp, body_is_malformed,
+    code_statements,
 };
 use compose_syntax::{Label, Span, SyntaxNode};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Capability of an expression independently of its inferred type.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,6 +26,7 @@ enum Access {
 }
 
 /// A binding retains completion, access mode, and any local assignment trace.
+#[derive(Clone)]
 struct Binding {
     /// Initializer completion and type, including non-completing initializers.
     value: Completion,
@@ -33,6 +37,7 @@ struct Binding {
 }
 
 /// Source trace needed to explain a later write to an immutable local.
+#[derive(Clone)]
 struct ImmutableLocal {
     /// The local binding's declaration site.
     declaration: Span,
@@ -40,6 +45,24 @@ struct ImmutableLocal {
     first_assignment: Option<Span>,
     /// Whether this binding still permits its first assignment.
     uninitialized: bool,
+}
+
+#[derive(Clone, Copy)]
+enum MemberObligationKind {
+    Field,
+    Method,
+}
+
+struct MemberObligation {
+    receiver: Ty,
+    output: Ty,
+    target: Span,
+    member: Span,
+    name: String,
+    access: Span,
+    kind: MemberObligationKind,
+    waiting_on: Option<TyVarId>,
+    complete: bool,
 }
 /// One module/function body. Resolved symbols provide scope identity; this map
 /// intentionally contains no enclosing function's locals.
@@ -58,19 +81,31 @@ struct Body<'a, 'b> {
     loop_depth: usize,
     /// The declaration which supplies the expected result, retained for explanations.
     result_requirement: Option<TypeRequirement>,
+    obligations: Vec<MemberObligation>,
+    ready_obligations: VecDeque<usize>,
+    obligation_watchers: BTreeMap<TyVarId, Vec<usize>>,
+    unreachable: bool,
+    inferred_result: bool,
 }
 
 impl<'a, 'b> Body<'a, 'b> {
     /// Start an isolated module or function body with no enclosing locals.
     fn new(file: &'a mut Checker<'b>) -> Self {
+        let mut solver = TypeResolver::new();
+        solver.interfaces(file.interfaces.clone(), file.implementations.clone());
         Self {
             file,
-            solver: TypeResolver::new(),
+            solver,
             bindings: BTreeMap::new(),
             generics: BTreeSet::new(),
             result: None,
             loop_depth: 0,
             result_requirement: None,
+            obligations: Vec::new(),
+            ready_obligations: VecDeque::new(),
+            obligation_watchers: BTreeMap::new(),
+            unreachable: false,
+            inferred_result: false,
         }
     }
 
@@ -81,13 +116,127 @@ impl<'a, 'b> Body<'a, 'b> {
             .import_error(cause, self.file.origin(span, OriginKind::Definition))
     }
 
+    fn annotation_contains_infer(annotation: AstType<'_>) -> bool {
+        match annotation.form() {
+            TypeForm::Infer => true,
+            TypeForm::Function { parameters, result } => {
+                parameters
+                    .function_parameters()
+                    .any(|parameter| Self::annotation_contains_infer(parameter.ty()))
+                    || result.is_some_and(Self::annotation_contains_infer)
+            }
+            TypeForm::Named { arguments, .. } => arguments
+                .is_some_and(|arguments| arguments.items().any(Self::annotation_contains_infer)),
+            TypeForm::Unit | TypeForm::Never | TypeForm::Missing => false,
+        }
+    }
+
+    fn lower_local_annotation(&mut self, annotation: AstType<'_>, owner: &Origin) -> Ty {
+        match annotation.form() {
+            TypeForm::Infer => self.solver.fresh(owner.clone()),
+            TypeForm::Unit => Ty::Unit,
+            TypeForm::Never => Ty::Never,
+            TypeForm::Missing => self.error(annotation.span(), "missing type annotation"),
+            TypeForm::Function { parameters, result } => {
+                let parameters = parameters
+                    .function_parameters()
+                    .map(|parameter| {
+                        let ty = self.lower_local_annotation(parameter.ty(), owner);
+                        if parameter.is_optional() {
+                            compose_typeinfo::FunctionParameter::optional(
+                                parameter.name().expect("named").as_str().into(),
+                                ty,
+                            )
+                        } else if parameter.is_variadic() {
+                            compose_typeinfo::FunctionParameter::variadic(None, ty)
+                        } else {
+                            compose_typeinfo::FunctionParameter::positional(ty)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                if let Err(message) = compose_typeinfo::semantic::validate_parameters(&parameters) {
+                    self.file.error(annotation.span(), message);
+                }
+                let result = match result {
+                    Some(result) => self.lower_local_annotation(result, owner),
+                    None => self.error(annotation.span(), "missing function result type"),
+                };
+                Ty::function_with_parameters(parameters, result)
+            }
+            TypeForm::Named { name, arguments } => {
+                let Some(symbol) = self.file.symbol(name.span()) else {
+                    return self.error(annotation.span(), "unresolved type");
+                };
+                let arguments: Vec<_> = arguments
+                    .into_iter()
+                    .flat_map(compose_syntax::ast::ty::TypeArgs::items)
+                    .map(|argument| self.lower_local_annotation(argument, owner))
+                    .collect();
+                if self.generics.contains(&symbol) && arguments.is_empty() {
+                    return Ty::Param(symbol);
+                }
+                let Some(template) = self.file.types.get(&symbol).cloned() else {
+                    return self.error(annotation.span(), "unsupported type or type arguments");
+                };
+                match template {
+                    crate::DeclaredType::App(identity, parameters)
+                        if parameters.len() == arguments.len() =>
+                    {
+                        Ty::App(identity, arguments)
+                    }
+                    template if arguments.is_empty() => template.lower(
+                        &mut self.solver,
+                        &self.file.origin(annotation.span(), OriginKind::Annotation),
+                        &BTreeMap::new(),
+                    ),
+                    _ => self.error(annotation.span(), "unsupported type or type arguments"),
+                }
+            }
+        }
+    }
+
+    fn local_annotation(
+        &mut self,
+        annotation: AstType<'_>,
+        owner: Origin,
+    ) -> (Ty, Option<crate::DeclaredType>) {
+        if Self::annotation_contains_infer(annotation) {
+            (self.lower_local_annotation(annotation, &owner), None)
+        } else {
+            let declared = self.file.annotation(annotation, &self.generics);
+            let lowered = declared.lower(&mut self.solver, &owner, &BTreeMap::new());
+            (lowered, Some(declared))
+        }
+    }
+
     /// Check statements in source order, preserving typeable tails after an exit.
     fn block(&mut self, node: &SyntaxNode) -> Completion {
+        self.block_with_expected(node, None)
+    }
+
+    fn block_with_expected(&mut self, node: &SyntaxNode, expected: Option<&Ty>) -> Completion {
         let mut result = Completion::Value(Ty::Unit);
         let entries: Vec<_> = code_statements(node).into_iter().collect();
         let last = entries.len().saturating_sub(1);
+        let inherited_unreachable = self.unreachable;
+        let mut warned = inherited_unreachable;
         for (index, entry) in entries.into_iter().enumerate() {
-            let value = self.statement(entry.statement);
+            self.unreachable = inherited_unreachable || !result.completes_normally();
+            if self.unreachable && !warned {
+                self.file.warnings.push(SourceDiagnostic::warning(
+                    entry.statement.span(),
+                    "unreachable code",
+                ));
+                warned = true;
+            }
+            let expectation = (index == last && !entry.discarded && !self.unreachable)
+                .then_some(expected)
+                .flatten();
+            let value = self.statement_with_expected(entry.statement, expectation);
+            // Service every obligation that became actionable while checking this
+            // statement. This preserves source-order diagnostic precedence while
+            // still leaving unresolved receiver heads queued for later facts.
+            self.settle_obligations();
             if result.completes_normally() {
                 result = if entry.discarded {
                     if value.completes_normally() {
@@ -98,17 +247,23 @@ impl<'a, 'b> Body<'a, 'b> {
                 } else {
                     value
                 };
-            } else if index == last && !entry.discarded {
-                result = value
-                    .type_for_check()
-                    .cloned()
-                    .map(Completion::UnreachableValue)
-                    .unwrap_or(Completion::NoNormalValue);
             }
         }
+        self.unreachable = inherited_unreachable;
         self.solver
             .record_completion(self.file.id(node.span()), result.clone());
         result
+    }
+
+    fn statement_with_expected(
+        &mut self,
+        statement: Statement<'_>,
+        expected: Option<&Ty>,
+    ) -> Completion {
+        match statement {
+            Statement::Expr(expr) => self.expr_expected(expr, expected),
+            statement => self.statement(statement),
+        }
     }
 
     /// Record a resolved binding without an assignment trace.
@@ -162,23 +317,20 @@ impl<'a, 'b> Body<'a, 'b> {
         let initial_value = binding.initial_value();
         let uninitialized = initial_value.is_none();
         let annotation = binding.type_annotation().map(|ty| {
-            let declared = self.file.annotation(ty, &self.generics);
-            let lowered = declared.lower(
-                &mut self.solver,
-                &self.file.origin(ty.span(), OriginKind::Annotation),
-                &BTreeMap::new(),
-            );
+            let owner = self.file.origin(binding.span(), OriginKind::Annotation);
+            let (lowered, declared) = self.local_annotation(ty, owner);
+            let requirement_span = ty.annotation_span();
             (
                 lowered,
                 ty.span(),
-                TypeRequirement {
-                    span: ty.annotation_span(),
+                declared.map(|declared| TypeRequirement {
+                    span: requirement_span,
                     ty: declared,
-                },
+                }),
             )
         });
         let value = match initial_value {
-            Some(expr) => self.expr(expr),
+            Some(expr) => self.expr_expected(expr, annotation.as_ref().map(|entry| &entry.0)),
             None => Completion::Value(self.error(
                 binding.span(),
                 "uninitialized locals are not supported by static checking",
@@ -217,22 +369,23 @@ impl<'a, 'b> Body<'a, 'b> {
             let span = binding
                 .initial_value()
                 .map_or_else(|| binding.span(), |expr| expr.span());
-            self.solver.equal(
-                &expected,
-                &actual,
-                self.file
-                    .origin(span, OriginKind::Annotation)
-                    .with_requirement(requirement.clone()),
+            let mut origin = self.file.origin(span, OriginKind::Annotation);
+            if let Some(requirement) = requirement.clone() {
+                origin = origin.with_requirement(requirement);
+            }
+            self.solver.compatible(&expected, &actual, origin);
+            let mut origin = Origin::new(
+                self.file.id(annotation_span),
+                binding
+                    .type_annotation()
+                    .expect("annotation exists")
+                    .annotation_span(),
+                OriginKind::Declaration,
             );
-            self.solver.declared(
-                expected,
-                Origin::new(
-                    self.file.id(annotation_span),
-                    requirement.span,
-                    OriginKind::Declaration,
-                )
-                .with_requirement(requirement),
-            )
+            if let Some(requirement) = requirement {
+                origin = origin.with_requirement(requirement);
+            }
+            self.solver.declared(expected, origin)
         } else {
             // A source local owns an inference slot. Binding it to already known
             // information reuses that fact's establishment, including aliases.
@@ -241,7 +394,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 .map_or_else(|| binding.span(), |expr| expr.span());
             let origin = self.file.origin(span, OriginKind::Definition);
             let local = self.solver.fresh(origin.clone());
-            self.solver.equal(&local, &actual, origin);
+            self.solver.compatible(&local, &actual, origin);
             local
         };
         if can_annotate {
@@ -293,25 +446,25 @@ impl<'a, 'b> Body<'a, 'b> {
             Statement::Let(binding) => self.let_binding(binding),
             Statement::Assign(assign) => {
                 let lhs = self.expr(assign.lhs());
-                let rhs = self.expr(assign.rhs());
+                let rhs = self.expr_expected(assign.rhs(), lhs.type_for_check());
                 self.check_assignment(assign.lhs(), assign.lhs().span());
                 if let (Some(expected), Some(actual)) = (lhs.type_for_check(), rhs.type_for_check())
                 {
                     if assign.op() == AssignOp::Assign {
-                        self.solver.equal(
+                        self.solver.compatible(
                             expected,
                             actual,
                             self.file
                                 .origin(assign.rhs().span(), OriginKind::Assignment),
                         );
                     } else {
-                        self.solver.equal(
+                        self.solver.compatible(
                             &Ty::Int,
                             expected,
                             self.file
                                 .origin(assign.lhs().span(), OriginKind::Assignment),
                         );
-                        self.solver.equal(
+                        self.solver.compatible(
                             &Ty::Int,
                             actual,
                             self.file
@@ -328,12 +481,19 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
             Statement::Return(ret) => {
-                let value = ret
-                    .value()
-                    .map_or(Completion::Value(Ty::Unit), |expr| self.expr(expr));
-                if let Some(expected) = &self.result {
+                let expected = if self.unreachable && self.inferred_result {
+                    None
+                } else {
+                    self.result.clone()
+                };
+                let value = ret.value().map_or(Completion::Value(Ty::Unit), |expr| {
+                    self.expr_expected(expr, expected.as_ref())
+                });
+                if self.unreachable && self.inferred_result {
+                    // Still check the operand, but dead returns do not infer the result.
+                } else if let Some(expected) = &self.result {
                     if let Some(actual) = value.type_for_check() {
-                        self.solver.equal(
+                        self.solver.compatible(
                             expected,
                             actual,
                             self.return_origin(ret.value(), ret.span()),
@@ -414,6 +574,31 @@ impl<'a, 'b> Body<'a, 'b> {
             return;
         }
 
+        if let Some(symbol) = self.place_symbol(lhs)
+            && self
+                .file
+                .resolution
+                .symbol_table
+                .get(symbol)
+                .is_some_and(|symbol| {
+                    matches!(
+                        symbol.symbol_origin,
+                        compose_resolve::symbol::SymbolOrigin::Capture { .. }
+                    )
+                })
+        {
+            self.file.errors.push(
+                SourceDiagnostic::error(
+                    assignment_span,
+                    "captured bindings cannot be reassigned",
+                )
+                .with_hint(
+                    "create a mutable local copy inside the lambda; rebinding it remains local to that invocation",
+                ),
+            );
+            return;
+        }
+
         let immutable_local = if let Some(symbol) = self.place_symbol(lhs) {
             if let Some(binding) = self.bindings.get_mut(&symbol) {
                 if binding.mutable {
@@ -456,6 +641,255 @@ impl<'a, 'b> Body<'a, 'b> {
         )
     }
 
+    fn defer_member(
+        &mut self,
+        receiver: Ty,
+        target: Span,
+        member: Span,
+        name: String,
+        access: Span,
+        kind: MemberObligationKind,
+    ) -> Ty {
+        let output = self
+            .solver
+            .fresh_dependent(&receiver, self.file.origin(access, OriginKind::Definition));
+        let id = self.obligations.len();
+        self.obligations.push(MemberObligation {
+            receiver,
+            output: output.clone(),
+            target,
+            member,
+            name,
+            access,
+            kind,
+            waiting_on: None,
+            complete: false,
+        });
+        self.ready_obligations.push_back(id);
+        output
+    }
+
+    fn wake_committed_obligations(&mut self) {
+        for variable in self.solver.take_committed_bindings() {
+            if let Some(waiting) = self.obligation_watchers.remove(&variable) {
+                for id in waiting {
+                    if !self.obligations[id].complete
+                        && self.obligations[id].waiting_on == Some(variable)
+                    {
+                        self.obligations[id].waiting_on = None;
+                        self.ready_obligations.push_back(id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn fail_obligation(&mut self, id: usize, span: Span, message: impl Into<String>) {
+        let cause = self.file.error(span, message);
+        let unknown = self
+            .solver
+            .import_error(cause, self.file.origin(span, OriginKind::Definition));
+        let output = self.obligations[id].output.clone();
+        self.solver.compatible(
+            &output,
+            &unknown,
+            self.file.origin(span, OriginKind::Definition),
+        );
+        self.obligations[id].complete = true;
+    }
+
+    fn resolve_member_obligation(&mut self, id: usize) {
+        let head = self.solver.head(&self.obligations[id].receiver);
+        match head {
+            Ty::Var(variable) => {
+                self.obligations[id].waiting_on = Some(variable);
+                self.obligation_watchers
+                    .entry(variable)
+                    .or_default()
+                    .push(id);
+            }
+            Ty::Unknown(unknown) => {
+                let output = self.obligations[id].output.clone();
+                self.solver.compatible(
+                    &output,
+                    &Ty::Unknown(unknown),
+                    self.file
+                        .origin(self.obligations[id].access, OriginKind::Definition),
+                );
+                self.obligations[id].complete = true;
+            }
+            head => match self.obligations[id].kind {
+                MemberObligationKind::Field => {
+                    let Ty::App(identity, arguments) = &head else {
+                        let span = self.obligations[id].member;
+                        self.fail_obligation(id, span, "unknown field");
+                        return;
+                    };
+                    let Some(class) = self
+                        .file
+                        .classes
+                        .values()
+                        .find(|class| &class.identity == identity)
+                        .cloned()
+                    else {
+                        let span = self.obligations[id].member;
+                        self.fail_obligation(id, span, "unknown field");
+                        return;
+                    };
+                    let name = self.obligations[id].name.clone();
+                    let Some(field) = class
+                        .fields
+                        .iter()
+                        .find(|field| field.name == name)
+                        .cloned()
+                    else {
+                        let span = self.obligations[id].member;
+                        self.fail_obligation(id, span, format!("unknown field `{name}`"));
+                        return;
+                    };
+                    let substitutions = class
+                        .parameters
+                        .iter()
+                        .copied()
+                        .zip(arguments.iter().cloned())
+                        .collect();
+                    let ty = field.ty.lower(
+                        &mut self.solver,
+                        &self
+                            .file
+                            .origin(self.obligations[id].access, OriginKind::Definition),
+                        &substitutions,
+                    );
+                    let member_id = self.file.id(self.obligations[id].member);
+                    self.file
+                        .check_member_access(field.symbol, self.obligations[id].member);
+                    self.file.members.insert(member_id, field.symbol);
+                    self.solver.record_expression(member_id, ty.clone());
+                    let output = self.obligations[id].output.clone();
+                    self.solver.compatible(
+                        &output,
+                        &ty,
+                        self.file
+                            .origin(self.obligations[id].access, OriginKind::Definition),
+                    );
+                    self.obligations[id].complete = true;
+                }
+                MemberObligationKind::Method => {
+                    let name = self.obligations[id].name.clone();
+                    let candidates: Vec<_> = self
+                        .file
+                        .library_members
+                        .iter()
+                        .filter(|member| {
+                            member.name == name
+                                && member.receiver != compose_typeinfo::Receiver::Associated
+                                && match (&member.owner, &head) {
+                                    (crate::DeclaredType::App(a, _), _)
+                                        if self.file.interfaces.contains(a) =>
+                                    {
+                                        self.solver.supports_interface(&head, a)
+                                    }
+                                    (crate::DeclaredType::App(a, _), Ty::App(b, _)) => a == b,
+                                    (crate::DeclaredType::Str, Ty::Str) => true,
+                                    (crate::DeclaredType::Int, Ty::Int) => true,
+                                    (crate::DeclaredType::Bool, Ty::Bool) => true,
+                                    _ => false,
+                                }
+                        })
+                        .map(|member| member.symbol)
+                        .collect();
+                    let [symbol] = candidates.as_slice() else {
+                        let span = self.obligations[id].member;
+                        self.fail_obligation(
+                            id,
+                            span,
+                            format!("unknown or ambiguous method `{name}`"),
+                        );
+                        return;
+                    };
+                    let access = self.obligations[id].access;
+                    self.file
+                        .check_member_access(*symbol, self.obligations[id].member);
+                    let Ty::Fn(parameters, result) = self.builtin(*symbol, access) else {
+                        unreachable!("method signature")
+                    };
+                    let mut parameters = parameters.into_iter();
+                    let Some(expected) = parameters.next() else {
+                        self.fail_obligation(
+                            id,
+                            access,
+                            "method signature is missing its receiver",
+                        );
+                        return;
+                    };
+                    let receiver = self.obligations[id].receiver.clone();
+                    self.solver.compatible(
+                        &expected.ty,
+                        &receiver,
+                        self.file.origin(
+                            self.obligations[id].target,
+                            OriginKind::Argument { index: 0 },
+                        ),
+                    );
+                    let method_parameters: Vec<_> = parameters.collect();
+                    let method_result = *result;
+                    let ty = Ty::function_with_parameters(
+                        method_parameters.clone(),
+                        method_result.clone(),
+                    );
+                    let member_id = self.file.id(self.obligations[id].member);
+                    self.file.members.insert(member_id, *symbol);
+                    let output = self.obligations[id].output.clone();
+                    match self.solver.head(&output) {
+                        Ty::Fn(supplied, supplied_result)
+                            if supplied.len() == method_parameters.len() =>
+                        {
+                            for (index, (expected, actual)) in
+                                method_parameters.iter().zip(&supplied).enumerate()
+                            {
+                                let origin = self
+                                    .solver
+                                    .owner_origin(&actual.ty)
+                                    .unwrap_or_else(|| {
+                                        self.file.origin(access, OriginKind::Argument { index })
+                                    })
+                                    .with_call_site(crate::CallSite {
+                                        callee: self.obligations[id].member,
+                                        kind: crate::CallableKind::Method,
+                                    });
+                                self.solver.compatible(&expected.ty, &actual.ty, origin);
+                            }
+                            self.solver.compatible(
+                                &method_result,
+                                &supplied_result,
+                                self.file.origin(access, OriginKind::Definition),
+                            );
+                        }
+                        _ => {
+                            self.solver.equal(
+                                &output,
+                                &ty,
+                                self.file.origin(access, OriginKind::Definition),
+                            );
+                        }
+                    }
+                    self.obligations[id].complete = true;
+                }
+            },
+        }
+    }
+
+    fn settle_obligations(&mut self) {
+        self.wake_committed_obligations();
+        while let Some(id) = self.ready_obligations.pop_front() {
+            if self.obligations[id].complete || self.obligations[id].waiting_on.is_some() {
+                continue;
+            }
+            self.resolve_member_obligation(id);
+            self.wake_committed_obligations();
+        }
+    }
+
     /// Resolve member access and enforce receiver capability before calling.
     fn callee(&mut self, expr: Expr<'_>, call_span: Span) -> Completion {
         if let Expr::FieldAccess(access) = expr {
@@ -464,58 +898,14 @@ impl<'a, 'b> Body<'a, 'b> {
                 return Completion::NoNormalValue;
             };
             let receiver_completes = receiver_completion.completes_normally();
-            let head = self.solver.head(&receiver);
-            if matches!(head, Ty::Unknown(_)) {
-                return if receiver_completes {
-                    Completion::Value(head)
-                } else {
-                    Completion::UnreachableValue(head)
-                };
-            }
-            let candidates: Vec<_> = self
-                .file
-                .library_members
-                .iter()
-                .filter(|m| {
-                    m.name == access.field().as_str()
-                        && m.receiver != compose_typeinfo::Receiver::Associated
-                        && match (&m.owner, &head) {
-                            (_, Ty::Var(_)) => true,
-                            (crate::DeclaredType::App(a, _), Ty::App(b, _)) => a == b,
-                            (crate::DeclaredType::Str, Ty::Str) => true,
-                            (crate::DeclaredType::Int, Ty::Int) => true,
-                            (crate::DeclaredType::Bool, Ty::Bool) => true,
-                            _ => false,
-                        }
-                })
-                .map(|m| (m.symbol, m.receiver))
-                .collect();
-            if candidates.len() != 1 {
-                return Completion::Value(self.error(
-                    access.span(),
-                    "unknown or ambiguous method; annotate the receiver",
-                ));
-            }
-            let (symbol, _) = candidates[0];
-            let Ty::Fn(parameters, result) = self.builtin(symbol, access.span()) else {
-                unreachable!("method signature");
-            };
-            self.file
-                .members
-                .insert(self.file.id(access.field().span()), symbol);
-            let mut parameters = parameters.into_iter();
-            let Some(expected) = parameters.next() else {
-                return Completion::Value(
-                    self.error(access.span(), "method signature is missing its receiver"),
-                );
-            };
-            self.solver.equal(
-                &expected.ty,
-                &receiver,
-                self.file
-                    .origin(access.target().span(), OriginKind::Argument { index: 0 }),
+            let ty = self.defer_member(
+                receiver,
+                access.target().span(),
+                access.field().span(),
+                access.field().as_str().to_owned(),
+                access.span(),
+                MemberObligationKind::Method,
             );
-            let ty = Ty::function_with_parameters(parameters.collect(), *result);
             let completion = if receiver_completes {
                 Completion::Value(ty)
             } else {
@@ -533,6 +923,16 @@ impl<'a, 'b> Body<'a, 'b> {
 
     /// Resolve a type member; instance methods remain unbound with their receiver parameter.
     fn associated(&mut self, path: compose_syntax::ast::PathAccess<'_>, span: Span) -> Completion {
+        if self.file.resolution.program.is_some()
+            && let Some(symbol) = self.file.symbol(path.span())
+        {
+            if self.file.signatures.contains_key(&symbol) {
+                let ty = self.builtin(symbol, span);
+                self.solver
+                    .record_expression(self.file.id(span), ty.clone());
+                return Completion::Value(ty);
+            }
+        }
         let owner = self
             .file
             .symbol(path.target().span())
@@ -555,6 +955,7 @@ impl<'a, 'b> Body<'a, 'b> {
             .collect();
         if let [symbol] = members.as_slice() {
             let symbol = *symbol;
+            self.file.check_member_access(symbol, path.member().span());
             let ty = self.builtin(symbol, span);
             self.file.members.insert(self.file.id(path.span()), symbol);
             self.file
@@ -568,11 +969,190 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
+    fn lambda(&mut self, lambda: Lambda<'_>, expected: Option<&Ty>) -> Completion {
+        let owner = self.file.origin(lambda.span(), OriginKind::Definition);
+        let mut parameters = Vec::new();
+
+        let captures = self
+            .file
+            .resolution
+            .lambda_captures
+            .get(&self.file.id(lambda.span()))
+            .cloned()
+            .unwrap_or_default();
+        for capture in captures {
+            let Some(symbol) = self.file.resolution.symbol_table.get(capture) else {
+                continue;
+            };
+            let compose_resolve::symbol::SymbolOrigin::Capture { source, .. } =
+                symbol.symbol_origin
+            else {
+                continue;
+            };
+            let Some(source_binding) = self.bindings.get(&source).cloned() else {
+                self.file.error(
+                    lambda.span(),
+                    "captured value is unavailable in the enclosing body",
+                );
+                continue;
+            };
+            if let Some(ty) = source_binding.value.type_for_check() {
+                self.solver.bind_symbol(capture, ty.clone());
+            }
+            self.bindings.insert(
+                capture,
+                Binding {
+                    value: source_binding.value,
+                    mutable: false,
+                    immutable_local: None,
+                },
+            );
+        }
+
+        for param in lambda.params().children() {
+            let parameter_ty = if param.is_ref() {
+                self.error(param.span(), "reference parameters are not supported")
+            } else if param.name().is_none() {
+                self.error(param.span(), "only simple lambda parameters are supported")
+            } else if let Some(annotation) = param.type_annotation() {
+                let (ty, declared) = self.local_annotation(annotation, owner.clone());
+                if let Some(declared) = declared {
+                    self.solver.declared(
+                        ty,
+                        self.file
+                            .origin(annotation.span(), OriginKind::Declaration)
+                            .with_requirement(TypeRequirement {
+                                span: annotation.annotation_span(),
+                                ty: declared,
+                            }),
+                    )
+                } else {
+                    ty
+                }
+            } else {
+                self.solver.fresh(owner.clone())
+            };
+            let name = param.name().map(|name| name.as_str().to_owned());
+            parameters.push(match param.kind() {
+                ParamKind::Named(_) => compose_typeinfo::FunctionParameter::optional(
+                    name.expect("named"),
+                    parameter_ty,
+                ),
+                _ if param.is_variadic() => {
+                    compose_typeinfo::FunctionParameter::variadic(name, parameter_ty)
+                }
+                _ => compose_typeinfo::FunctionParameter::new(name, parameter_ty),
+            });
+        }
+
+        if let Err(message) = compose_typeinfo::semantic::validate_parameters(&parameters) {
+            self.file.error(lambda.params().span(), message);
+        }
+        // Defaults are checked before introducing any parameter bindings.
+        for (param, parameter) in lambda.params().children().zip(&parameters) {
+            if let ParamKind::Named(named) = param.kind() {
+                let value = self.expr_expected(named.expr(), Some(&parameter.ty));
+                if let Some(actual) = value.type_for_check() {
+                    self.solver.compatible(
+                        &parameter.ty,
+                        actual,
+                        self.file
+                            .origin(named.expr().span(), OriginKind::Annotation),
+                    );
+                }
+            }
+        }
+        for (param, parameter) in lambda.params().children().zip(&parameters) {
+            if let Some(name) = param.name() {
+                let ty = if param.is_variadic() {
+                    self.file
+                        .vector
+                        .clone()
+                        .map(|vector| Ty::App(vector, vec![parameter.ty.clone()]))
+                        .unwrap_or_else(|| {
+                            self.error(param.span(), "variadic binding requires Vec")
+                        })
+                } else {
+                    parameter.ty.clone()
+                };
+                self.bind(name, Completion::Value(ty), param.is_mut());
+            }
+        }
+
+        let result = self.solver.fresh(owner.clone());
+        let function = Ty::function_with_parameters(parameters, result.clone());
+        if let Some(expected) = expected {
+            self.solver.compatible(
+                expected,
+                &function,
+                self.file.origin(lambda.span(), OriginKind::Annotation),
+            );
+        }
+
+        let outer_result = self.result.replace(result.clone());
+        let outer_inferred = std::mem::replace(&mut self.inferred_result, expected.is_none());
+        let outer_unreachable = std::mem::replace(&mut self.unreachable, false);
+        let outer_requirement = self.result_requirement.take();
+        let outer_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
+        let completion = self.block_with_expected(lambda.to_untyped(), Some(&result));
+        if completion.completes_normally()
+            && let Some(actual) = completion.type_for_check()
+        {
+            self.solver.compatible(
+                &result,
+                actual,
+                self.return_origin(result_expression(lambda.to_untyped()), lambda.span()),
+            );
+        }
+        if !completion.completes_normally() && matches!(self.solver.head(&result), Ty::Var(_)) {
+            self.solver.equal(&result, &Ty::Never, owner.clone());
+        }
+        self.inferred_result = outer_inferred;
+        self.unreachable = outer_unreachable;
+        self.result = outer_result;
+        self.result_requirement = outer_requirement;
+        self.loop_depth = outer_loop_depth;
+
+        Completion::Value(function)
+    }
+
     /// Check an expression and record its completion under its syntax identity.
     fn expr(&mut self, expr: Expr<'_>) -> Completion {
-        let value = self.expr_inner(expr);
+        self.expr_expected(expr, None)
+    }
+
+    fn expr_expected(&mut self, expr: Expr<'_>, expected: Option<&Ty>) -> Completion {
+        let mut value = match expr {
+            Expr::Lambda(lambda) => self.lambda(lambda, expected),
+            Expr::Parenthesized(parenthesized) => {
+                self.expr_expected(parenthesized.expr(), expected)
+            }
+            Expr::CodeBlock(block) => self.block_with_expected(block.to_untyped(), expected),
+            Expr::Conditional(conditional) => self.conditional_expected(conditional, expected),
+            Expr::Array(literal) => self.vector_literal_expected(literal, expected),
+            expr => self.expr_inner(expr),
+        };
+        if value
+            .type_for_check()
+            .is_some_and(|ty| self.solver.head(ty) == Ty::Never)
+        {
+            value = Completion::UnreachableValue(Ty::Never);
+        }
         self.solver
             .record_completion(self.file.id(expr.span()), value.clone());
+        if let (Some(expected), Some(actual)) = (expected, value.type_for_check()) {
+            if let Some(ty) = self.solver.existential(
+                expected,
+                actual,
+                self.file.origin(expr.span(), OriginKind::Annotation),
+            ) {
+                return if value.completes_normally() {
+                    Completion::Value(ty)
+                } else {
+                    Completion::UnreachableValue(ty)
+                };
+            }
+        }
         value
     }
 
@@ -583,21 +1163,34 @@ impl<'a, 'b> Body<'a, 'b> {
         origin: crate::Origin,
         reachable: bool,
         joined: &mut Option<Ty>,
+        expected: Option<&Ty>,
     ) -> bool {
-        let value = self.block(block.to_untyped());
+        let value = self.block_with_expected(block.to_untyped(), expected);
 
-        if let Some(actual) = value.type_for_check() {
+        if reachable
+            && value.completes_normally()
+            && let Some(actual) = value.type_for_check()
+        {
             let expected = joined.get_or_insert_with(|| self.solver.fresh(origin.clone()));
-            self.solver.equal(expected, actual, origin);
+            self.solver.compatible(expected, actual, origin);
         }
         reachable && value.completes_normally()
     }
 
     /// Unify completing branches while retaining exits from each branch.
     fn conditional(&mut self, cond: Conditional<'_>) -> Completion {
+        self.conditional_expected(cond, None)
+    }
+
+    fn conditional_expected(&mut self, cond: Conditional<'_>, expected: Option<&Ty>) -> Completion {
         let mut reachable = self.condition(cond.condition());
         let implicit_else = cond.cond_else().is_none();
-        let mut joined = implicit_else.then_some(Ty::Unit);
+        let mut joined = if implicit_else {
+            Some(Ty::Unit)
+        } else {
+            expected.cloned()
+        };
+        let branch_expected = (!implicit_else).then_some(expected).flatten();
         let id = self.file.id(cond.span());
         let branch_origin = |block: CodeBlock<'_>, index| {
             (
@@ -615,6 +1208,7 @@ impl<'a, 'b> Body<'a, 'b> {
             self.file.origin(span, kind),
             reachable,
             &mut joined,
+            branch_expected,
         );
         let mut index = 1;
         for alt in cond.cond_alternates() {
@@ -628,6 +1222,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.file.origin(span, kind),
                 reachable,
                 &mut joined,
+                branch_expected,
             );
             index += 1;
         }
@@ -638,39 +1233,32 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.file.origin(span, kind),
                 reachable,
                 &mut joined,
+                branch_expected,
             );
         } else {
             completes |= reachable;
         }
         if completes {
             Completion::Value(joined.expect("a completing branch establishes a type"))
-        } else if let Some(joined) = joined {
-            Completion::UnreachableValue(joined)
         } else {
-            Completion::NoNormalValue
+            Completion::UnreachableValue(Ty::Never)
         }
     }
 
     /// Require Bool and report whether the condition can complete normally.
     fn condition(&mut self, condition: Condition<'_>) -> bool {
         let value = self.expr(condition.expr());
-        if let Some(actual) = value.type_for_check() {
-            self.solver.equal(
+        if value.completes_normally()
+            && let Some(actual) = value.type_for_check()
+        {
+            self.solver.compatible(
                 &Ty::Bool,
                 actual,
                 self.file
                     .origin(condition.expr().span(), OriginKind::Condition),
             );
         }
-        if value.completes_normally() {
-            true
-        } else {
-            self.file.error(
-                condition.expr().span(),
-                "condition must complete normally with a Bool value",
-            );
-            false
-        }
+        value.completes_normally()
     }
 
     /// Check the callee and arguments in source order before constraining the call.
@@ -686,20 +1274,59 @@ impl<'a, 'b> Body<'a, 'b> {
             },
         };
         let callee = self.callee(call.callee(), call.span());
+        self.settle_obligations();
+        let expected_parameters = callee.type_for_check().and_then(|ty| {
+            if let Ty::Fn(parameters, _) = self.solver.head(ty) {
+                Some(parameters.into_iter().collect::<Vec<_>>())
+            } else {
+                None
+            }
+        });
         let mut arguments = Vec::new();
         let mut all_types_available = callee.type_for_check().is_some();
         let mut completes_normally = callee.completes_normally();
+        let names: Vec<_> = call
+            .args()
+            .items()
+            .map(|arg| match arg {
+                Arg::Named(named) => Some(named.name().as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        let matched = expected_parameters
+            .as_ref()
+            .map(|parameters| compose_typeinfo::semantic::match_arguments(parameters, &names));
+        let mut matching_failed = false;
+        if let Some(Err(message)) = &matched {
+            if !expected_parameters.as_ref().is_some_and(|p| {
+                p.iter()
+                    .all(|p| p.mode == compose_typeinfo::ParameterMode::Positional)
+            }) || names.iter().any(Option::is_some)
+            {
+                self.file.error(call.args().span(), message.clone());
+                matching_failed = true;
+            }
+        }
         for (index, arg) in call.args().items().enumerate() {
-            let value = match arg {
-                Arg::Pos(expr) => self.expr(expr),
-                Arg::Named(named) => {
-                    self.expr(named.expr());
-                    Completion::Value(self.error(arg.span(), "named arguments are not supported"))
-                }
+            let expression = match arg {
+                Arg::Pos(expr) => expr,
+                Arg::Named(named) => named.expr(),
             };
+            let expected = matched
+                .as_ref()
+                .and_then(|matched| matched.as_ref().ok())
+                .and_then(|indices| indices.get(index))
+                .and_then(|index| {
+                    expected_parameters
+                        .as_ref()
+                        .and_then(|parameters| parameters.get(*index))
+                })
+                .map(|parameter| &parameter.ty);
+            let value = self.expr_expected(expression, expected);
             completes_normally &= value.completes_normally();
             if let Some(ty) = value.type_for_check() {
                 arguments.push(Argument {
+                    name: names[index].clone(),
                     ty: ty.clone(),
                     origin: self.file.origin(arg.span(), OriginKind::Argument { index }),
                 });
@@ -713,6 +1340,13 @@ impl<'a, 'b> Body<'a, 'b> {
         if !all_types_available {
             return Completion::NoNormalValue;
         }
+        if matching_failed {
+            return if let Ty::Fn(_, result) = self.solver.head(callee_ty) {
+                Completion::Value(*result)
+            } else {
+                Completion::NoNormalValue
+            };
+        }
         let ty = self.solver.call(
             callee_ty,
             &arguments,
@@ -721,7 +1355,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 .origin(call.span(), OriginKind::Call)
                 .with_call_site(call_site),
         );
-        if completes_normally {
+        if self.solver.head(&ty) == Ty::Never {
+            Completion::UnreachableValue(Ty::Never)
+        } else if completes_normally {
             Completion::Value(ty)
         } else {
             Completion::UnreachableValue(ty)
@@ -730,22 +1366,41 @@ impl<'a, 'b> Body<'a, 'b> {
 
     /// Unify completing elements under the library's Vec identity.
     fn vector_literal(&mut self, literal: compose_syntax::ast::Array<'_>) -> Completion {
+        self.vector_literal_expected(literal, None)
+    }
+
+    fn vector_literal_expected(
+        &mut self,
+        literal: compose_syntax::ast::Array<'_>,
+        expected: Option<&Ty>,
+    ) -> Completion {
         let origin = self.file.origin(literal.span(), OriginKind::Definition);
-        let mut element = None;
+        let mut element = expected.and_then(|expected| match self.solver.head(expected) {
+            Ty::App(name, arguments)
+                if Some(&name) == self.file.vector.as_ref() && arguments.len() == 1 =>
+            {
+                Some(arguments[0].clone())
+            }
+            _ => None,
+        });
         let mut completes = true;
 
         for (index, expr) in literal.elements().enumerate() {
-            let value = self.expr(expr);
+            let value = self.expr_expected(expr, element.as_ref());
             completes &= value.completes_normally();
             if let Some(ty) = value.type_for_check() {
                 let element = element.get_or_insert_with(|| self.solver.fresh(origin.clone()));
-                self.solver.equal(
+                self.solver.compatible(
                     element,
                     ty,
                     self.file
                         .origin(expr.span(), OriginKind::Argument { index }),
                 );
             }
+        }
+
+        if !completes && element.is_none() {
+            return Completion::NoNormalValue;
         }
 
         let Some(name) = self.file.vector.clone() else {
@@ -800,7 +1455,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         self.file.vector.clone().expect("checked"),
                         vec![element.clone()],
                     );
-                    self.solver.equal(
+                    self.solver.compatible(
                         &expected,
                         &ty,
                         self.file
@@ -883,11 +1538,13 @@ impl<'a, 'b> Body<'a, 'b> {
                 continue;
             };
             let expected = declared.ty.lower(&mut self.solver, &origin, &substitutions);
+            self.file
+                .check_member_access(declared.symbol, field.name().span());
             let field_id = self.file.id(field.name().span());
             self.file.members.insert(field_id, declared.symbol);
             self.solver.record_expression(field_id, expected.clone());
             if let Some(actual) = value.type_for_check() {
-                self.solver.equal(
+                self.solver.compatible(
                     &expected,
                     actual,
                     self.file
@@ -917,41 +1574,14 @@ impl<'a, 'b> Body<'a, 'b> {
         let Some(receiver_ty) = receiver.type_for_check().cloned() else {
             return Completion::NoNormalValue;
         };
-        let head = self.solver.head(&receiver_ty);
-        let Ty::App(identity, arguments) = &head else {
-            return Completion::Value(self.error(access.span(), "unknown field"));
-        };
-        let Some(class) = self
-            .file
-            .classes
-            .values()
-            .find(|class| &class.identity == identity)
-            .cloned()
-        else {
-            return Completion::Value(self.error(access.span(), "unknown field"));
-        };
-        let Some(field) = class
-            .fields
-            .iter()
-            .find(|field| field.name == access.field().as_str())
-        else {
-            let message = format!("unknown field `{}`", access.field().as_str());
-            return Completion::Value(self.error(access.field().span(), &message));
-        };
-        let substitutions = class
-            .parameters
-            .iter()
-            .copied()
-            .zip(arguments.iter().cloned())
-            .collect();
-        let ty = field.ty.lower(
-            &mut self.solver,
-            &self.file.origin(access.span(), OriginKind::Definition),
-            &substitutions,
+        let ty = self.defer_member(
+            receiver_ty,
+            access.target().span(),
+            access.field().span(),
+            access.field().as_str().to_owned(),
+            access.span(),
+            MemberObligationKind::Field,
         );
-        let field_id = self.file.id(access.field().span());
-        self.file.members.insert(field_id, field.symbol);
-        self.solver.record_expression(field_id, ty.clone());
         if receiver.completes_normally() {
             Completion::Value(ty)
         } else {
@@ -972,7 +1602,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     _ => return Completion::Value(self.error(span, "unsupported unary operator")),
                 };
                 if let Some(actual) = value.type_for_check() {
-                    self.solver.equal(
+                    self.solver.compatible(
                         &expected,
                         actual,
                         self.file
@@ -994,7 +1624,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     _ => return Completion::Value(self.error(span, "unsupported binary operator")),
                 };
                 if let Some(lhs) = lhs.type_for_check() {
-                    self.solver.equal(
+                    self.solver.compatible(
                         &expected,
                         lhs,
                         self.file
@@ -1002,7 +1632,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     );
                 }
                 if let Some(rhs) = rhs.type_for_check() {
-                    self.solver.equal(
+                    self.solver.compatible(
                         &expected,
                         rhs,
                         self.file
@@ -1063,6 +1693,7 @@ pub(crate) fn check_module(
     let id = file.id(node.span());
     let mut body = Body::new(file);
     body.block(node);
+    body.settle_obligations();
     bodies.insert(id, body.solver.finish());
 }
 
@@ -1090,6 +1721,10 @@ pub(crate) fn check_function(
     let origin = file.origin(item.span(), OriginKind::Annotation);
     let mut body = Body::new(file);
     body.generics = signature.type_parameters.iter().copied().collect();
+    for (ty, interface) in &signature.bounds {
+        let ty = ty.lower(&mut body.solver, &origin, &BTreeMap::new());
+        body.solver.assume_bound(ty, interface.clone());
+    }
     let result = signature
         .result
         .lower(&mut body.solver, &origin, &BTreeMap::new());
@@ -1099,6 +1734,23 @@ pub(crate) fn check_function(
         ty: signature.result.clone(),
     });
 
+    // No callable parameter is in scope while checking a default expression.
+    for (param, parameter) in item.params().children().zip(&signature.parameters) {
+        if let ParamKind::Named(named) = param.kind() {
+            let expected = parameter
+                .ty
+                .lower(&mut body.solver, &origin, &BTreeMap::new());
+            let value = body.expr_expected(named.expr(), Some(&expected));
+            if let Some(actual) = value.type_for_check() {
+                body.solver.compatible(
+                    &expected,
+                    actual,
+                    body.file
+                        .origin(named.expr().span(), OriginKind::Annotation),
+                );
+            }
+        }
+    }
     for (param, ty) in item.params().children().zip(&signature.parameters) {
         let lowered = ty.ty.lower(
             &mut body.solver,
@@ -1126,17 +1778,29 @@ pub(crate) fn check_function(
             ParamKind::Named(named) => vec![named.name()],
         };
         for name in names {
-            body.bind(name, Completion::Value(ty.clone()), param.is_mut());
+            let binding_ty = if param.is_variadic() {
+                body.file
+                    .vector
+                    .clone()
+                    .map(|vector| Ty::App(vector, vec![ty.clone()]))
+                    .unwrap_or_else(|| body.error(param.span(), "variadic binding requires Vec"))
+            } else {
+                ty.clone()
+            };
+            body.bind(name, Completion::Value(binding_ty), param.is_mut());
         }
     }
-    let completion = body.block(block.to_untyped());
-    if let Some(actual) = completion.type_for_check() {
-        body.solver.equal(
+    let completion = body.block_with_expected(block.to_untyped(), Some(&result));
+    if completion.completes_normally()
+        && let Some(actual) = completion.type_for_check()
+    {
+        body.solver.compatible(
             &result,
             actual,
             body.return_origin(result_expression(block.to_untyped()), block.span()),
         );
     }
+    body.settle_obligations();
     bodies.insert(id, body.solver.finish());
 }
 

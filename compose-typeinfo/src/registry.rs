@@ -51,6 +51,12 @@ pub enum DeclarationPath {
 /// Why a library declaration could not be made safe for checker consumption.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeclarationErrorKind {
+    /// A bound or implementation references a non-interface type.
+    InvalidInterface,
+    /// Two witness templates can apply to the same concrete type.
+    OverlappingImplementation,
+    /// Parameter modes cannot be matched consistently.
+    InvalidCallable(String),
     /// Two declarations use the same source-visible export name.
     DuplicateExport,
     /// Two exported types reuse one nominal identity.
@@ -115,6 +121,11 @@ impl fmt::Display for DeclarationError {
         }
         f.write_str(": ")?;
         match &self.kind {
+            DeclarationErrorKind::InvalidInterface => f.write_str("expected an interface"),
+            DeclarationErrorKind::OverlappingImplementation => {
+                f.write_str("overlapping interface implementation")
+            }
+            DeclarationErrorKind::InvalidCallable(message) => f.write_str(message),
             DeclarationErrorKind::DuplicateExport => f.write_str("duplicate export"),
             DeclarationErrorKind::DuplicateTypeIdentity => {
                 f.write_str("nominal identity is already exported")
@@ -174,6 +185,7 @@ pub struct TypeInfoBuilder {
     types: Vec<TypeDraft>,
     functions: Vec<FunctionDraft>,
     vector: Option<TypeName>,
+    implementations: Vec<crate::InterfaceImplementation>,
 }
 
 impl TypeInfoBuilder {
@@ -184,6 +196,7 @@ impl TypeInfoBuilder {
             types: Vec::new(),
             functions: Vec::new(),
             vector: None,
+            implementations: Vec::new(),
         }
     }
 
@@ -212,6 +225,11 @@ impl TypeInfoBuilder {
     /// Select the temporary nominal Vec identity used by literals and `for`.
     pub fn set_vector(&mut self, identity: TypeName) {
         self.vector = Some(identity);
+    }
+
+    /// Add a library-owned interface witness template.
+    pub fn add_implementation(&mut self, implementation: crate::InterfaceImplementation) {
+        self.implementations.push(implementation);
     }
 
     /// Validate the complete graph and expose it through an immutable registry.
@@ -261,6 +279,72 @@ impl TypeInfoBuilder {
                 &mut errors,
             );
         }
+        let interfaces: HashSet<_> = self
+            .types
+            .iter()
+            .filter(|draft| matches!(draft.definition.kind, DefinitionKind::Interface))
+            .map(|draft| draft.definition.identity.clone())
+            .collect();
+        for (index, implementation) in self.implementations.iter().enumerate() {
+            let export = implementation.interface.to_string();
+            if !interfaces.contains(&implementation.interface) {
+                errors.push(error(&export, DeclarationErrorKind::InvalidInterface));
+            }
+            fn parameters(ty: &DeclaredType, scope: &mut HashSet<SymbolId>) {
+                match ty {
+                    DeclaredType::Param(id) => {
+                        scope.insert(*id);
+                    }
+                    DeclaredType::App(_, args) => {
+                        for ty in args {
+                            parameters(ty, scope);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut scope = HashSet::new();
+            parameters(&implementation.target, &mut scope);
+            validate_type(
+                &export,
+                &implementation.target,
+                &scope,
+                &identities,
+                &mut Vec::new(),
+                &mut errors,
+            );
+            for (ty, interface) in &implementation.bounds {
+                validate_type(
+                    &export,
+                    ty,
+                    &scope,
+                    &identities,
+                    &mut Vec::new(),
+                    &mut errors,
+                );
+                if !interfaces.contains(interface) {
+                    errors.push(error(&export, DeclarationErrorKind::InvalidInterface));
+                }
+            }
+            fn overlaps(a: &DeclaredType, b: &DeclaredType) -> bool {
+                match (a, b) {
+                    (DeclaredType::Param(_), _) | (_, DeclaredType::Param(_)) => true,
+                    (DeclaredType::App(a, x), DeclaredType::App(b, y)) => {
+                        a == b && x.len() == y.len() && x.iter().zip(y).all(|(a, b)| overlaps(a, b))
+                    }
+                    _ => a == b,
+                }
+            }
+            if self.implementations[..index].iter().any(|other| {
+                other.interface == implementation.interface
+                    && overlaps(&other.target, &implementation.target)
+            }) {
+                errors.push(error(
+                    &export,
+                    DeclarationErrorKind::OverlappingImplementation,
+                ));
+            }
+        }
         if let Some(vector) = self
             .vector
             .as_ref()
@@ -296,6 +380,7 @@ impl TypeInfoBuilder {
                 .map(|draft| (draft.name, draft.signature))
                 .collect(),
             vector: self.vector,
+            implementations: self.implementations,
         })
     }
 }
@@ -308,6 +393,7 @@ pub struct TypeInfoRegistry {
     types: BTreeMap<String, RegisteredType>,
     functions: BTreeMap<String, CallableSignature>,
     vector: Option<TypeName>,
+    implementations: Vec<crate::InterfaceImplementation>,
 }
 
 impl TypeInfoRegistry {
@@ -333,6 +419,7 @@ impl TypeInfoRegistry {
                 })
                 .collect(),
             vector: self.vector.clone(),
+            implementations: self.implementations.clone(),
         }
     }
 
@@ -366,6 +453,11 @@ impl TypeInfoRegistry {
     #[must_use]
     pub const fn vector(&self) -> Option<&TypeName> {
         self.vector.as_ref()
+    }
+
+    /// Library-owned coherent witness templates.
+    pub fn implementations(&self) -> &[crate::InterfaceImplementation] {
+        &self.implementations
     }
 
     /// Atomically add a type to an existing valid registry.
@@ -453,7 +545,7 @@ fn validate_type_draft(
     );
 
     match &draft.definition.kind {
-        DefinitionKind::Native => {}
+        DefinitionKind::Native | DefinitionKind::Interface => {}
         DefinitionKind::Struct(fields) => validate_fields(
             &draft.name,
             fields,
@@ -538,6 +630,12 @@ fn validate_signature(
     path: &mut Vec<DeclarationPath>,
     errors: &mut Vec<DeclarationError>,
 ) {
+    if let Err(message) = crate::semantic::validate_parameters(&signature.parameters) {
+        errors.push(error(
+            export,
+            DeclarationErrorKind::InvalidCallable(message),
+        ));
+    }
     let ids: Vec<_> = signature
         .type_parameters
         .iter()
@@ -561,6 +659,15 @@ fn validate_signature(
         path.push(DeclarationPath::Parameter(index));
         validate_type(export, &parameter.ty, &scope, identities, path, errors);
         path.pop();
+    }
+    for (ty, interface) in &signature.bounds {
+        validate_type(export, ty, &scope, identities, path, errors);
+        if !identities.contains_key(interface) {
+            errors.push(error(
+                export,
+                DeclarationErrorKind::UnknownType(interface.clone()),
+            ));
+        }
     }
     path.push(DeclarationPath::Result);
     validate_type(export, &signature.result, &scope, identities, path, errors);
@@ -597,7 +704,11 @@ fn validate_type(
     errors: &mut Vec<DeclarationError>,
 ) {
     match ty {
-        DeclaredType::Int | DeclaredType::Bool | DeclaredType::Str | DeclaredType::Unit => {}
+        DeclaredType::Int
+        | DeclaredType::Bool
+        | DeclaredType::Str
+        | DeclaredType::Unit
+        | DeclaredType::Never => {}
         DeclaredType::Param(parameter) => {
             if !scope.contains(parameter) {
                 errors.push(DeclarationError {
@@ -633,6 +744,12 @@ fn validate_type(
             }
         }
         DeclaredType::Fn(parameters, result) => {
+            if let Err(message) = crate::semantic::validate_parameters(parameters) {
+                errors.push(error(
+                    export,
+                    DeclarationErrorKind::InvalidCallable(message),
+                ));
+            }
             for (index, parameter) in parameters.iter().enumerate() {
                 path.push(DeclarationPath::Parameter(index));
                 validate_type(export, &parameter.ty, scope, identities, path, errors);
