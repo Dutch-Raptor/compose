@@ -126,6 +126,30 @@ struct Server {
 }
 
 impl Server {
+    fn refresh_program_documents(&mut self, connection: &Connection, changed: &Uri) -> Result<()> {
+        let mut documents: Vec<_> = self
+            .documents
+            .values()
+            .filter(|document| &document.uri != changed && self.workspace.is_file(&document.uri))
+            .map(|document| {
+                (
+                    document.uri.clone(),
+                    document.version,
+                    document.text.clone(),
+                )
+            })
+            .collect();
+        documents.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
+        for (uri, version, text) in documents {
+            let document = self
+                .workspace
+                .document(uri.clone(), version, text, &self.library)?;
+            self.publish(connection, &document)?;
+            self.documents.insert(uri, document);
+        }
+        Ok(())
+    }
+
     fn request(&self, request: Request) -> Response {
         let result = match request.method.as_str() {
             "textDocument/hover" => parse::<HoverParams>(request.params).map(|params| {
@@ -196,11 +220,15 @@ impl Server {
             "textDocument/didOpen" => {
                 let params: DidOpenTextDocumentParams = parse(notification.params)?;
                 let text = params.text_document;
-                let document =
-                    Document::new(text.uri.clone(), text.version, text.text, &self.library)?;
-                self.workspace.update(&text.uri, &document.text)?;
+                let document = self.workspace.document(
+                    text.uri.clone(),
+                    text.version,
+                    text.text,
+                    &self.library,
+                )?;
                 self.publish(connection, &document)?;
-                self.documents.insert(text.uri, document);
+                self.documents.insert(text.uri.clone(), document);
+                self.refresh_program_documents(connection, &text.uri)?;
             }
             "textDocument/didChange" => {
                 let params: DidChangeTextDocumentParams = parse(notification.params)?;
@@ -224,16 +252,16 @@ impl Server {
                         text = change.text;
                     }
                 }
-                let document = Document::new(
+                let document = self.workspace.document(
                     params.text_document.uri.clone(),
                     params.text_document.version,
                     text,
                     &self.library,
                 )?;
-                self.workspace
-                    .update(&params.text_document.uri, &document.text)?;
                 self.publish(connection, &document)?;
-                self.documents.insert(params.text_document.uri, document);
+                self.documents
+                    .insert(params.text_document.uri.clone(), document);
+                self.refresh_program_documents(connection, &params.text_document.uri)?;
             }
             "textDocument/didClose" => {
                 let params: DidCloseTextDocumentParams = parse(notification.params)?;
@@ -241,8 +269,9 @@ impl Server {
                 self.workspace.close(&params.text_document.uri)?;
                 Self::send_diagnostics(
                     connection,
-                    PublishDiagnosticsParams::new(params.text_document.uri, vec![], None),
+                    PublishDiagnosticsParams::new(params.text_document.uri.clone(), vec![], None),
                 )?;
+                self.refresh_program_documents(connection, &params.text_document.uri)?;
             }
             // No work is queued: cancellation and optional client notifications
             // require no state changes in this synchronous implementation.

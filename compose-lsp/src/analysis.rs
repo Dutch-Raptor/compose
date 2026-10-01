@@ -15,6 +15,7 @@ use std::io::{Read, Write};
 struct EditorWorld<'a> {
     source: Source,
     library: &'a Library,
+    modules: Vec<Source>,
 }
 
 impl World for EditorWorld<'_> {
@@ -24,6 +25,8 @@ impl World for EditorWorld<'_> {
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.source.id() {
             Ok(self.source.clone())
+        } else if let Some(source) = self.modules.iter().find(|source| source.id() == id) {
+            Ok(source.clone())
         } else {
             Err(FileError::NotFound(id.path().as_path().clone()))
         }
@@ -53,6 +56,7 @@ pub(crate) struct Document {
     source: Source,
     report: Option<FileCheckResult>,
     diagnostics: Vec<SourceDiagnostic>,
+    module_sources: Vec<Source>,
 }
 
 impl Document {
@@ -63,6 +67,7 @@ impl Document {
         let world = EditorWorld {
             source: source.clone(),
             library,
+            modules: Vec::new(),
         };
         let report = compose_types::check_file(&world)?;
         let mut diagnostics = report.source_diagnostics();
@@ -74,7 +79,52 @@ impl Document {
             source,
             report: Some(report),
             diagnostics,
+            module_sources: Vec::new(),
         })
+    }
+
+    pub(crate) fn linked(
+        uri: Uri,
+        version: i32,
+        source: Source,
+        graph: &compose_project::ModuleGraph,
+        library: &Library,
+    ) -> FileResult<Self> {
+        let world = EditorWorld {
+            source: graph.modules[0].source.clone(),
+            library,
+            modules: graph
+                .modules
+                .iter()
+                .map(|module| module.source.clone())
+                .collect(),
+        };
+        let report = compose_types::check_program(&world, graph)?;
+        let mut diagnostics = report.source_diagnostics();
+        diagnostics.extend(report.warnings.iter().cloned());
+        Ok(Self {
+            uri,
+            version,
+            text: source.text().to_owned(),
+            source,
+            report: Some(report),
+            diagnostics,
+            module_sources: world.modules,
+        })
+    }
+
+    fn location(&self, span: Span) -> Option<Location> {
+        if span.id()? == self.source.id() {
+            return Some(Location::new(self.uri.clone(), self.span_range(span)?));
+        }
+        let source = self
+            .module_sources
+            .iter()
+            .find(|source| Some(source.id()) == span.id())?;
+        Some(Location::new(
+            crate::workspace::file_uri(source.id().path().as_path())?,
+            positions::range(source.text(), span.range()?)?,
+        ))
     }
 
     fn span_range(&self, span: Span) -> Option<Range> {
@@ -103,7 +153,7 @@ impl Document {
             .iter()
             .filter_map(|label| {
                 Some(DiagnosticRelatedInformation {
-                    location: Location::new(self.uri.clone(), self.span_range(label.span)?),
+                    location: self.location(label.span)?,
                     message: label.message.to_string(),
                 })
             })
@@ -148,7 +198,11 @@ impl Document {
             .iter()
             .chain(report.members.iter())
             .filter_map(|(expr, symbol)| {
-                let range = report.expression_ids.get_span(*expr)?.range()?;
+                let span = report.expression_ids.get_span(*expr)?;
+                if span.id()? != self.source.id() {
+                    return None;
+                }
+                let range = span.range()?;
                 // Prefer a containing token; permit the cursor just after a name.
                 (range.start <= offset && offset <= range.end).then_some((
                     (usize::from(offset == range.end), range.len()),
@@ -161,16 +215,27 @@ impl Document {
 
     fn definition_of(&self, symbol: SymbolId) -> Option<Location> {
         let report = self.report.as_ref()?;
-        let origin = report
-            .resolution
-            .symbol_table
-            .get(symbol)?
-            .symbol_origin
-            .expr_id()?;
-        Some(Location::new(
-            self.uri.clone(),
-            self.span_range(report.expression_ids.get_span(origin)?)?,
-        ))
+        let symbol = report.resolution.symbol_table.get(symbol)?;
+        if let Some((file, range)) = &symbol.definition_location {
+            let source = if *file == self.source.id() {
+                &self.source
+            } else {
+                self.module_sources
+                    .iter()
+                    .find(|source| source.id() == *file)?
+            };
+            let uri = if *file == self.source.id() {
+                self.uri.clone()
+            } else {
+                crate::workspace::file_uri(file.path().as_path())?
+            };
+            return Some(Location::new(
+                uri,
+                positions::range(source.text(), range.clone())?,
+            ));
+        }
+        let origin = symbol.symbol_origin.expr_id()?;
+        self.location(report.expression_ids.get_span(origin)?)
     }
 
     pub(crate) fn definition(&self, position: Position) -> Option<Location> {
@@ -183,7 +248,8 @@ impl Document {
         let (span, value, documentation) = if let Some((expr, symbol_id)) = self.symbol_at(position)
         {
             let symbol = symbols.get(symbol_id)?;
-            let value = if let Some(signature) = report.signatures.get(&symbol_id) {
+            let canonical = symbols.canonical(symbol_id);
+            let value = if let Some(signature) = report.signatures.get(&canonical) {
                 let generics: Vec<_> = signature
                     .type_parameters
                     .iter()
@@ -309,17 +375,12 @@ impl Document {
             .usages
             .iter()
             .filter(|usage| usage.symbol_id == symbol)
-            .filter_map(|usage| {
-                Some(Location::new(
-                    self.uri.clone(),
-                    self.span_range(report.expression_ids.get_span(usage.expr_id)?)?,
-                ))
-            })
+            .filter_map(|usage| self.location(report.expression_ids.get_span(usage.expr_id)?))
             .collect();
         if include_declaration {
             locations.extend(self.definition_of(symbol));
         }
-        locations.sort_by_key(|l| (l.range.start, l.range.end));
+        locations.sort_by_key(|l| (l.uri.as_str().to_owned(), l.range.start, l.range.end));
         locations.dedup();
         locations
     }

@@ -14,6 +14,10 @@ struct Client {
 
 impl Client {
     fn new() -> Self {
+        Self::with_workspace(Value::Null)
+    }
+
+    fn with_workspace(workspace_folders: Value) -> Self {
         let (server, client) = Connection::memory();
         let thread = std::thread::spawn(move || compose_lsp::run(&server).expect("server session"));
         let mut client = Self {
@@ -23,7 +27,7 @@ impl Client {
         };
         let initialized = client.request(
             "initialize",
-            json!({"capabilities": {
+            json!({"workspaceFolders": workspace_folders, "capabilities": {
                 "workspace": {"workspaceEdit": {"documentChanges": true}},
                 "textDocument": {"publishDiagnostics": {"relatedInformation": true}}
             }}),
@@ -110,6 +114,124 @@ impl Client {
 
 fn at(uri: &str, line: u32, character: u32) -> Value {
     json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}})
+}
+
+#[test]
+fn checked_in_modules_example_is_valid_in_the_lsp() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../examples/modules/main.cmps")
+        .canonicalize()
+        .unwrap();
+    let path_text = path.to_str().unwrap().replace('\\', "/");
+    let path_text = path_text
+        .strip_prefix("//?/")
+        .unwrap_or(&path_text)
+        .replace(' ', "%20");
+    let uri = if cfg!(windows) {
+        format!("file:///{path_text}")
+    } else {
+        format!("file://{path_text}")
+    };
+    let mut client = Client::new();
+    let diagnostics = client.open(&uri, &std::fs::read_to_string(path).unwrap());
+    assert_eq!(diagnostics["diagnostics"], json!([]), "{diagnostics}");
+    let alias = client.request("textDocument/definition", at(&uri, 8, 17));
+    assert_eq!(alias["uri"], uri);
+    assert_eq!(alias["range"]["start"], json!({"line": 4, "character": 24}));
+    let original = client.request("textDocument/definition", at(&uri, 4, 14));
+    assert_eq!(original["uri"], uri.replace("main.cmps", "counter.cmps"));
+    for (line, character, suffix) in [
+        (0, 5, "counter.cmps"),
+        (1, 5, "messages/mod.cmps"),
+        (4, 5, "counter.cmps"),
+        (10, 13, "counter.cmps"),
+    ] {
+        let module = client.request("textDocument/definition", at(&uri, line, character));
+        assert_eq!(module["uri"], uri.replace("main.cmps", suffix));
+        assert_eq!(module["range"]["start"], json!({"line": 0, "character": 0}));
+        assert_eq!(module["range"]["end"], json!({"line": 0, "character": 0}));
+    }
+    client.close();
+}
+
+#[test]
+fn package_modules_use_linked_analysis_and_unsaved_imports() {
+    let directory = std::env::temp_dir().join(format!(
+        "compose-lsp-linked-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    std::fs::write(directory.join("compose.toml"), "").unwrap();
+    let root_text = "mod child; use child::value; fn main() { let count: Int = value(); }";
+    let child_text = "pub fn value() -> Int { 1 }";
+    std::fs::write(directory.join("main.cmps"), root_text).unwrap();
+    std::fs::write(directory.join("child.cmps"), child_text).unwrap();
+    let uri = |path: &std::path::Path| {
+        let path = path.to_str().unwrap().replace('\\', "/");
+        let path = path
+            .strip_prefix("//?/")
+            .unwrap_or(&path)
+            .replace(' ', "%20");
+        if cfg!(windows) {
+            format!("file:///{path}")
+        } else {
+            format!("file://{path}")
+        }
+    };
+    let root_uri = uri(&directory.join("main.cmps"));
+    let child_uri = uri(&directory.join("child.cmps"));
+    let mut client = Client::with_workspace(json!([{ "uri": uri(&directory), "name": "modules" }]));
+    assert_eq!(client.open(&root_uri, root_text)["diagnostics"], json!([]));
+    let offset = root_text.rfind("value()").unwrap() as u32;
+    let definition = client.request("textDocument/definition", at(&root_uri, 0, offset));
+    assert_eq!(definition["uri"], child_uri);
+    assert_eq!(
+        client.open(&child_uri, child_text)["diagnostics"],
+        json!([])
+    );
+    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": child_uri, "version": 2 },
+            "contentChanges": [{"text": "pub fn value() -> Bool { true }"}]
+        }),
+    );
+    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+    let diagnostics = client.diagnostics();
+    assert_eq!(diagnostics["uri"], root_uri);
+    assert!(
+        diagnostics["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("expected Int, found Bool")),
+        "{diagnostics}"
+    );
+    client.notify(
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": child_uri}}),
+    );
+    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+    assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+    client.close();
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn omitted_return_type_defaults_to_unit() {
+    let client = Client::new();
+    let diagnostics = client.open(URI, "fn main() {}\nlet result: () = main();");
+    assert_eq!(diagnostics["diagnostics"], json!([]));
+    client.close();
 }
 
 #[test]

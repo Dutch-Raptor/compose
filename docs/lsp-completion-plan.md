@@ -5,6 +5,13 @@ and in progress. The full milestone is not implemented yet.
 
 ## Implementation checkpoint
 
+- Implemented the design amendment: explicit import aliases introduce distinct
+  resolved binding symbols with target links, including block and re-export
+  chains. Typing/runtime consumers follow canonical targets without collapsing
+  resolved binding identities. External module symbols carry source-file definition
+  destinations; inline modules retain declaration origins. Resolver/checker and
+  LSP protocol regressions cover these identities and navigation steps.
+
 - Added `compose-project`: conventional target/package discovery, canonical loading
   boundaries, nested-package rejection, declared inline/external module graphs,
   explicit source revisions, disk snapshots, overlays, and lookup dependencies
@@ -197,6 +204,26 @@ document versions, scheduling, protocol presentation, and acceptance edits.
   accessible path or valid re-export. Re-exporting through a private module is
   allowed for a public declaration; `pub use` cannot widen a private declaration.
 - Discover the module tree and collect declarations before checking bodies.
+  Explicit `as` aliases introduce distinct resolved symbols, with their declaration
+  origin at the alias binding in the `use` statement and a target link to the
+  imported symbol. Uses of the alias resolve to that alias symbol; the source path
+  in the import resolves to its target, not to the alias being declared. Thus
+  `use counter::Counter as Count;` gives definition navigation from a use of
+  `Count` to this import, and from `Counter` in the import to its declaration.
+  This is resolver-owned identity, not an LSP navigation special case. Alias
+  chains retain each binding's symbol while semantic operations follow target
+  links to the canonical declaration: aliases never create new nominal types,
+  callable signatures, implementation ownership, or runtime declarations.
+  External module symbols carry their resolved module source as their definition
+  location: go-to-definition on a module name opens the actual selected file
+  (`<module>.cmps` or `<module>/mod.cmps`), at its start, rather than stopping at
+  the `mod` declaration in the parent. This applies to resolved module names in
+  declarations, imports, and qualified paths. Inline module definitions remain
+  at their declaration in the containing file. Explicit aliases of module symbols
+  retain the alias-binding navigation rule above; their import source path leads
+  to the module file. Definition locations come from resolver/project metadata,
+  not LSP filename guessing. Missing or competing module files must not produce
+  an invented destination.
   Mutually referring modules/declarations are allowed. Diagnose alias/re-export
   cycles that cannot reach a declaration; modules have no load-time execution.
 - Package ownership is the interface coherence unit: an implementation is legal
@@ -291,7 +318,9 @@ performs no I/O effects from Compose code, and boundary tests pass on Windows.
 - Make omitted named-function results Unit while retaining explicit `!`. Do not
   change lambda result inference or portable missing-parameter-type diagnostics.
 - Collect module/item declarations before resolving imports and bodies. Resolve
-  aliases and re-exports by declaration identity, not duplicated declarations;
+  explicit aliases to distinct binding symbols with target links, preserving
+  canonical declaration identity for typing and runtime linking. Re-exports must
+  retain explicit alias bindings rather than collapse their symbol identity;
   detect unresolved alias cycles with source diagnostics. Mutually recursive
   functions/classes/modules must remain legal.
 - Apply existing namespace/shadowing rules to imports and items. Reject ambiguous
@@ -304,7 +333,9 @@ performs no I/O effects from Compose code, and boundary tests pass on Windows.
   Package ownership governs interface orphan/overlap checks; the exact defining
   module governs inherent implementation ownership.
 
-Gate: importing a declaration preserves its nominal/signature identity, aliases
+Gate: importing a declaration preserves its nominal/signature identity; explicit
+aliases have distinct resolved symbols and source origins with navigable target
+links (including block imports and alias/re-export chains); aliases
 and visibility work across files, legal recursion checks, invalid cycles fail,
 and top-level statements/expressions are rejected in all module forms while the
 same executable constructs remain legal inside appropriate function/method bodies.
@@ -479,6 +510,14 @@ bounds and cannot execute code or change typing state.
    public re-exports through private paths, descendant-private fields/methods,
    inaccessible siblings, legal mutual recursion, unresolved alias cycles, and
    package-level interface coherence versus exact home-module inherent ownership.
+   Assert distinct alias symbol identities and origins, import-path resolution to
+   the target, and target-link traversal through block imports and re-export chains.
+   Protocol coverage must verify `Count` use -> alias import and `Counter` in that
+   import -> original declaration, with no alias-specific LSP branching. Typing
+   and runtime tests must continue to prove aliases preserve nominal/callable identity.
+   Verify module navigation for both external file layouts, module declarations
+   and qualified/import paths, inline modules, aliased modules, and missing or
+   competing files. External module destinations must match graph-selected sources.
    Reject top-level statements/expressions in entry, child, and inline modules;
    accept item declarations there and executable code inside function/method bodies.
 3. Startup/runtime: omitted Unit results, explicit Never main, bad/missing/duplicate

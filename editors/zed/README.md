@@ -5,6 +5,13 @@ diagnostics, quick fixes, hover types, go to definition, and find references thr
 the language server. The companion Tree-sitter grammar adds syntax highlighting,
 bracket matching, and indentation.
 
+For package files, diagnostics and navigation use the linked module tree rooted
+at the package's `main.cmps` or a conventional example entry point. Opening the
+package directory itself (with `compose.toml` at the workspace root) is supported.
+Unsaved module buffers participate in checking, and changing or closing one
+refreshes diagnostics in other open files. Untitled documents retain single-file
+analysis.
+
 ## Setup
 
 1. From the Compose repository root, run
@@ -75,6 +82,13 @@ Zed text-object navigation, while keeping expressions as tolerant token groups s
 editor structure survives incomplete code. After grammar edits, run `tree-sitter generate
 --no-bindings` from that directory, then run `node tree-sitter-compose/test/verify.mjs`
 and `node editors/zed/prepare.mjs` from the repository root.
+
+Structured syntax includes modules and nested/aliased `use` trees, function and
+interface signatures, defaults and variadics, qualified types, `where` bounds,
+`Fn` callable types, unit `()`, and never `!`. Unfinished imports tolerate missing
+closing braces and semicolons so following declarations remain navigable; the
+compiler still reports those syntax errors. The verification script covers corpus
+trees, editor queries, highlighting captures, and every checked-in example.
 
 The generated `src/parser.c`, `src/grammar.json`, and `src/node-types.json` are
 intentionally checked in. Zed fetches a pinned grammar revision and compiles its C parser;

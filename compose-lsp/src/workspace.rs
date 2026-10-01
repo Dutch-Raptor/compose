@@ -1,5 +1,4 @@
-//! File-buffer lifecycle for the shared project source service. Semantic linking
-//! is a later layer; non-file documents retain their existing virtual identities.
+//! File-buffer lifecycle and target discovery for editor program analysis.
 use compose_project::SourceStore;
 use lsp_types::Uri;
 use std::collections::HashMap;
@@ -12,6 +11,52 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn document(
+        &mut self,
+        uri: Uri,
+        version: i32,
+        text: String,
+        library: &compose_library::Library,
+    ) -> Result<crate::analysis::Document, Box<dyn std::error::Error + Send + Sync>> {
+        use compose_project::{ModuleGraph, Project};
+        self.update(&uri, &text)?;
+        if let Some(path) = self.open_paths.get(&uri).cloned()
+            && self.is_file(&uri)
+        {
+            let project = Project::for_entry(&path)?;
+            let current = self.sources.load(&path)?.source;
+            let mut targets = project.targets(&[])?;
+            if targets.is_empty() {
+                targets.push(compose_project::Target {
+                    entry: path,
+                    kind: compose_project::TargetKind::Direct,
+                });
+            }
+            for target in targets {
+                let graph = ModuleGraph::build(&project, &mut self.sources, &target.entry)?;
+                if graph
+                    .modules
+                    .iter()
+                    .any(|module| module.source.id() == current.id())
+                {
+                    return Ok(crate::analysis::Document::linked(
+                        uri, version, current, &graph, library,
+                    )?);
+                }
+            }
+        }
+        Ok(crate::analysis::Document::new(uri, version, text, library)?)
+    }
+
+    pub(crate) fn is_file(&self, uri: &Uri) -> bool {
+        self.open_paths.get(uri).is_some_and(|path| {
+            path.is_file()
+                || path
+                    .ancestors()
+                    .any(|dir| dir.join("compose.toml").is_file())
+        })
+    }
+
     pub(crate) fn update(&mut self, uri: &Uri, text: &str) -> std::io::Result<()> {
         // Remember the path across deletion/rename events while a buffer is open.
         let path = self.open_paths.get(uri).cloned().or_else(|| file_path(uri));
@@ -94,9 +139,45 @@ fn file_path(uri: &Uri) -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn file_uri(path: &std::path::Path) -> Option<Uri> {
+    let path = path.to_str()?.replace('\\', "/");
+    let path = path
+        .strip_prefix("//?/UNC/")
+        .map(|path| format!("//{path}"))
+        .unwrap_or_else(|| path.strip_prefix("//?/").unwrap_or(&path).to_owned());
+    let mut encoded = String::new();
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            write!(&mut encoded, "%{byte:02X}").ok()?;
+        }
+    }
+    let uri = if encoded.starts_with("//") {
+        format!("file:{encoded}")
+    } else if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        format!("file:///{encoded}")
+    };
+    uri.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_uri_round_trips_escaped_paths() {
+        #[cfg(windows)]
+        let path = std::path::Path::new("C:/work/café +#.cmps");
+        #[cfg(not(windows))]
+        let path = std::path::Path::new("/work/café +#.cmps");
+        let uri = file_uri(path).unwrap();
+        assert_eq!(file_path(&uri).unwrap(), path);
+        assert!(uri.as_str().contains("caf%C3%A9%20%2B%23.cmps"));
+    }
 
     #[test]
     fn virtual_uris_never_access_filesystem() {
