@@ -16,7 +16,7 @@ members = [
     "compose-doc-macros",
     "compose-doc",
     "compose-codespan-reporting",
-    "compose-types", "compose-resolve"]
+    "compose-types", "compose-resolve", "compose-project"]
 
 exclude = ["editors/zed"]
 
@@ -43,6 +43,7 @@ compose-syntax = { path = "compose-syntax" }
 compose-typeinfo = { path = "compose-typeinfo" }
 compose-utils = { path = "compose-utils" }
 compose-types = { path = "compose-types" }
+compose-project = { path = "compose-project" }
 compose-error-codes = { path = "compose-error-codes" }
 compose-error-codes-doc-tests = { path = "compose-error-codes-doc-tests" }
 compose-editor = { path = "compose-editor" }

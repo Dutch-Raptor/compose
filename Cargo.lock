@@ -278,6 +278,7 @@ dependencies = [
  "compose-error-codes",
  "compose-eval",
  "compose-library",
+ "compose-project",
  "compose-resolve",
  "compose-syntax",
  "compose-types",
@@ -359,7 +360,11 @@ version = "0.1.0"
 dependencies = [
  "compose-error-codes",
  "compose-library",
+ "compose-project",
+ "compose-resolve",
  "compose-syntax",
+ "compose-typeinfo",
+ "compose-types",
  "compose-utils",
  "ecow",
  "extension-traits",
@@ -388,6 +393,7 @@ name = "compose-lsp"
 version = "0.1.0"
 dependencies = [
  "compose-library",
+ "compose-project",
  "compose-resolve",
  "compose-syntax",
  "compose-types",
@@ -407,10 +413,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "compose-project"
+version = "0.1.0"
+dependencies = [
+ "compose-syntax",
+]
+
+[[package]]
 name = "compose-resolve"
 version = "0.1.0"
 dependencies = [
  "compose-library",
+ "compose-project",
  "compose-syntax",
  "compose-typeinfo",
  "compose-utils",
@@ -444,6 +458,7 @@ version = "0.1.0"
 dependencies = [
  "compose-error-codes",
  "compose-library",
+ "compose-project",
  "compose-resolve",
  "compose-syntax",
  "compose-typeinfo",

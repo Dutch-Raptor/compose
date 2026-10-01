@@ -1,0 +1,11 @@
+[package]
+name = "compose-project"
+version.workspace = true
+edition.workspace = true
+description = "Shared source snapshots and declared project graphs for Compose"
+
+[dependencies]
+compose-syntax.workspace = true
+
+[lints]
+workspace = true
