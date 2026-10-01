@@ -265,7 +265,7 @@ pub enum ExprWithBraces {
 /// Parses an expression surrounded by braces.
 ///
 /// Block syntax: { $(stmt)* }
-/// Lambda syntax: { $(|capture_list|)? $(param),* $(,)? => $(stmt)* }
+/// Lambda syntax: { $(param),* $(,)? => $(stmt)* }
 /// Map Literal Syntax: { $(ident,)* $(ident: expr),* }
 ///     note: a map literal with just a single ident must contain a `,` to be parsed as a map
 /// Map destructuring reassignment syntax { $(ident $(: ident)?),* } = expr

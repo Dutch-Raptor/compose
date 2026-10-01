@@ -16,8 +16,6 @@ pub enum SyntaxKind {
     Binary,
     Bool,
     BreakKW,
-    Capture,
-    CaptureList,
     CodeBlock,
     Colon,
     ColonColon,
@@ -132,6 +130,19 @@ pub enum SyntaxKind {
     ClassLiteralField,
     ImplKW,
     ImplBlock,
+    Question,
+    WhereKW,
+    Bounds,
+    Bound,
+    InterfaceKW,
+    InterfaceDecl,
+    ModKW,
+    ModuleDecl,
+    UseKW,
+    UseDecl,
+    UseTreeGroup,
+    UseTreeLeaf,
+    UseTreePath,
 }
 
 impl SyntaxKind {
@@ -173,8 +184,6 @@ impl SyntaxKind {
             SyntaxKind::Bool => "boolean literal",
             SyntaxKind::BreakKW => "break",
             SyntaxKind::BreakStatement => "break statement",
-            SyntaxKind::CaptureList => "capture group",
-            SyntaxKind::Capture => "captured variable",
             SyntaxKind::Code => "code",
             SyntaxKind::CodeBlock => "code block",
             SyntaxKind::Colon => ":",
@@ -287,6 +296,19 @@ impl SyntaxKind {
             SyntaxKind::ClassLiteralField => "class literal field",
             SyntaxKind::ImplKW => "impl",
             SyntaxKind::ImplBlock => "implementation block",
+            SyntaxKind::Question => "?",
+            SyntaxKind::WhereKW => "where",
+            SyntaxKind::Bounds => "where bounds",
+            SyntaxKind::Bound => "interface bound",
+            SyntaxKind::InterfaceKW => "interface",
+            SyntaxKind::InterfaceDecl => "interface declaration",
+            SyntaxKind::ModKW => "mod",
+            SyntaxKind::ModuleDecl => "module declaration",
+            SyntaxKind::UseKW => "use",
+            SyntaxKind::UseDecl => "use declaration",
+            SyntaxKind::UseTreeGroup => "import group",
+            SyntaxKind::UseTreeLeaf => "import item",
+            SyntaxKind::UseTreePath => "import path",
         }
     }
 
@@ -351,6 +373,10 @@ impl SyntaxKind {
                 | Self::FnKw
                 | Self::ClassKW
                 | Self::ImplKW
+                | Self::WhereKW
+                | Self::InterfaceKW
+                | Self::ModKW
+                | Self::UseKW
         )
     }
 }

@@ -60,6 +60,9 @@ node! {
 }
 
 impl<'a> CodeBlock<'a> {
+    pub fn imports(self) -> impl DoubleEndedIterator<Item = crate::ast::UseDecl<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
     pub fn items(self) -> impl DoubleEndedIterator<Item = FnItem<'a>> {
         self.0.children().filter_map(SyntaxNode::cast)
     }
@@ -69,6 +72,10 @@ impl<'a> CodeBlock<'a> {
     }
 
     pub fn classes(self) -> impl DoubleEndedIterator<Item = crate::ast::ClassDecl<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+
+    pub fn interfaces(self) -> impl DoubleEndedIterator<Item = crate::ast::InterfaceDecl<'a>> {
         self.0.children().filter_map(SyntaxNode::cast)
     }
 

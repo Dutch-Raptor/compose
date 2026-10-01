@@ -1,10 +1,9 @@
 use crate::kind::SyntaxKind;
+use crate::parser::Parser;
 use crate::parser::expressions::block;
 use crate::parser::statements::code;
 use crate::parser::ty::{parse_type, parse_type_args};
-use crate::parser::{ExprContext, Parser};
 use crate::parser::{expressions, pattern};
-use crate::precedence::Precedence;
 use crate::scanner::Delimiter;
 use crate::set;
 use crate::set::{ARG_RECOVER, syntax_set};
@@ -18,6 +17,28 @@ pub fn fn_item(p: &mut Parser) {
 
 pub fn fn_item_in_impl(p: &mut Parser) {
     fn_item_with_receiver(p, true);
+}
+
+pub fn interface_decl(p: &mut Parser) {
+    let start = p.before_doc_comments();
+    p.eat_if(SyntaxKind::PubKW);
+    p.expect(SyntaxKind::InterfaceKW);
+    p.expect(SyntaxKind::Ident);
+    if p.at(SyntaxKind::Lt) {
+        p.insert_error_before("generic interfaces are not supported yet");
+        parse_type_args(p);
+    }
+    let body = p.marker();
+    p.expect(SyntaxKind::LeftBrace);
+    while !p.current().is_terminator() {
+        if p.at(SyntaxKind::FnKw) || p.at(SyntaxKind::PubKW) {
+            fn_item_in_impl(p);
+        } else {
+            p.unexpected("expected an interface method", None);
+        }
+    }
+    p.expect_closing_delimiter(body, SyntaxKind::RightBrace);
+    p.wrap(start, SyntaxKind::InterfaceDecl);
 }
 
 fn fn_item_with_receiver(p: &mut Parser, allow_receiver: bool) {
@@ -39,8 +60,9 @@ fn fn_item_with_receiver(p: &mut Parser, allow_receiver: bool) {
         return;
     }
 
+    let mut seen = HashSet::new();
     while !p.current().is_terminator() {
-        param(p, &mut HashSet::new(), false, allow_receiver);
+        param(p, &mut seen, false, allow_receiver);
 
         if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
             p.insert_error_before("expected a comma between the function arguments")
@@ -57,7 +79,10 @@ fn fn_item_with_receiver(p: &mut Parser, allow_receiver: bool) {
         parse_type(p);
     }
 
-    block(p);
+    crate::parser::ty::where_bounds(p);
+    if !p.eat_if(SyntaxKind::Semicolon) {
+        block(p);
+    }
 
     p.wrap(m, SyntaxKind::FnItem);
 }
@@ -108,7 +133,14 @@ pub(crate) fn lambda(p: &mut Parser) {
     p.assert(SyntaxKind::LeftBrace);
 
     if p.at(SyntaxKind::Pipe) {
-        captures(p);
+        p.insert_error_here(
+            "explicit lambda capture lists are no longer supported; captures are implicit",
+        );
+        p.assert(SyntaxKind::Pipe);
+        while !p.at_set(syntax_set!(Pipe, End)) {
+            p.eat();
+        }
+        p.expect(SyntaxKind::Pipe);
     }
 
     let mut seen = HashSet::new();
@@ -187,51 +219,6 @@ fn arg(p: &mut Parser) {
     }
 }
 
-fn captures(p: &mut Parser) -> bool {
-    debug_assert!(p.at(SyntaxKind::Pipe), "Expected `|`");
-    let mut okay = true;
-    let m = p.marker();
-    p.assert(SyntaxKind::Pipe);
-
-    while !p.at_set(syntax_set!(Pipe, End)) {
-        if !p.at_set(set::CAPTURE) {
-            okay = false;
-            p.unexpected("expected a capture declaration", None);
-            continue;
-        }
-
-        capture(p);
-
-        if !p.at_set(syntax_set!(Pipe, End)) {
-            okay &= p.expect(SyntaxKind::Comma)
-        }
-    }
-
-    okay &= p.expect_closing_delimiter(m, SyntaxKind::Pipe);
-
-    p.wrap(m, SyntaxKind::CaptureList);
-
-    okay
-}
-
-fn capture(p: &mut Parser) {
-    let m = p.marker();
-
-    p.eat_if(SyntaxKind::RefKW);
-    p.eat_if(SyntaxKind::MutKW);
-
-    let ident_m = p.marker();
-    // Parse a full expression, even though we only care about an identifier.
-    // This way the entire expression can be marked as an error if it is not.
-    expressions::code_expr_prec(p, ExprContext::AtomicExpr, Precedence::Lowest);
-
-    if p[ident_m].kind() != SyntaxKind::Ident {
-        p.expected("an identifier");
-    }
-
-    p.wrap(m, SyntaxKind::Capture)
-}
-
 /// Parse closure parameters.
 pub fn closure_params(p: &mut Parser) -> bool {
     let m = p.marker();
@@ -285,6 +272,8 @@ fn param<'s>(
     p.eat_if(SyntaxKind::RefKW);
     p.eat_if(SyntaxKind::MutKW);
 
+    // Keep the ellipsis outside the pattern/default wrapper.
+    let variadic = p.eat_if(SyntaxKind::Ellipsis);
     let pat_m = p.marker();
 
     pattern::pattern(p, false, false, seen);
@@ -303,6 +292,9 @@ fn param<'s>(
 
     // Parse default parameters `a: int = 4`
     if p.eat_if(SyntaxKind::Eq) {
+        if variadic {
+            p.insert_error_before("variadic parameters cannot have defaults");
+        }
         expressions::code_expression(p);
         p.wrap(pat_m, SyntaxKind::Named)
     }
@@ -314,6 +306,7 @@ fn param<'s>(
 mod tests {
     use super::*;
     use crate::assert_parse_tree;
+    use crate::test_utils::test_parse;
     use compose_error_codes::E0001_UNCLOSED_DELIMITER;
 
     #[test]
@@ -541,27 +534,13 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_closure_with_capture_list() {
-        assert_parse_tree!("{ |a, ref b, mut c, ref mut d| e => }",
-            Lambda [
-                LeftBrace("{")
-                CaptureList [
-                    Pipe("|")
-                    Capture [ Ident("a") ]
-                    Comma(",")
-                    Capture [ RefKW("ref") Ident("b") ]
-                    Comma(",")
-                    Capture [ MutKW("mut") Ident("c") ]
-                    Comma(",")
-                    Capture [ RefKW("ref") MutKW("mut") Ident("d") ]
-                    Pipe("|")
-                ]
-                Params [
-                    Param [ Ident("e") ]
-                ]
-                Arrow("=>")
-                ...
-            ]
+    fn explicit_capture_lists_are_rejected() {
+        let root = test_parse("{ |a| e => e }");
+        let errors = root.errors();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].message,
+            "explicit lambda capture lists are no longer supported; captures are implicit"
         );
     }
 

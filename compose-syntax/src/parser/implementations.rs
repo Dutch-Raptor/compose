@@ -10,6 +10,10 @@ pub fn impl_block(p: &mut Parser) {
         parse_type_args(p);
     }
     parse_type(p);
+    if p.eat_if(SyntaxKind::ForKW) {
+        parse_type(p);
+    }
+    crate::parser::ty::where_bounds(p);
     let body = p.marker();
     if !p.expect(SyntaxKind::LeftBrace) {
         p.wrap(implementation, SyntaxKind::ImplBlock);

@@ -9,11 +9,13 @@ node! {
 }
 
 impl<'a> Lambda<'a> {
-    pub fn params(self) -> Params<'a> {
-        self.0.cast_first()
+    pub fn imports(self) -> impl Iterator<Item = crate::ast::UseDecl<'a>> {
+        self.0
+            .children()
+            .skip_while(|node| node.kind() != SyntaxKind::Arrow)
+            .filter_map(SyntaxNode::cast)
     }
-
-    pub fn captures(self) -> CaptureList<'a> {
+    pub fn params(self) -> Params<'a> {
         self.0.cast_first()
     }
 
@@ -38,6 +40,13 @@ impl<'a> Lambda<'a> {
             .filter_map(SyntaxNode::cast)
     }
 
+    pub fn interfaces(self) -> impl Iterator<Item = crate::ast::InterfaceDecl<'a>> {
+        self.0
+            .children()
+            .skip_while(|n| n.kind() != SyntaxKind::Arrow)
+            .filter_map(SyntaxNode::cast)
+    }
+
     pub fn implementations(self) -> impl Iterator<Item = crate::ast::ImplBlock<'a>> {
         self.0
             .children()
@@ -51,6 +60,13 @@ node! {
 }
 
 impl<'a> FnItem<'a> {
+    pub fn bounds(self) -> Vec<crate::ast::Bound<'a>> {
+        self.0
+            .children()
+            .find(|node| node.kind() == SyntaxKind::Bounds)
+            .map(|node| node.children().filter_map(SyntaxNode::cast).collect())
+            .unwrap_or_default()
+    }
     pub fn is_public(self) -> bool {
         self.0
             .children()
@@ -97,48 +113,6 @@ impl<'a> FnItem<'a> {
 }
 
 node! {
-    struct CaptureList
-}
-
-impl<'a> CaptureList<'a> {
-    pub fn children(self) -> impl DoubleEndedIterator<Item = Capture<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
-    }
-}
-
-node! {
-    struct Capture
-}
-
-impl<'a> Capture<'a> {
-    pub fn binding(self) -> Ident<'a> {
-        self.0.cast_first()
-    }
-
-    pub fn is_ref(self) -> bool {
-        self.0.children().any(|n| n.kind() == SyntaxKind::RefKW)
-    }
-
-    pub fn ref_span(self) -> Option<Span> {
-        self.0
-            .children()
-            .find(|n| n.kind() == SyntaxKind::RefKW)
-            .map(|n| n.span())
-    }
-
-    pub fn is_mut(self) -> bool {
-        self.0.children().any(|n| n.kind() == SyntaxKind::MutKW)
-    }
-
-    pub fn mut_span(self) -> Option<Span> {
-        self.0
-            .children()
-            .find(|n| n.kind() == SyntaxKind::MutKW)
-            .map(|n| n.span())
-    }
-}
-
-node! {
     struct Params
 }
 
@@ -153,6 +127,19 @@ node! {
 }
 
 impl<'a> Param<'a> {
+    pub fn is_variadic(self) -> bool {
+        self.0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::Ellipsis)
+    }
+
+    pub fn name(self) -> Option<Ident<'a>> {
+        match self.kind() {
+            ParamKind::Named(named) => Some(named.name()),
+            ParamKind::Pos(Pattern::Single(Expr::Ident(name))) => Some(name),
+            _ => None,
+        }
+    }
     pub fn kind(self) -> ParamKind<'a> {
         self.0.cast_first()
     }

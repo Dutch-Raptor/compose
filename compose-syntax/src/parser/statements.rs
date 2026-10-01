@@ -57,13 +57,32 @@ pub(super) fn statement(p: &mut Parser) {
 
 pub(super) fn item(p: &mut Parser) {
     trace_fn!("parse_item");
+    let declaration_kind = if p.at(SyntaxKind::PubKW) {
+        p.peeker()
+            .find(|kind| !kind.is_trivia())
+            .unwrap_or(SyntaxKind::End)
+    } else {
+        p.current()
+    };
+    if declaration_kind == SyntaxKind::ModKW {
+        module_decl(p);
+        return;
+    }
+    if declaration_kind == SyntaxKind::UseKW {
+        use_decl(p);
+        return;
+    }
+    if declaration_kind == SyntaxKind::InterfaceKW {
+        crate::parser::funcs::interface_decl(p);
+        return;
+    }
 
-    if p.at(SyntaxKind::FnKw) || (p.at(SyntaxKind::PubKW) && p.peek_at(SyntaxKind::FnKw)) {
+    if declaration_kind == SyntaxKind::FnKw {
         fn_item(p);
         return;
     }
 
-    if p.at(SyntaxKind::ClassKW) {
+    if declaration_kind == SyntaxKind::ClassKW {
         class_decl(p);
         return;
     }
@@ -74,6 +93,119 @@ pub(super) fn item(p: &mut Parser) {
     }
 
     statement(p);
+}
+
+fn module_decl(p: &mut Parser) {
+    let m = p.before_doc_comments();
+    p.eat_if(SyntaxKind::PubKW);
+    p.assert(SyntaxKind::ModKW);
+    p.expect(SyntaxKind::Ident);
+    if p.at(SyntaxKind::LeftBrace) {
+        crate::parser::expressions::block(p);
+    } else {
+        p.expect(SyntaxKind::Semicolon);
+    }
+    p.wrap(m, SyntaxKind::ModuleDecl);
+}
+
+fn use_decl(p: &mut Parser) {
+    let m = p.before_doc_comments();
+    p.eat_if(SyntaxKind::PubKW);
+    p.assert(SyntaxKind::UseKW);
+    use_tree1(p, 0);
+    p.expect(SyntaxKind::Semicolon);
+    p.wrap(m, SyntaxKind::UseDecl);
+}
+
+fn use_tree1(p: &mut Parser, depth: usize) {
+    let m = p.marker();
+    if depth >= 256 {
+        p.insert_error_here("import tree nesting exceeds 256 levels");
+        recover_import(p);
+        p.wrap(m, SyntaxKind::UseTreeLeaf);
+        return;
+    }
+
+    if p.at(SyntaxKind::LeftBrace) {
+        use_tree_group(p, depth + 1);
+        return;
+    }
+
+    if import_group_end(p) {
+        // `expect(Ident)` can mark a keyword token as erroneous. Keep a
+        // following declaration's header intact and put the error in this tree.
+        p.insert_error_here("expected an import name");
+        p.wrap(m, SyntaxKind::UseTreeLeaf);
+        return;
+    }
+
+    if !p.expect(SyntaxKind::Ident) {
+        recover_import(p);
+        p.wrap(m, SyntaxKind::UseTreeLeaf);
+        return;
+    }
+
+    if p.eat_if(SyntaxKind::ColonColon) {
+        use_tree1(p, depth + 1);
+        p.wrap(m, SyntaxKind::UseTreePath);
+        return;
+    }
+
+    if p.eat_if(SyntaxKind::AsKW) {
+        if import_group_end(p) {
+            p.insert_error_here("expected an alias after `as`");
+        } else if !p.expect(SyntaxKind::Ident) {
+            recover_import(p);
+        }
+    }
+    p.wrap(m, SyntaxKind::UseTreeLeaf);
+}
+
+// Recovery leaves separators and enclosing delimiters for their owning parser.
+// Item starters also protect declarations after an unfinished import group.
+fn recover_import(p: &mut Parser<'_>) {
+    while !import_group_end(p) && !p.at(SyntaxKind::Comma) {
+        p.eat();
+    }
+}
+
+fn import_group_end(p: &Parser<'_>) -> bool {
+    p.current().is_terminator()
+        || matches!(
+            p.current(),
+            SyntaxKind::FnKw
+                | SyntaxKind::ClassKW
+                | SyntaxKind::ImplKW
+                | SyntaxKind::InterfaceKW
+                | SyntaxKind::ModKW
+                | SyntaxKind::UseKW
+                | SyntaxKind::PubKW
+                | SyntaxKind::LetKW
+        )
+}
+
+/// Parses a group at the supplied tree depth, including its braces.
+fn use_tree_group(p: &mut Parser<'_>, depth: usize) {
+    let m = p.marker();
+    p.assert(SyntaxKind::LeftBrace);
+
+    while !import_group_end(p) {
+        let start = p.current_end();
+
+        use_tree1(p, depth);
+
+        if p.current_end() == start && !import_group_end(p) && !p.at(SyntaxKind::Comma) {
+            p.unexpected("expected an explicit import path", None);
+        }
+
+        if !import_group_end(p) && !p.eat_if(SyntaxKind::Comma) {
+            p.insert_error_before("expected a comma between the imported items")
+                .with_label_message("help: insert a comma here");
+        }
+    }
+
+    p.expect_closing_delimiter(m, SyntaxKind::RightBrace);
+    p.wrap(m, SyntaxKind::UseTreeGroup);
 }
 
 pub fn continue_statement(p: &mut Parser) {
@@ -180,7 +312,12 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
         let is_definition_item = last_node.is_some_and(|node| {
             matches!(
                 node.kind(),
-                SyntaxKind::FnItem | SyntaxKind::ClassDecl | SyntaxKind::ImplBlock
+                SyntaxKind::FnItem
+                    | SyntaxKind::ClassDecl
+                    | SyntaxKind::ImplBlock
+                    | SyntaxKind::InterfaceDecl
+                    | SyntaxKind::ModuleDecl
+                    | SyntaxKind::UseDecl
             )
         });
         if !is_definition_item

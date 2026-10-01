@@ -29,6 +29,20 @@ impl<'a> Type<'a> {
         if self
             .0
             .children()
+            .any(|node| node.kind() == SyntaxKind::Bang)
+        {
+            return TypeForm::Never;
+        }
+        if self
+            .0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::Underscore)
+        {
+            return TypeForm::Infer;
+        }
+        if self
+            .0
+            .children()
             .any(|node| node.kind() == SyntaxKind::LeftParen)
         {
             return TypeForm::Unit;
@@ -63,7 +77,11 @@ impl<'a> Type<'a> {
 
     /// Returns the annotation name, if the parser produced one.
     pub fn try_ident(self) -> Option<Ident<'a>> {
-        self.0.try_cast_first()
+        self.0.children().filter_map(SyntaxNode::cast).next_back()
+    }
+
+    pub fn path(self) -> impl DoubleEndedIterator<Item = Ident<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
     }
 
     pub fn args(self) -> Option<TypeArgs<'a>> {
@@ -79,10 +97,12 @@ pub enum TypeForm<'a> {
         arguments: Option<TypeArgs<'a>>,
     },
     Unit,
+    Never,
     Function {
         parameters: TypeArgs<'a>,
         result: Option<Type<'a>>,
     },
+    Infer,
     Missing,
 }
 
@@ -108,6 +128,17 @@ node! {
 }
 
 impl<'a> FunctionTypeParameter<'a> {
+    pub fn is_variadic(self) -> bool {
+        self.0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::Ellipsis)
+    }
+
+    pub fn is_optional(self) -> bool {
+        self.0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::Question)
+    }
     pub fn name(self) -> Option<Ident<'a>> {
         self.0.children().find_map(SyntaxNode::cast)
     }

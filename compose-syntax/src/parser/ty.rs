@@ -5,6 +5,14 @@ use compose_utils::trace_fn;
 
 pub fn parse_type(p: &mut Parser) {
     let m = p.marker();
+    if p.eat_if(SyntaxKind::Bang) {
+        p.wrap(m, SyntaxKind::Type);
+        return;
+    }
+    if p.eat_if(SyntaxKind::Underscore) {
+        p.wrap(m, SyntaxKind::Type);
+        return;
+    }
     if p.at(SyntaxKind::LeftParen) {
         p.eat();
         if !p.at(SyntaxKind::RightParen) {
@@ -26,15 +34,27 @@ pub fn parse_type(p: &mut Parser) {
         return;
     }
 
+    while p.eat_if(SyntaxKind::ColonColon) {
+        if !p.expect(SyntaxKind::Ident) {
+            break;
+        }
+    }
+
     if function && p.at(SyntaxKind::LeftParen) {
         let parameters = p.marker();
         p.eat();
         while !p.current().is_terminator() {
             let parameter = p.marker();
             p.eat_if(SyntaxKind::MutKW);
-            if p.at(SyntaxKind::Ident) && p.peek_at(SyntaxKind::Colon) {
+            p.eat_if(SyntaxKind::Ellipsis);
+            if p.at(SyntaxKind::Ident) && p.peek_at(SyntaxKind::Question) {
+                p.eat();
                 p.eat();
                 p.expect(SyntaxKind::Colon);
+            } else if p.at(SyntaxKind::Ident) && p.peek_at(SyntaxKind::Colon) {
+                p.eat();
+                p.eat();
+                p.insert_error_before("optional named function parameters use `name?: Type`; positional labels are not supported");
             }
             parse_type(p);
             p.wrap(parameter, SyntaxKind::FunctionTypeParameter);
@@ -76,4 +96,26 @@ pub fn parse_type_args(p: &mut Parser) {
     p.expect_closing_delimiter(m, SyntaxKind::Gt);
 
     p.wrap(m, SyntaxKind::TypeArgs);
+}
+
+pub fn where_bounds(p: &mut Parser) {
+    if !p.at(SyntaxKind::WhereKW) {
+        return;
+    }
+    let start = p.marker();
+    p.eat();
+    while !p.at(SyntaxKind::LeftBrace) && !p.current().is_terminator() {
+        let bound = p.marker();
+        parse_type(p);
+        p.expect(SyntaxKind::Colon);
+        parse_type(p);
+        while p.eat_if(SyntaxKind::Plus) {
+            parse_type(p);
+        }
+        p.wrap(bound, SyntaxKind::Bound);
+        if !p.eat_if(SyntaxKind::Comma) {
+            break;
+        }
+    }
+    p.wrap(start, SyntaxKind::Bounds);
 }

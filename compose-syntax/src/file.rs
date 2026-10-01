@@ -106,7 +106,9 @@ impl FileId {
     }
 
     pub fn try_path(&self) -> Option<&'static VirtualPath> {
-        let interner = INTERNER.try_read().ok()?;
+        // Contention does not mean the identifier is absent. Diagnostics may
+        // resolve paths while another thread interns a source file.
+        let interner = INTERNER.read().ok()?;
         let id = usize::from(self.0.get() - 1);
 
         interner.from_id.get(id).copied()
@@ -129,5 +131,28 @@ impl Debug for FileId {
             .map(|p| format!("{:?}", p))
             .unwrap_or_else(|| String::from("not interned"));
         write!(f, "FileId({id}, {path})", id = self.0.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn path_lookup_waits_for_concurrent_interning() {
+        let id = FileId::fake("lookup-during-interning.cmps");
+        let writer = INTERNER.write().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let lookup = std::thread::spawn(move || sender.send(id.try_path()).unwrap());
+        let early = receiver.recv_timeout(Duration::from_millis(100));
+        drop(writer);
+        let path = early.unwrap_or_else(|_| receiver.recv().unwrap());
+        lookup.join().unwrap();
+        assert_eq!(
+            path,
+            Some(&VirtualPath::new("lookup-during-interning.cmps"))
+        );
     }
 }

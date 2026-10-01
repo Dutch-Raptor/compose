@@ -5,6 +5,7 @@ use crate::parser::ty::{parse_type, parse_type_args};
 
 pub fn class_decl(p: &mut Parser) {
     let class = p.before_doc_comments();
+    p.eat_if(SyntaxKind::PubKW);
     p.assert(SyntaxKind::ClassKW);
     p.expect(SyntaxKind::Ident);
 

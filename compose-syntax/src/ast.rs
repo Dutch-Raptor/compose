@@ -6,6 +6,7 @@ mod call;
 mod class;
 mod code;
 mod control_flow;
+mod documentation;
 mod expr;
 mod field_access;
 mod func;
@@ -35,6 +36,7 @@ pub use call::*;
 pub use class::*;
 pub use code::*;
 pub use control_flow::*;
+pub use documentation::*;
 pub use expr::*;
 pub use field_access::*;
 pub use func::*;
@@ -74,19 +76,4 @@ where
     fn span(&self) -> Span {
         AstNode::span(self)
     }
-}
-
-/// Extracts the leading `///` comments attached to a declaration node.
-pub(crate) fn documentation(node: &SyntaxNode) -> Option<EcoString> {
-    let lines: Vec<_> = node
-        .children()
-        .take_while(|child| child.kind().is_trivia())
-        .filter(|child| child.kind() == crate::SyntaxKind::DocComment)
-        .map(|child| {
-            let text = child.text().strip_prefix("///").unwrap_or(child.text());
-            text.strip_prefix(' ').unwrap_or(text)
-        })
-        .collect();
-
-    (!lines.is_empty()).then(|| lines.join("\n").into())
 }

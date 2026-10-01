@@ -9,6 +9,11 @@ node! {
 }
 
 impl<'a> ClassDecl<'a> {
+    pub fn is_public(self) -> bool {
+        self.0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::PubKW)
+    }
     pub fn name(self) -> Ident<'a> {
         self.try_name().unwrap_or_default()
     }

@@ -98,8 +98,4 @@ pub const DESTRUCTURING_ITEM: SyntaxSet = PATTERN.add(SyntaxKind::Dots);
 
 pub const STMT_TERMINATOR: SyntaxSet = syntax_set![RightBrace];
 
-pub const PARAM: SyntaxSet = PATTERN.union(syntax_set![RefKW, MutKW]);
-
-pub const CAPTURE: SyntaxSet = syntax_set![Ident, RefKW, MutKW];
-
-pub const CAPTURE_RECOVER: SyntaxSet = syntax_set![Comma, Pipe].union(CAPTURE);
+pub const PARAM: SyntaxSet = PATTERN.union(syntax_set![RefKW, MutKW, Ellipsis]);

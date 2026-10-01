@@ -169,6 +169,7 @@ impl Lexer<'_> {
             '`' => SyntaxKind::Backtick,
             '\'' => SyntaxKind::Apostrophe,
             '!' => SyntaxKind::Bang,
+            '?' => SyntaxKind::Question,
             '~' => SyntaxKind::Tilde,
             '|' => SyntaxKind::Pipe,
             '&' => SyntaxKind::Amp,
@@ -299,6 +300,12 @@ fn is_space(c: char) -> bool {
 }
 
 fn keyword(ident: &str) -> Option<SyntaxKind> {
+    if ident == "where" {
+        return Some(SyntaxKind::WhereKW);
+    }
+    if ident == "interface" {
+        return Some(SyntaxKind::InterfaceKW);
+    }
     Some(match ident {
         "as" => SyntaxKind::AsKW,
         "break" => SyntaxKind::BreakKW,
@@ -315,6 +322,8 @@ fn keyword(ident: &str) -> Option<SyntaxKind> {
         "let" => SyntaxKind::LetKW,
         "loop" => SyntaxKind::LoopKW,
         "mut" => SyntaxKind::MutKW,
+        "mod" => SyntaxKind::ModKW,
+        "use" => SyntaxKind::UseKW,
         "ref" => SyntaxKind::RefKW,
         "pub" => SyntaxKind::PubKW,
         "return" => SyntaxKind::ReturnKW,
