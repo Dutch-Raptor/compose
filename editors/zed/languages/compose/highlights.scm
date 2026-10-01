@@ -6,6 +6,12 @@
 ((identifier) @function . (parentheses))
 ("fn" . (identifier) @function)
 (function_definition name: (identifier) @function)
+(function_declaration name: (identifier) @function)
+(parameter pattern: (identifier) @variable.parameter)
+(function_type_parameter name: (identifier) @variable.parameter)
+(type_path (identifier) @type .)
+(never_type) @type.builtin
+(unit_type) @type.builtin
 (class_declaration name: (identifier) @type)
 (extension_declaration name: (identifier) @type)
 (interface_declaration name: (identifier) @type)
@@ -22,7 +28,9 @@
 
 ["as" "break" "class" "continue" "else" "enum" "extension" "for"
  "if" "impl" "import" "in" "interface" "let" "loop" "match" "mut"
- "ref" "pub" "return" "self" "while" "is" "fn"] @keyword
+ "ref" "pub" "return" "self" "root" "super" "while" "is" "fn"
+ "mod" "use" "where"] @keyword
 (operator) @operator
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket
 ["," ";" ":" "::" "."] @punctuation.delimiter
+["->" "..." "=" "+" "?"] @operator

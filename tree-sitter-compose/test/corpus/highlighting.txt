@@ -1,53 +1,93 @@
-==================
+================================================================================
 Ranges, floats, and keyword fields
-==================
+================================================================================
 let café = [1..3, 1..=3, 1.0e-2, 1.e2];
 café.if(true, false)
----
-(source_file
-  (identifier) (operator)
-  (brackets (number) (operator) (number) (number) (operator) (number) (number) (number))
-  (identifier) (field (identifier)) (parentheses (boolean) (boolean)))
+--------------------------------------------------------------------------------
 
-==================
+(source_file
+  (identifier)
+  (operator)
+  (brackets
+    (number)
+    (operator)
+    (number)
+    (number)
+    (operator)
+    (number)
+    (number)
+    (number))
+  (identifier)
+  (field
+    (identifier))
+  (parentheses
+    (boolean)
+    (boolean)))
+
+================================================================================
 Comments and escaped multiline strings
-==================
+================================================================================
 /// Documentation
 // fn ignored()
 /* "ignored" /* no nesting */
 "first\"line
 second\n";
----
-(source_file
-  (doc_comment) (line_comment) (block_comment)
-  (string (string_content) (escape_sequence) (string_content) (escape_sequence)))
+--------------------------------------------------------------------------------
 
-==================
+(source_file
+  (doc_comment)
+  (line_comment)
+  (block_comment)
+  (string
+    (string_content)
+    (escape_sequence)
+    (string_content)
+    (escape_sequence)))
+
+================================================================================
 Functions, generics, closures and maps
-==================
+================================================================================
 pub fn identity<T>(value: T) -> T { value }
 let f = (x) => #{key: x};
----
+--------------------------------------------------------------------------------
+
 (source_file
   (function_definition
     (identifier)
-    (type_parameters (identifier))
-    (parentheses (identifier) (identifier))
-    (type (identifier))
-    (braces (identifier)))
-  (identifier) (operator) (parentheses (identifier)) (operator) (operator)
-  (braces (identifier) (identifier)))
+    (type_parameters
+      (identifier))
+    (parameter_list
+      (parameter
+        (identifier)
+        (type
+          (type_path
+            (identifier)))))
+    (type
+      (type_path
+        (identifier)))
+    (braces
+      (identifier)))
+  (identifier)
+  (operator)
+  (parentheses
+    (identifier))
+  (operator)
+  (operator)
+  (braces
+    (identifier)
+    (identifier)))
 
-==================
+================================================================================
 Incomplete declarations fall back without hiding later structure
-==================
+================================================================================
 class Draft
 fn complete() {}
----
+--------------------------------------------------------------------------------
+
 (source_file
   (ERROR
     (identifier))
   (function_definition
     (identifier)
-    (parentheses)
+    (parameter_list)
     (braces)))

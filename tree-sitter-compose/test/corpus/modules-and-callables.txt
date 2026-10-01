@@ -1,0 +1,339 @@
+================================================================================
+External and inline modules with nested aliased imports
+================================================================================
+pub mod external;
+mod nested {
+    pub use root::{a::Item as Alias, b::{one, two},};
+    use self::{};
+    use super::helper as local;
+    fn main() {}
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier))
+  (module_declaration
+    (identifier)
+    (braces
+      (use_declaration
+        (use_tree
+          (use_path
+            (identifier)
+            (use_tree
+              (use_group
+                (use_tree
+                  (use_path
+                    (identifier)
+                    (use_tree
+                      (use_leaf
+                        (identifier)
+                        (identifier)))))
+                (use_tree
+                  (use_path
+                    (identifier)
+                    (use_tree
+                      (use_group
+                        (use_tree
+                          (use_leaf
+                            (identifier)))
+                        (use_tree
+                          (use_leaf
+                            (identifier))))))))))))
+      (use_declaration
+        (use_tree
+          (use_path
+            (identifier)
+            (use_tree
+              (use_group)))))
+      (use_declaration
+        (use_tree
+          (use_path
+            (identifier)
+            (use_tree
+              (use_leaf
+                (identifier)
+                (identifier))))))
+      (function_definition
+        (identifier)
+        (parameter_list)
+        (braces)))))
+
+================================================================================
+Defaults, variadics, bounds and qualified result types
+================================================================================
+fn emit<T, U>(mut value: T, ...values: Display, suffix: String = "!") -> ()
+where T: root::contracts::Display + Other, T: Third, U: Other, {
+    println(value);
+}
+fn make() -> super::models::Item<Int> {}
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (identifier)
+    (type_parameters
+      (identifier)
+      (identifier))
+    (parameter_list
+      (parameter
+        (identifier)
+        (type
+          (type_path
+            (identifier))))
+      (parameter
+        (identifier)
+        (type
+          (type_path
+            (identifier))))
+      (parameter
+        (identifier)
+        (type
+          (type_path
+            (identifier)))
+        (default_value
+          (string
+            (string_content)))))
+    (type
+      (unit_type))
+    (where_clause
+      (where_bound
+        (type
+          (type_path
+            (identifier)))
+        (type
+          (type_path
+            (identifier)
+            (identifier)
+            (identifier)))
+        (type
+          (type_path
+            (identifier))))
+      (where_bound
+        (type
+          (type_path
+            (identifier)))
+        (type
+          (type_path
+            (identifier))))
+      (where_bound
+        (type
+          (type_path
+            (identifier)))
+        (type
+          (type_path
+            (identifier)))))
+    (braces
+      (identifier)
+      (parentheses
+        (identifier))))
+  (function_definition
+    (identifier)
+    (parameter_list)
+    (type
+      (type_path
+        (identifier)
+        (identifier)
+        (identifier))
+      (type_arguments
+        (type
+          (type_path
+            (identifier)))))
+    (braces)))
+
+================================================================================
+Function types preserve optional named and variadic modes
+================================================================================
+fn accept(f: Fn(mut Int, ...Display, suffix?: String) -> !, value: _) -> () {}
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type
+          (function_type
+            (identifier)
+            (function_type_parameters
+              (function_type_parameter
+                (type
+                  (type_path
+                    (identifier))))
+              (function_type_parameter
+                (type
+                  (type_path
+                    (identifier))))
+              (function_type_parameter
+                (identifier)
+                (type
+                  (type_path
+                    (identifier)))))
+            (type
+              (never_type)))))
+      (parameter
+        (identifier)
+        (type
+          (inferred_type))))
+    (type
+      (unit_type))
+    (braces)))
+
+================================================================================
+Interface signatures and implementation bounds
+================================================================================
+pub interface Display {
+    fn display(self) -> String;
+    fn stop() -> !;
+}
+impl<T> root::contracts::Display for Wrapper<T> where T: Display {
+    fn display(self) -> String { "wrapped" }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (interface_declaration
+    (identifier)
+    (braces
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)))
+        (type
+          (type_path
+            (identifier))))
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (never_type)))))
+  (impl_block
+    (type_parameters
+      (identifier))
+    (type
+      (type_path
+        (identifier)
+        (identifier)
+        (identifier)))
+    (type
+      (type_path
+        (identifier))
+      (type_arguments
+        (type
+          (type_path
+            (identifier)))))
+    (where_clause
+      (where_bound
+        (type
+          (type_path
+            (identifier)))
+        (type
+          (type_path
+            (identifier)))))
+    (braces
+      (function_definition
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)))
+        (type
+          (type_path
+            (identifier)))
+        (braces
+          (string
+            (string_content)))))))
+
+================================================================================
+Defaults retain nested expression groups for editor recovery
+================================================================================
+fn defaults(value: Int = helper(1, 2), list: Vec<Int> = [1, 2], item: Item = Item { value: 1 }) {}
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)
+        (type
+          (type_path
+            (identifier)))
+        (default_value
+          (identifier)
+          (parentheses
+            (number)
+            (number))))
+      (parameter
+        (identifier)
+        (type
+          (type_path
+            (identifier))
+          (type_arguments
+            (type
+              (type_path
+                (identifier)))))
+        (default_value
+          (brackets
+            (number)
+            (number))))
+      (parameter
+        (identifier)
+        (type
+          (type_path
+            (identifier)))
+        (default_value
+          (identifier)
+          (braces
+            (identifier)
+            (number)))))
+    (braces)))
+
+================================================================================
+Unfinished import leaves retain later declarations
+================================================================================
+use root::{good, bad::};
+fn later() {}
+--------------------------------------------------------------------------------
+
+(source_file
+  (use_declaration
+    (use_tree
+      (use_path
+        (identifier)
+        (use_tree
+          (use_group
+            (use_tree
+              (use_leaf
+                (identifier)))
+            (use_tree
+              (use_leaf
+                (identifier)))
+            (ERROR))))))
+  (function_definition
+    (identifier)
+    (parameter_list)
+    (braces)))
+
+================================================================================
+Unfinished import groups retain later declarations
+================================================================================
+use root::{good,
+fn later() {}
+--------------------------------------------------------------------------------
+
+(source_file
+  (use_declaration
+    (use_tree
+      (use_path
+        (identifier)
+        (use_tree
+          (use_group
+            (use_tree
+              (use_leaf
+                (identifier))))))))
+  (function_definition
+    (identifier)
+    (parameter_list)
+    (braces)))

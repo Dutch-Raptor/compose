@@ -13,6 +13,9 @@ module.exports = grammar({
       $.interface_declaration,
       $.impl_block,
       $.function_definition,
+      $.function_declaration,
+      $.module_declaration,
+      $.use_declaration,
       $._token,
     ),
     class_declaration: $ => prec(2, seq(
@@ -29,6 +32,7 @@ module.exports = grammar({
       optional($.type_parameters),
       'for',
       field('target', $.type),
+      optional($.where_clause),
       field('body', $.braces),
     )),
     interface_declaration: $ => prec(2, seq(
@@ -45,33 +49,88 @@ module.exports = grammar({
         seq(field('interface', $.type), 'for', field('target', $.type)),
         field('target', $.type),
       ),
+      optional($.where_clause),
       field('body', $.braces),
     )),
     function_definition: $ => prec(2, seq(
+      $._function_header,
+      field('body', $.braces),
+    )),
+    function_declaration: $ => prec(2, seq($._function_header, ';')),
+    _function_header: $ => prec(2, seq(
       optional('pub'),
       'fn',
       field('name', $.identifier),
       optional($.type_parameters),
-      field('parameters', $.parentheses),
+      field('parameters', $.parameter_list),
       optional(seq('->', field('return_type', $.type))),
-      field('body', $.braces),
+      optional($.where_clause),
     )),
+    parameter_list: $ => seq('(', optional(seq(
+      $.parameter, repeat(seq(',', $.parameter)), optional(','),
+    )), ')'),
+    parameter: $ => seq(
+      optional('ref'), optional('mut'), optional('...'),
+      field('pattern', choice($.identifier, $.brackets, $.braces, $.parentheses)),
+      optional(seq(':', field('type', $.type))),
+      optional(seq('=', field('default', $.default_value))),
+    ),
+    // Defaults remain tolerant expression token groups. The compiler, not this
+    // editor grammar, validates which defaults and parameter modes are legal.
+    default_value: $ => repeat1(choice(
+      $.identifier, $.number, $.boolean, $.string, $.field,
+      $.parentheses, $.brackets, $.braces, $.operator, '::', ':',
+      'self', 'root', 'super', '_',
+    )),
+    module_declaration: $ => prec(2, seq(
+      optional('pub'), 'mod', field('name', $.identifier),
+      choice(';', field('body', $.braces)),
+    )),
+    // Optional terminators keep the next declaration visible while an import
+    // group is being edited. Missing delimiters are diagnosed by the compiler.
+    use_declaration: $ => prec.right(2, seq(
+      optional('pub'), 'use', field('tree', $.use_tree), optional(';'),
+    )),
+    use_tree: $ => choice($.use_group, $.use_path, $.use_leaf),
+    use_group: $ => prec.right(seq('{', optional(seq(
+      $.use_tree, repeat(seq(',', $.use_tree)), optional(','),
+    )), optional('}'))),
+    use_path: $ => seq(field('name', $._path_segment), '::', field('rest', $.use_tree)),
+    use_leaf: $ => prec.right(seq(field('name', $._path_segment), optional(seq('as', field('alias', $.identifier))))),
+    _path_segment: $ => choice($.identifier, alias('root', $.identifier), alias('self', $.identifier), alias('super', $.identifier)),
+    where_clause: $ => seq('where', $.where_bound, repeat(seq(',', $.where_bound)), optional(',')),
+    where_bound: $ => seq(
+      field('target', $.type), ':', field('constraint', $.type),
+      repeat(seq('+', field('constraint', $.type))),
+    ),
     type_parameters: $ => seq('<', $.identifier, repeat(seq(',', $.identifier)), optional(','), '>'),
     type_arguments: $ => seq('<', $.type, repeat(seq(',', $.type)), optional(','), '>'),
     type: $ => prec.right(choice(
-      $.parentheses,
-      seq(
-        $.identifier,
-        optional($.type_arguments),
-        optional(seq($.parentheses, '->', $.type)),
-      ),
+      $.never_type, $.unit_type, $.inferred_type, $.function_type,
+      seq($.type_path, optional($.type_arguments)),
     )),
+    never_type: _ => '!',
+    unit_type: _ => seq('(', ')'),
+    inferred_type: _ => '_',
+    type_path: $ => seq($._path_segment, repeat(seq('::', $._path_segment))),
+    function_type: $ => seq(
+      alias('Fn', $.identifier), $.function_type_parameters, '->', field('result', $.type),
+    ),
+    function_type_parameters: $ => seq('(', optional(seq(
+      $.function_type_parameter, repeat(seq(',', $.function_type_parameter)), optional(','),
+    )), ')'),
+    function_type_parameter: $ => seq(
+      optional('mut'), optional('...'),
+      optional(seq(field('name', $.identifier), '?', ':')),
+      field('type', $.type),
+    ),
     _token: $ => choice(
       $.identifier, $.number, $.boolean, $.string, $.field,
       $.parentheses, $.brackets, $.braces, $.operator,
       'as', 'break', 'class', 'continue', 'else', 'enum', 'extension', 'for',
       'if', 'impl', 'import', 'in', 'interface', 'let', 'loop', 'match', 'mut',
-      'ref', 'pub', 'return', 'self', 'while', 'is', 'fn', ',', ';', ':', '::', '.',
+      'ref', 'pub', 'return', 'self', 'root', 'super', 'while', 'is', 'fn',
+      'mod', 'use', 'where', '_', '?', ',', ';', ':', '::', '.',
     ),
     parentheses: $ => seq('(', repeat($._item), ')'),
     brackets: $ => seq('[', repeat($._item), ']'),

@@ -21,6 +21,11 @@ for (const [capture, text] of [
   ['function', 'if'], ['function', 'println'], ['keyword', 'class'],
   ['keyword', 'extension'], ['keyword', 'interface'], ['keyword', 'impl'],
   ['keyword', 'self'], ['comment', '/* fn hidden() */'],
+  ['keyword', 'mod'], ['keyword', 'use'], ['keyword', 'where'],
+  ['variable.parameter', 'suffix'], ['variable.parameter', 'callback'],
+  ['function', 'display'], ['type', 'Record'],
+  ['type.builtin', '!'], ['type.builtin', '()'],
+  ['operator', '...'], ['operator', '?'], ['operator', '+'],
 ]) {
   assert(output.split('\n').some(line => line.includes(` - ${capture},`) && line.endsWith('text: `' + text + '`')),
     `Missing ${capture} capture for ${JSON.stringify(text)}`);

@@ -11,3 +11,14 @@ impl Display for Counter {
     fn value(self) -> Int { self.value }
 }
 /* fn hidden() */
+pub mod helpers;
+mod inline {
+    pub use root::{helpers::Item as Renamed, helpers::{one, two}};
+    use super::helpers;
+}
+fn emit<T>(...values: Display, suffix: String = "!") -> () where T: Display + Other, T: Third {
+    println(values, suffix);
+}
+fn accept(callback: Fn(mut Int, ...Display, suffix?: String) -> !) -> ! { panic("stop"); }
+fn qualified() -> root::models::Record {}
+interface Contract { fn display(self) -> String; }
