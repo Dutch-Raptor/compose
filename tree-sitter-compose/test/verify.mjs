@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,6 +12,22 @@ const queries = resolve(root, '../editors/zed/languages/compose');
 for (const query of ['brackets', 'indents', 'overrides', 'textobjects']) {
   run('query', '--quiet', join(queries, `${query}.scm`), 'test/highlights.cmps');
 }
+const runnables = run('query', join(queries, 'runnables.scm'), 'test/runnables.cmps');
+const runCaptures = runnables.split('\n').filter(line => line.includes(' - run,'));
+assert.equal(runCaptures.length, 3, 'Only the three root-level zero-parameter main definitions should be runnable');
+for (const [index, capture] of runCaptures.entries()) {
+  assert(capture.includes(`start: (${index + 1},`) && capture.endsWith('text: `main`'),
+    `Unexpected runnable capture: ${capture}`);
+}
+const tasks = JSON.parse(readFileSync(join(queries, 'tasks.json'), 'utf8'));
+const task = tasks.find(task => task.tags?.includes('compose-main'));
+assert(task, 'The runnable tag must have a matching terminal task');
+assert.equal(task.command, 'compose');
+assert.deepEqual(task.args, ['file', '$ZED_FILE']);
+assert.equal(task.cwd, '$ZED_DIRNAME');
+assert.equal(task.save, 'all', 'Imported module edits must be saved before running');
+assert.equal(task.reveal, 'always');
+assert.equal(task.hide, 'never');
 const output = run('query', join(queries, 'highlights.scm'), 'test/highlights.cmps');
 for (const [capture, text] of [
   ['comment.doc', '/// Documentation'], ['keyword', 'fn'],
@@ -44,4 +60,4 @@ function examples(dir) {
 }
 const files = examples(resolve(root, '../examples'));
 run('parse', '--quiet', ...files);
-console.log(`All queries compile, highlight captures pass, and ${files.length} examples parse without errors.`);
+console.log(`All queries compile, highlighting and runnable/task checks pass, and ${files.length} examples parse without errors.`);

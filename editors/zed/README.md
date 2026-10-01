@@ -58,6 +58,21 @@ running server first if replacing its executable reports that the file is in use
 The `binary.arguments` and `binary.env` settings are also passed through by
 the launcher; this server currently needs no arguments.
 
+## Running programs
+
+Install the CLI with `cargo install --path compose-cli --debug --locked` from the
+Compose checkout, and ensure `compose` is on Zed's terminal PATH. After reinstalling
+the dev extension, file-level, non-generic `fn main()` definitions get a gutter
+play button. Clicking it saves all edited buffers and runs `compose file` with the
+entry file's absolute path in Zed's built-in terminal. The working directory is
+the entry file's directory; output and failures remain visible after execution.
+Inline-module functions, methods, nested functions, prototypes, and parameterized
+or generic `main` functions do not get this button.
+
+For a custom CLI binary, override the `Compose: run $ZED_FILENAME` task in your
+project's `.zed/tasks.json`, retaining its `compose-main` tag and using an absolute
+executable path for `command`. This task is independent of the LSP binary setting.
+
 ## Extension development
 
 The extension is a standalone Cargo workspace so its WASM build stays separate

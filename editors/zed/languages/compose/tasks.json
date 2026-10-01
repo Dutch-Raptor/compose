@@ -1,0 +1,14 @@
+[
+  {
+    "label": "Compose: run $ZED_FILENAME",
+    "command": "compose",
+    "args": ["file", "$ZED_FILE"],
+    "cwd": "$ZED_DIRNAME",
+    "tags": ["compose-main"],
+    "save": "all",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always",
+    "hide": "never"
+  }
+]

@@ -1,0 +1,15 @@
+// Positive cases: root-level main functions, including explicit results.
+fn main() {}
+pub fn main() -> () {}
+fn main() -> ! { panic("stop"); }
+
+// Negative cases: helpers, parameters, generics, prototypes, and nested items.
+fn helper() {}
+fn main(value: Int) {}
+fn main<T>() {}
+fn main();
+mod child { fn main() {} }
+impl Item { fn main() {} }
+fn outer() { fn main() {} }
+let text = "fn main() {}";
+// fn main() {}
