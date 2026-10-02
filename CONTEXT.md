@@ -193,8 +193,8 @@ _Avoid_: Package, source file, script mode
 **Coherence unit**:
 The statically analysed ownership boundary used by the interface orphan rule. A
 coherent interface implementation is legal when its coherence unit owns either the
-interface or the target type. One Compose package is one coherence unit, including
-all of its modules.
+interface, the target type, or an eligible nominal type in an interface argument.
+One Compose package is one coherence unit, including all of its modules.
 _Avoid_: Home module, import scope
 
 **Inherent implementation**:
@@ -258,8 +258,9 @@ _Avoid_: Specialization, implementation definition
 
 **Coherent interface implementation**:
 The globally discoverable implementation of an interface for a type. It is legal only
-when its coherence unit owns the interface or the type, so at most one implementation
-can apply to a given interface/type combination in the analysed program.
+when its coherence unit owns the interface, target type, or an eligible nominal type
+in an interface argument, so at most one implementation can apply to a given target
+type and fully applied interface combination in the analysed program.
 _Avoid_: Inherent interface implementation, activated implementation
 
 **Newtype pattern**:
@@ -278,6 +279,30 @@ _Avoid_: Interface type, extension
 An existential value pairing a concrete value with its coherent interface implementation
 witness. The witness remains part of the value at runtime.
 _Avoid_: Implementation value, dynamically typed value
+
+**Explicit conversion**:
+A Compose `From` or `Into` call that converts a value to a selected target type.
+An expected type may determine that target but does not insert a conversion call.
+_Avoid_: Implicit conversion, existential coercion
+
+**Statically restricted interface member**:
+A Compose interface member marked `concrete fn`, available with the implementing
+type and sufficient implementation evidence and unavailable through an existential
+interface value's forwarded dynamic surface.
+_Avoid_: Associated function, static method
+
+**Dynamic interface bound**:
+A Compose generic requirement written `T: I` that guarantees only the dynamic
+members of the applied interface, including through a forwarded existential witness.
+_Avoid_: Complete interface contract, concrete type requirement
+
+**Concrete interface bound**:
+A Compose generic requirement written `T: concrete I` that guarantees a complete
+implementation for that applied interface, including its concrete members.
+It requires type-directed selection rather than existential witness forwarding,
+including when no concrete members currently exist; `T` may still be an existential
+type with a full implementation of another interface.
+_Avoid_: Concrete type parameter, specialization requirement
 
 **Resolved interface documentation**:
 The documentation shown for an interface method call. It always includes the interface
