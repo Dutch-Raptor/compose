@@ -998,7 +998,18 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             let source =
                 ScopeSource::expr(self.current_module_id(), self.expr_id(interface.span()));
             let mut scope = self.new_lexical_guard(source);
+            if let Some(parameters) = interface.type_args() {
+                for parameter in parameters.items() {
+                    scope.bind_type_param(parameter);
+                }
+            }
             scope.self_types.push(owner);
+            for bound in interface.bounds() {
+                scope.resolve_type_annotation(bound.subject());
+                for applied in bound.interfaces() {
+                    scope.resolve_type_annotation(applied);
+                }
+            }
             let methods: Vec<_> = interface.methods().collect();
             scope.declare_fn_items(&methods);
             for method in methods {

@@ -311,6 +311,7 @@ fn keyword(ident: &str) -> Option<SyntaxKind> {
         "break" => SyntaxKind::BreakKW,
         "class" => SyntaxKind::ClassKW,
         "continue" => SyntaxKind::ContinueKW,
+        "concrete" => SyntaxKind::ConcreteKW,
         "else" => SyntaxKind::ElseKW,
         "enum" => SyntaxKind::EnumKW,
         "false" => SyntaxKind::Bool,

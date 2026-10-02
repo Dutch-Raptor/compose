@@ -60,6 +60,13 @@ node! {
 }
 
 impl<'a> FnItem<'a> {
+    /// Whether this member requires type-directed interface evidence.
+    pub fn is_concrete(self) -> bool {
+        self.0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::ConcreteKW)
+    }
+
     pub fn bounds(self) -> Vec<crate::ast::Bound<'a>> {
         self.0
             .children()

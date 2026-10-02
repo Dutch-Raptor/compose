@@ -108,8 +108,10 @@ pub fn where_bounds(p: &mut Parser) {
         let bound = p.marker();
         parse_type(p);
         p.expect(SyntaxKind::Colon);
+        p.eat_if(SyntaxKind::ConcreteKW);
         parse_type(p);
         while p.eat_if(SyntaxKind::Plus) {
+            p.eat_if(SyntaxKind::ConcreteKW);
             parse_type(p);
         }
         p.wrap(bound, SyntaxKind::Bound);

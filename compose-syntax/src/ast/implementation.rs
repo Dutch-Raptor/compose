@@ -42,6 +42,18 @@ impl<'a> ImplBlock<'a> {
 
 node! { struct InterfaceDecl }
 impl<'a> InterfaceDecl<'a> {
+    pub fn type_args(self) -> Option<TypeArgs<'a>> {
+        self.0.children().find_map(SyntaxNode::cast)
+    }
+
+    pub fn bounds(self) -> Vec<Bound<'a>> {
+        self.0
+            .children()
+            .find(|node| node.kind() == SyntaxKind::Bounds)
+            .map(|node| node.children().filter_map(SyntaxNode::cast).collect())
+            .unwrap_or_default()
+    }
+
     pub fn is_public(self) -> bool {
         self.0
             .children()
@@ -64,13 +76,73 @@ impl<'a> Bound<'a> {
         self.0.cast_first()
     }
     pub fn interfaces(self) -> impl Iterator<Item = Type<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast).skip(1)
+        self.requirements().map(|(ty, _)| ty)
+    }
+
+    /// Each qualifier belongs to the following applied interface, not the subject.
+    pub fn requirements(self) -> impl Iterator<Item = (Type<'a>, bool)> {
+        let mut subject = true;
+        let mut concrete = false;
+        self.0.children().filter_map(move |node| {
+            if node.kind() == SyntaxKind::ConcreteKW {
+                concrete = true;
+            }
+            let ty = node.cast::<Type<'a>>()?;
+            if subject {
+                subject = false;
+                return None;
+            }
+            Some((ty, std::mem::take(&mut concrete)))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::ast::Code;
+
+    #[test]
+    fn parses_applied_interface_and_per_bound_concrete_members() {
+        let source = crate::Source::from_string(
+            "interfaces.cmps",
+            r#"
+            interface Convert<T> where T: Named + concrete From<Int> {
+                fn name(self) -> String;
+                concrete fn from(value: T) -> Self;
+                concrete fn map<U>(self, value: U) -> T where U: concrete Named;
+            }
+            impl<T> Convert<T> for Box<T> where T: concrete Named {
+                concrete fn from(value: T) -> Self { Self { value } }
+            }
+        "#,
+        );
+        assert!(
+            source.root_node().errors().is_empty(),
+            "{:#?}",
+            source.root_node()
+        );
+        let code = source.root_node().cast::<Code>().unwrap();
+        let interface = code.interfaces().next().unwrap();
+        assert_eq!(interface.type_args().unwrap().items().count(), 1);
+        let requirements: Vec<_> = interface.bounds()[0].requirements().collect();
+        assert_eq!(requirements.len(), 2);
+        assert!(!requirements[0].1);
+        assert!(requirements[1].1);
+        assert_eq!(requirements[1].0.ident().as_str(), "From");
+        let methods: Vec<_> = interface.methods().collect();
+        assert!(!methods[0].is_concrete());
+        assert!(methods[1].is_concrete());
+        assert!(methods[2].bounds()[0].requirements().next().unwrap().1);
+        assert!(
+            code.implementations()
+                .next()
+                .unwrap()
+                .methods()
+                .next()
+                .unwrap()
+                .is_concrete()
+        );
+    }
 
     #[test]
     fn parses_generic_inherent_implementation_members() {

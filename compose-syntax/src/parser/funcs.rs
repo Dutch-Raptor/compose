@@ -25,13 +25,13 @@ pub fn interface_decl(p: &mut Parser) {
     p.expect(SyntaxKind::InterfaceKW);
     p.expect(SyntaxKind::Ident);
     if p.at(SyntaxKind::Lt) {
-        p.insert_error_before("generic interfaces are not supported yet");
         parse_type_args(p);
     }
+    crate::parser::ty::where_bounds(p);
     let body = p.marker();
     p.expect(SyntaxKind::LeftBrace);
     while !p.current().is_terminator() {
-        if p.at(SyntaxKind::FnKw) || p.at(SyntaxKind::PubKW) {
+        if p.at(SyntaxKind::FnKw) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
             fn_item_in_impl(p);
         } else {
             p.unexpected("expected an interface method", None);
@@ -46,6 +46,7 @@ fn fn_item_with_receiver(p: &mut Parser, allow_receiver: bool) {
     let m = p.before_doc_comments();
 
     p.eat_if(SyntaxKind::PubKW);
+    p.eat_if(SyntaxKind::ConcreteKW);
     p.assert(SyntaxKind::FnKw);
 
     p.expect(SyntaxKind::Ident);

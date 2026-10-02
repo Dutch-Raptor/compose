@@ -20,7 +20,7 @@ pub fn impl_block(p: &mut Parser) {
         return;
     }
     while !p.current().is_terminator() {
-        if p.at(SyntaxKind::FnKw) || p.at(SyntaxKind::PubKW) {
+        if p.at(SyntaxKind::FnKw) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
             fn_item_in_impl(p);
         } else {
             p.unexpected("expected a function in an impl block", None);
