@@ -117,9 +117,25 @@ impl TypeDiagnostic {
 
     fn render(&self, symbols: Option<&SymbolTable>) -> SourceDiagnostic {
         let message = match &self.payload {
-            DiagnosticPayload::MissingImplementation { actual, interface } => format!(
-                "{} does not implement {interface}",
-                actual.display_with_symbols(symbols)
+            DiagnosticPayload::MissingImplementation {
+                actual,
+                interface,
+                concrete,
+                failure,
+            } => format!(
+                "{} does not implement {}{}{}",
+                actual.display_with_symbols(symbols),
+                if *concrete { "concrete " } else { "" },
+                interface.display_with_symbols(symbols),
+                match failure {
+                    compose_typeinfo::EvidenceFailure::Cycle =>
+                        "; cyclic implementation requirements do not establish a finite proof",
+                    compose_typeinfo::EvidenceFailure::Exhausted =>
+                        "; implementation search exhausted its supported limit",
+                    compose_typeinfo::EvidenceFailure::Missing if *concrete =>
+                        "; an ordinary interface bound guarantees only its dynamic members",
+                    compose_typeinfo::EvidenceFailure::Missing => "",
+                }
             ),
             DiagnosticPayload::Mismatch { expected, actual } => {
                 let expected = expected.at_path(&self.path).expect("valid mismatch path");

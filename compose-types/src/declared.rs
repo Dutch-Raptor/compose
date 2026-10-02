@@ -58,18 +58,34 @@ impl LowerDeclared for DeclaredType {
 pub(crate) trait InstantiateDeclaration {
     /// Give each generic binder one fresh variable shared across this signature.
     fn instantiate(&self, solver: &mut TypeResolver, origin: &Origin) -> Ty;
+    fn instantiate_with(
+        &self,
+        solver: &mut TypeResolver,
+        origin: &Origin,
+        substitutions: BTreeMap<SymbolId, Ty>,
+    ) -> Ty;
 }
 
 impl InstantiateDeclaration for DeclaredSignature {
     fn instantiate(&self, solver: &mut TypeResolver, origin: &Origin) -> Ty {
-        let substitutions: BTreeMap<_, _> = self
-            .type_parameters
-            .iter()
-            .map(|id| (*id, solver.fresh_parameter(*id, origin.clone())))
-            .collect();
-        for (ty, interface) in &self.bounds {
+        self.instantiate_with(solver, origin, BTreeMap::new())
+    }
+
+    fn instantiate_with(
+        &self,
+        solver: &mut TypeResolver,
+        origin: &Origin,
+        mut substitutions: BTreeMap<SymbolId, Ty>,
+    ) -> Ty {
+        for id in &self.type_parameters {
+            substitutions
+                .entry(*id)
+                .or_insert_with(|| solver.fresh_parameter(*id, origin.clone()));
+        }
+        for (ty, interface, mode) in &self.bounds {
             let ty = ty.lower(solver, origin, &substitutions);
-            solver.require_bound(ty, interface.clone(), origin.clone());
+            let interface = interface.lower(solver, origin, &substitutions);
+            solver.require_bound(ty, interface, *mode, origin.clone());
         }
         DeclaredType::Fn(self.parameters.clone(), Box::new(self.result.clone())).lower(
             solver,

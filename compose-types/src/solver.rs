@@ -107,8 +107,8 @@ struct IncompleteDefinition {
 pub struct TypeResolver {
     interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
     implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
-    bounds: Vec<(Ty, compose_typeinfo::TypeName)>,
-    interface_obligations: Vec<(Ty, compose_typeinfo::TypeName, Origin, bool)>,
+    bounds: Vec<(Ty, Ty, compose_typeinfo::EvidenceMode)>,
+    interface_obligations: Vec<(Ty, Ty, compose_typeinfo::EvidenceMode, Origin, bool)>,
     /// Transactional inference state, indexed only by body-owned variable IDs.
     variables: IdStore<TyVarId, Variable>,
     /// Types registered for later projection into the expression table.
@@ -160,6 +160,19 @@ impl Default for TypeResolver {
 }
 
 impl TypeResolver {
+    fn normalized(&self, ty: &Ty) -> Ty {
+        match self.head(ty) {
+            Ty::App(name, args) => Ty::App(name, args.iter().map(|t| self.normalized(t)).collect()),
+            Ty::Fn(parameters, result) => Ty::Fn(
+                parameters
+                    .iter()
+                    .map(|p| p.map_type(self.normalized(&p.ty)))
+                    .collect(),
+                Box::new(self.normalized(&result)),
+            ),
+            other => other,
+        }
+    }
     pub(crate) fn interfaces(
         &mut self,
         names: std::collections::HashSet<compose_typeinfo::TypeName>,
@@ -169,18 +182,24 @@ impl TypeResolver {
         self.implementations = implementations;
     }
 
-    pub(crate) fn assume_bound(&mut self, ty: Ty, interface: compose_typeinfo::TypeName) {
-        self.bounds.push((ty, interface));
+    pub(crate) fn assume_bound(
+        &mut self,
+        ty: Ty,
+        interface: Ty,
+        mode: compose_typeinfo::EvidenceMode,
+    ) {
+        self.bounds.push((ty, interface, mode));
     }
 
     pub(crate) fn require_bound(
         &mut self,
         ty: Ty,
-        interface: compose_typeinfo::TypeName,
+        interface: Ty,
+        mode: compose_typeinfo::EvidenceMode,
         origin: Origin,
     ) {
         self.interface_obligations
-            .push((ty, interface, origin, false));
+            .push((ty, interface, mode, origin, false));
     }
 
     fn matches_template(
@@ -217,58 +236,76 @@ impl TypeResolver {
     fn witness(
         &self,
         actual: &Ty,
-        interface: &compose_typeinfo::TypeName,
-        depth: usize,
-    ) -> Option<usize> {
-        if depth > 64 {
-            return None;
+        interface: &Ty,
+        mode: compose_typeinfo::EvidenceMode,
+        active: &mut Vec<(Ty, Ty, compose_typeinfo::EvidenceMode)>,
+    ) -> Result<usize, compose_typeinfo::EvidenceFailure> {
+        if active.len() >= 64 {
+            return Err(compose_typeinfo::EvidenceFailure::Exhausted);
         }
-        let actual = self.head(actual);
-        if actual == Ty::App(interface.clone(), vec![])
-            || self
-                .bounds
-                .iter()
-                .any(|(ty, i)| i == interface && self.head(ty) == actual)
-        {
-            return Some(usize::MAX);
-        }
-        self.implementations
-            .iter()
-            .enumerate()
-            .find_map(|(index, implementation)| {
-                if &implementation.interface != interface {
-                    return None;
-                }
-                let mut substitutions = BTreeMap::new();
-                if !self.matches_template(&implementation.target, &actual, &mut substitutions) {
-                    return None;
-                }
-                let instantiate = |ty: &crate::DeclaredType| -> Ty {
-                    ty.map_leaves(&mut |v| match *v {}, &mut |_| {
-                        unreachable!("validated implementation")
-                    })
-                };
-                fn substitute(ty: Ty, substitutions: &BTreeMap<SymbolId, Ty>) -> Ty {
-                    match ty {
-                        Ty::Param(id) => substitutions.get(&id).cloned().unwrap_or(Ty::Param(id)),
-                        Ty::App(n, a) => Ty::App(
-                            n,
-                            a.into_iter()
-                                .map(|t| substitute(t, substitutions))
-                                .collect(),
-                        ),
-                        other => other,
-                    }
-                }
-                implementation
-                    .bounds
-                    .iter()
-                    .all(|(ty, i)| {
-                        self.witness(&substitute(instantiate(ty), &substitutions), i, depth + 1)
-                            .is_some()
-                    })
-                    .then_some(index)
+        let actual = self.normalized(actual);
+        let interface = self.normalized(interface);
+        if (mode == compose_typeinfo::EvidenceMode::Dynamic && actual == interface)
+            || self.bounds.iter().any(|(ty, i, available)| {
+                self.normalized(i) == interface
+                    && self.normalized(ty) == actual
+                    && (mode == compose_typeinfo::EvidenceMode::Dynamic || *available == mode)
             })
+        {
+            return Ok(usize::MAX);
+        }
+        let goal = (actual.clone(), interface.clone(), mode);
+        if active.contains(&goal) {
+            return Err(compose_typeinfo::EvidenceFailure::Cycle);
+        }
+        active.push(goal);
+        let mut failure = compose_typeinfo::EvidenceFailure::Missing;
+        for (index, implementation) in self.implementations.iter().enumerate() {
+            let mut substitutions = BTreeMap::new();
+            if !self.matches_template(&implementation.target, &actual, &mut substitutions)
+                || !self.matches_template(&implementation.interface, &interface, &mut substitutions)
+            {
+                continue;
+            }
+            let instantiate = |ty: &crate::DeclaredType| -> Ty {
+                ty.map_leaves(&mut |v| match *v {}, &mut |_| {
+                    unreachable!("validated implementation")
+                })
+            };
+            fn substitute(ty: Ty, substitutions: &BTreeMap<SymbolId, Ty>) -> Ty {
+                match ty {
+                    Ty::Param(id) => substitutions.get(&id).cloned().unwrap_or(Ty::Param(id)),
+                    Ty::App(n, a) => Ty::App(
+                        n,
+                        a.into_iter()
+                            .map(|t| substitute(t, substitutions))
+                            .collect(),
+                    ),
+                    other => other,
+                }
+            }
+            let mut valid = true;
+            for (ty, i, mode) in &implementation.bounds {
+                if let Err(reason) = self.witness(
+                    &substitute(instantiate(ty), &substitutions),
+                    &substitute(instantiate(i), &substitutions),
+                    *mode,
+                    active,
+                ) {
+                    valid = false;
+                    if reason != compose_typeinfo::EvidenceFailure::Missing {
+                        failure = reason;
+                    }
+                    break;
+                }
+            }
+            if valid {
+                active.pop();
+                return Ok(index);
+            }
+        }
+        active.pop();
+        Err(failure)
     }
 
     pub(crate) fn supports_interface(
@@ -276,7 +313,15 @@ impl TypeResolver {
         actual: &Ty,
         interface: &compose_typeinfo::TypeName,
     ) -> bool {
-        self.witness(actual, interface, 0).is_some()
+        // Discovery chooses declarations, not an overload for each applied argument.
+        // The instantiated signature submits the complete applied obligation.
+        let actual = self.head(actual);
+        matches!(&actual, Ty::App(name, _) if name == interface)
+            || self.bounds.iter().any(|(ty, applied, _)| self.head(ty) == actual && matches!(applied, Ty::App(name, _) if name == interface))
+            || self.implementations.iter().any(|implementation| {
+                matches!(&implementation.interface, crate::DeclaredType::App(name, _) if name == interface)
+                    && self.matches_template(&implementation.target, &actual, &mut BTreeMap::new())
+            })
     }
 
     /// Return the expected existential type while retaining the concrete producer.
@@ -284,17 +329,19 @@ impl TypeResolver {
         let Ty::App(interface, args) = self.head(expected) else {
             return None;
         };
-        if !args.is_empty()
-            || !self.interfaces.contains(&interface)
-            || self.head(actual) == Ty::Never
-        {
+        if !self.interfaces.contains(&interface) || self.head(actual) == Ty::Never {
             return None;
         }
-        if self.head(actual) != Ty::App(interface.clone(), vec![]) {
-            self.interface_obligations
-                .push((actual.clone(), interface.clone(), origin, true));
+        if self.head(actual) != Ty::App(interface.clone(), args.clone()) {
+            self.interface_obligations.push((
+                actual.clone(),
+                Ty::App(interface.clone(), args.clone()),
+                compose_typeinfo::EvidenceMode::Dynamic,
+                origin,
+                true,
+            ));
         }
-        Some(Ty::App(interface, vec![]))
+        Some(Ty::App(interface, args))
     }
     pub(crate) fn record_annotation_site(&mut self, site: crate::AnnotationSite, ty: Ty) {
         self.annotation_sites.push((site, ty));
@@ -1220,23 +1267,29 @@ impl TypeResolver {
         }
         let mut coercions = BTreeMap::new();
         let mut failed = std::collections::HashSet::new();
-        for (actual, interface, origin, conversion) in &self.interface_obligations {
-            if let Some(witness) = self.witness(actual, interface, 0) {
+        for (actual, interface, mode, origin, conversion) in &self.interface_obligations {
+            let proof = self.witness(actual, interface, *mode, &mut Vec::new());
+            if let Ok(witness) = proof {
                 if *conversion {
+                    let Ty::App(name, _) = self.head(interface) else {
+                        unreachable!("interface application")
+                    };
                     coercions.insert(
                         origin.expression,
-                        (self.output(actual, None), interface.clone(), witness),
+                        (self.output(actual, None), name, witness),
                     );
                 }
             } else if self.output(actual, None).unknown_paths(|_| true).is_empty()
-                && failed.insert((origin.expression, interface.clone()))
+                && failed.insert((origin.expression, interface.to_string()))
             {
                 let id = self.diagnostics.next_id();
                 self.diagnostics.push(TypeDiagnostic {
                     id,
                     payload: DiagnosticPayload::MissingImplementation {
                         actual: self.output(actual, None),
-                        interface: interface.clone(),
+                        interface: self.output(interface, None),
+                        concrete: *mode == compose_typeinfo::EvidenceMode::Concrete,
+                        failure: proof.expect_err("failed evidence"),
                     },
                     origin: origin.clone(),
                     inference: None,

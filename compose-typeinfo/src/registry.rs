@@ -287,7 +287,8 @@ impl TypeInfoBuilder {
             .collect();
         for (index, implementation) in self.implementations.iter().enumerate() {
             let export = implementation.interface.to_string();
-            if !interfaces.contains(&implementation.interface) {
+            if !matches!(&implementation.interface, DeclaredType::App(name, _) if interfaces.contains(name))
+            {
                 errors.push(error(&export, DeclarationErrorKind::InvalidInterface));
             }
             fn parameters(ty: &DeclaredType, scope: &mut HashSet<SymbolId>) {
@@ -305,6 +306,15 @@ impl TypeInfoBuilder {
             }
             let mut scope = HashSet::new();
             parameters(&implementation.target, &mut scope);
+            parameters(&implementation.interface, &mut scope);
+            validate_type(
+                &export,
+                &implementation.interface,
+                &scope,
+                &identities,
+                &mut Vec::new(),
+                &mut errors,
+            );
             validate_type(
                 &export,
                 &implementation.target,
@@ -313,7 +323,7 @@ impl TypeInfoBuilder {
                 &mut Vec::new(),
                 &mut errors,
             );
-            for (ty, interface) in &implementation.bounds {
+            for (ty, interface, _) in &implementation.bounds {
                 validate_type(
                     &export,
                     ty,
@@ -322,28 +332,42 @@ impl TypeInfoBuilder {
                     &mut Vec::new(),
                     &mut errors,
                 );
-                if !interfaces.contains(interface) {
+                validate_type(
+                    &export,
+                    interface,
+                    &scope,
+                    &identities,
+                    &mut Vec::new(),
+                    &mut errors,
+                );
+                if !matches!(interface, DeclaredType::App(name, _) if interfaces.contains(name)) {
                     errors.push(error(&export, DeclarationErrorKind::InvalidInterface));
                 }
             }
-            fn overlaps(a: &DeclaredType, b: &DeclaredType) -> bool {
-                match (a, b) {
-                    (DeclaredType::Param(_), _) | (_, DeclaredType::Param(_)) => true,
-                    (DeclaredType::App(a, x), DeclaredType::App(b, y)) => {
-                        a == b && x.len() == y.len() && x.iter().zip(y).all(|(a, b)| overlaps(a, b))
-                    }
-                    _ => a == b,
-                }
-            }
-            if self.implementations[..index].iter().any(|other| {
-                other.interface == implementation.interface
-                    && overlaps(&other.target, &implementation.target)
-            }) {
+            if self.implementations[..index]
+                .iter()
+                .any(|other| crate::coherence::implementations_overlap(other, implementation))
+            {
                 errors.push(error(
                     &export,
                     DeclarationErrorKind::OverlappingImplementation,
                 ));
             }
+        }
+        let templates = self
+            .types
+            .iter()
+            .filter(|t| matches!(t.definition.kind, DefinitionKind::Interface))
+            .map(|t| t.ty.clone());
+        for conflict in crate::coherence::reserved_conflicts(templates, &self.implementations) {
+            let interface = match conflict {
+                crate::coherence::ReservedConflict::Proven(ty)
+                | crate::coherence::ReservedConflict::Unverified(ty) => ty,
+            };
+            errors.push(error(
+                &interface.to_string(),
+                DeclarationErrorKind::OverlappingImplementation,
+            ));
         }
         if let Some(vector) = self
             .vector
@@ -660,14 +684,9 @@ fn validate_signature(
         validate_type(export, &parameter.ty, &scope, identities, path, errors);
         path.pop();
     }
-    for (ty, interface) in &signature.bounds {
+    for (ty, interface, _) in &signature.bounds {
         validate_type(export, ty, &scope, identities, path, errors);
-        if !identities.contains_key(interface) {
-            errors.push(error(
-                export,
-                DeclarationErrorKind::UnknownType(interface.clone()),
-            ));
-        }
+        validate_type(export, interface, &scope, identities, path, errors);
     }
     path.push(DeclarationPath::Result);
     validate_type(export, &signature.result, &scope, identities, path, errors);

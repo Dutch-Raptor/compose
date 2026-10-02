@@ -90,7 +90,9 @@ pub enum DiagnosticPayload {
     /// No direct witness satisfies a required interface.
     MissingImplementation {
         actual: Type,
-        interface: compose_typeinfo::TypeName,
+        interface: Type,
+        concrete: bool,
+        failure: compose_typeinfo::EvidenceFailure,
     },
     /// Incompatible types, including their full enclosing structure.
     /// The diagnostic's path identifies the conflicting component in both types.

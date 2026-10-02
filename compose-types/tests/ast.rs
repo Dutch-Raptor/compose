@@ -43,6 +43,126 @@ impl World for TestWorld {
 }
 
 #[test]
+fn applied_interfaces_and_concrete_evidence_are_checked_symbolically() {
+    assert_valid(
+        r#"
+        interface From<T> { concrete fn from(value: T) -> Self; }
+        interface Into<T> { fn into(self) -> T; }
+        class Label { number: Int }
+        impl From<Int> for Label { concrete fn from(value: Int) -> Self { Label { number: value } } }
+        impl<T, U> Into<U> for T where U: concrete From<T> { fn into(self) -> U { U::from(self) } }
+        let label: Label = 42.into();
+        let another = Label::from(1);
+    "#,
+    );
+    assert_valid(
+        r#"
+        interface Compare<T> { fn eq(self, other: T) -> Bool; }
+        class Label {}
+        impl Compare<Int> for Label { fn eq(self, other: Int) -> Bool { true } }
+        impl Compare<String> for Label { fn eq(self, other: String) -> Bool { false } }
+        let label = Label {};
+        let first: Bool = label.eq(1);
+        let second: Bool = label.eq("text");
+    "#,
+    );
+    let report = check(
+        r#"
+        interface Named { fn name(self) -> String; concrete fn same(self, other: Self) -> Bool; }
+        fn same<T>(a: T, b: T) -> Bool where T: Named { a.same(b) }
+    "#,
+    );
+    assert!(!report.is_valid());
+    assert!(
+        report
+            .source_diagnostics()
+            .iter()
+            .any(|d| d.message.contains("guarantees only its dynamic members")),
+        "{:?}",
+        report.source_diagnostics()
+    );
+    assert_valid(
+        r#"
+        interface Named { concrete fn same(self, other: Self) -> Bool; }
+        fn same<T>(a: T, b: T) -> Bool where T: concrete Named { a.same(b) }
+    "#,
+    );
+}
+
+#[test]
+fn reserved_forwarding_checks_the_combined_conversion_graph() {
+    let base = r#"
+        interface From<T> { concrete fn from(value: T) -> Self; }
+        interface Into<T> { fn into(self) -> T; }
+        impl<T, U> Into<U> for T where U: concrete From<T> { fn into(self) -> U { U::from(self) } }
+        impl<T> From<T> for T { concrete fn from(value: T) -> Self { value } }
+        class Label {}
+    "#;
+    assert_valid(base);
+    let illegal = format!(
+        "{base} impl From<Into<Label>> for Label {{ concrete fn from(value: Into<Label>) -> Self {{ Label {{}} }} }}"
+    );
+    let errors = check(&illegal).source_diagnostics();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("reserved for dynamic forwarding")),
+        "{errors:?}"
+    );
+    assert_valid(&format!(
+        "{base} impl From<Into<Int>> for Label {{ concrete fn from(value: Into<Int>) -> Self {{ Label {{}} }} }}"
+    ));
+    let report = check(
+        "interface Named { fn name(self) -> String; } impl Named for Named { fn name(self) -> String { \"override\" } }",
+    );
+    assert!(
+        report
+            .source_diagnostics()
+            .iter()
+            .any(|e| e.message.contains("reserved"))
+    );
+}
+
+#[test]
+fn concrete_signatures_defaults_and_overrides_preserve_declared_requirements() {
+    assert_valid(
+        r#"
+        interface Named {
+            concrete fn same(self, other: Self) -> Bool;
+            fn ready(self) -> Bool { self.same(self) }
+        }
+        class Label {}
+        impl Named for Label { concrete fn same(self, other: Self) -> Bool { true } }
+    "#,
+    );
+    assert_valid(
+        "class Selfish {} interface Named { fn accept(self, value: Vec<Selfish>) -> (); }",
+    );
+    for source in [
+        "interface Named { fn make() -> Self; }",
+        "interface Named { fn same(self, other: Vec<Self>) -> Bool; }",
+        "interface Named { fn apply<T>(self, value: T) -> T; }",
+        "interface Named { fn inspect(self) -> () where Self: Named; }",
+        "interface Named { fn name(self) -> String; } fn f<T>(x: Named) -> () where T: concrete Named { x.name(); } fn g(x: Named) -> () { f(x); }",
+        "interface Named {} impl<T> Named for Int { }",
+    ] {
+        assert!(!check(source).is_valid(), "accepted {source}");
+    }
+    let source = r#"
+        interface Named {}
+        interface Apply { concrete fn apply<T>(self, x:T) -> () where T: Named; }
+        class Label {}
+        impl Apply for Label { concrete fn apply<T>(self,x:T) -> () where T: concrete Named {} }
+    "#;
+    assert!(
+        check(source)
+            .source_diagnostics()
+            .iter()
+            .any(|d| d.message.contains("cannot strengthen"))
+    );
+}
+
+#[test]
 fn omitted_function_and_member_results_default_to_unit() {
     for source in [
         "fn main() {} let result: () = main();",
@@ -105,7 +225,7 @@ fn output_callables_defaults_and_never() {
 #[test]
 fn source_interface_witnesses_and_coercions() {
     assert_valid(
-        "interface Named { fn name(self) -> String; fn make() -> Self; } class Label { text: String } impl Named for Label { fn name(self) -> String { self.text } fn make() -> Self { Label { text: \"created\" } } } let value: Named = Label::make(); let text = value.name();",
+        "interface Named { fn name(self) -> String; concrete fn make() -> Self; } class Label { text: String } impl Named for Label { fn name(self) -> String { self.text } fn make() -> Self { Label { text: \"created\" } } } let value: Named = Label::make(); let text = value.name();",
     );
     let report = check(
         "class Label { text: String } impl Display for Label { fn display(self) -> String { self.text } } fn show(value: Display) -> String { value.display() } let label = Label { text: \"hello\" }; let text = show(label);",

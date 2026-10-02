@@ -1,4 +1,5 @@
 //! Runtime-independent nominal declarations and phase-parameterized type expressions.
+pub mod coherence;
 pub mod ids;
 pub mod intern;
 pub mod registry;
@@ -10,7 +11,8 @@ pub use registry::{
     TypeInfoRegistry,
 };
 pub use semantic::{
-    CallableSignature, DefinitionKind, FieldDefinition, FunctionParameter, FunctionSignature,
-    GenericParameter, InterfaceImplementation, MethodDefinition, ParameterMode, Receiver,
-    SymbolNames, TypeDefinition, TypeExpr, TypePath, VariantDefinition,
+    CallableSignature, DefinitionKind, EvidenceFailure, EvidenceMode, FieldDefinition,
+    FunctionParameter, FunctionSignature, GenericParameter, InterfaceImplementation,
+    MethodDefinition, ParameterMode, Receiver, SymbolNames, TypeDefinition, TypeExpr, TypePath,
+    VariantDefinition,
 };

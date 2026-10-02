@@ -933,17 +933,34 @@ impl<'a, 'b> Body<'a, 'b> {
                 return Completion::Value(ty);
             }
         }
+        let owner_symbol = self.file.symbol(path.target().span());
         let owner = self
             .file
             .symbol(path.target().span())
-            .and_then(|id| self.file.types.get(&id));
-        let members: Vec<_> = self
+            .and_then(|id| self.file.types.get(&id))
+            .cloned()
+            .or_else(|| {
+                owner_symbol
+                    .filter(|id| self.generics.contains(id))
+                    .map(crate::DeclaredType::Param)
+            });
+        let mut members: Vec<_> = self
             .file
             .library_members
             .iter()
             .filter(|member| {
                 member.name == path.member().as_str()
-                    && match (owner, &member.owner) {
+                    && match (&owner, &member.owner) {
+                        (Some(ty), crate::DeclaredType::App(interface, _))
+                            if self.file.interfaces.contains(interface) =>
+                        {
+                            let ty = ty.lower(
+                                &mut TypeResolver::new(),
+                                &self.file.origin(span, OriginKind::Annotation),
+                                &BTreeMap::new(),
+                            );
+                            self.solver.supports_interface(&ty, interface)
+                        }
                         (Some(crate::DeclaredType::App(a, _)), crate::DeclaredType::App(b, _)) => {
                             a == b
                         }
@@ -953,10 +970,45 @@ impl<'a, 'b> Body<'a, 'b> {
             })
             .map(|member| member.symbol)
             .collect();
+        let inherent: Vec<_> = members.iter().copied().filter(|symbol| {
+            self.file.library_members.iter().find(|m| m.symbol == *symbol).is_some_and(|m| !matches!(&m.owner, crate::DeclaredType::App(name, _) if self.file.interfaces.contains(name)))
+        }).collect();
+        if !inherent.is_empty() {
+            members = inherent;
+        }
         if let [symbol] = members.as_slice() {
             let symbol = *symbol;
             self.file.check_member_access(symbol, path.member().span());
-            let ty = self.builtin(symbol, span);
+            let mut substitutions = BTreeMap::new();
+            if let Some(member) = self
+                .file
+                .library_members
+                .iter()
+                .find(|m| m.symbol == symbol)
+            {
+                if let crate::DeclaredType::App(identity, _) = &member.owner {
+                    if let Some(self_parameter) = self.file.interface_self.get(identity) {
+                        if let Some(owner) = &owner {
+                            // Qualification by an implementation type fixes Self. Qualification
+                            // by the interface leaves Self for contextual inference.
+                            if !matches!(owner, crate::DeclaredType::App(name, _) if name == identity)
+                            {
+                                let ty = owner.lower(
+                                    &mut self.solver,
+                                    &self.file.origin(span, OriginKind::Annotation),
+                                    &BTreeMap::new(),
+                                );
+                                substitutions.insert(*self_parameter, ty);
+                            }
+                        }
+                    }
+                }
+            }
+            let ty = self.file.signatures[&symbol].instantiate_with(
+                &mut self.solver,
+                &self.file.origin(span, OriginKind::Definition),
+                substitutions,
+            );
             self.file.members.insert(self.file.id(path.span()), symbol);
             self.file
                 .members
@@ -1721,9 +1773,20 @@ pub(crate) fn check_function(
     let origin = file.origin(item.span(), OriginKind::Annotation);
     let mut body = Body::new(file);
     body.generics = signature.type_parameters.iter().copied().collect();
-    for (ty, interface) in &signature.bounds {
+    for (ty, interface, mode) in &signature.bounds {
         let ty = ty.lower(&mut body.solver, &origin, &BTreeMap::new());
-        body.solver.assume_bound(ty, interface.clone());
+        let interface = interface.lower(&mut body.solver, &origin, &BTreeMap::new());
+        let own_default = body.file.interface_prototypes.contains_key(&symbol)
+            && matches!((&ty, &interface), (Ty::Param(id), Ty::App(name, _)) if body.file.interface_self.get(name) == Some(id));
+        body.solver.assume_bound(
+            ty,
+            interface,
+            if own_default {
+                compose_typeinfo::EvidenceMode::Concrete
+            } else {
+                *mode
+            },
+        );
     }
     let result = signature
         .result

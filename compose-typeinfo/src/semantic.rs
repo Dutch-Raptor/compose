@@ -503,7 +503,7 @@ pub struct FunctionSignature<T, P = SymbolId> {
     /// The value type produced by a normally completing call.
     pub result: T,
     /// Conjunctive interface requirements, instantiated together with this signature.
-    pub bounds: Vec<(T, TypeName)>,
+    pub bounds: Vec<(T, T, EvidenceMode)>,
 }
 
 impl<T, P> FunctionSignature<T, P> {
@@ -599,12 +599,30 @@ pub struct TypeDefinition {
 }
 
 /// A coherent interface implementation template, including required evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EvidenceMode {
+    /// The relationship guarantees only dynamically callable members.
+    #[default]
+    Dynamic,
+    /// The relationship is selected from the implementing type.
+    Concrete,
+}
+
+/// Why finite implementation evidence could not be established.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceFailure {
+    Missing,
+    Cycle,
+    Exhausted,
+}
+
+/// A coherent interface implementation template, including required evidence.
 #[derive(Debug, Clone)]
 pub struct InterfaceImplementation<T = DeclaredType> {
     /// Interface provided by this witness.
-    pub interface: TypeName,
+    pub interface: T,
     /// Concrete type pattern; generic parameters are instantiated by matching.
     pub target: T,
     /// Bounds required for the substituted target parameters.
-    pub bounds: Vec<(T, TypeName)>,
+    pub bounds: Vec<(T, T, EvidenceMode)>,
 }

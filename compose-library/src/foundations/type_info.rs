@@ -49,7 +49,7 @@ pub fn standard_type_info() -> TypeInfoRegistry {
                 ),
             }],
         },
-        display_ty,
+        display_ty.clone(),
     );
     for target in [
         DeclaredType::Int,
@@ -58,19 +58,23 @@ pub fn standard_type_info() -> TypeInfoRegistry {
         DeclaredType::Unit,
     ] {
         registry.add_implementation(compose_typeinfo::InterfaceImplementation {
-            interface: display.clone(),
+            interface: display_ty.clone(),
             target,
             bounds: vec![],
         });
     }
     let element = compose_typeinfo::SymbolId::fresh();
     registry.add_implementation(compose_typeinfo::InterfaceImplementation {
-        interface: display.clone(),
+        interface: display_ty.clone(),
         target: DeclaredType::App(
             VecValue::definition().identity,
             vec![DeclaredType::Param(element)],
         ),
-        bounds: vec![(DeclaredType::Param(element), display)],
+        bounds: vec![(
+            DeclaredType::Param(element),
+            display_ty,
+            compose_typeinfo::EvidenceMode::Dynamic,
+        )],
     });
     use crate::foundations::global_funcs::{assert, panic, print, println};
     use crate::foundations::types::func::NativeFunc;

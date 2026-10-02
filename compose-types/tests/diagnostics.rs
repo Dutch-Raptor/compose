@@ -257,7 +257,7 @@ fn annotation_shapes_only_mark_holes_owned_by_that_request() {
 fn generic_names_render_in_messages_type_context_and_declaration_labels() {
     let fixture = Fixture::new(concat!(
         "fn broken_generic<T>(value: T) -> T {\n",
-        "    let concrete: Int = value;\n",
+        "    let integer: Int = value;\n",
         "    5\n",
         "}\n",
         "fn nested<Element>(values: Vec<Element>) -> () {\n",
