@@ -79,6 +79,10 @@ with `use name::item;`. A minimal `compose.toml` marks a package boundary; direc
 files without one use their parent directory as the boundary. See the runnable
 [module example](examples/modules/README.md).
 
+Generic interfaces, `concrete fn`, `From`/`Into`, and cross-type equality are
+described in the [interface guide](docs/interfaces.md). Run the complete example
+with `compose file examples/general_interfaces.cmps`.
+
 ### Run a file
 
 ```bash

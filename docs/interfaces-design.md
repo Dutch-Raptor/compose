@@ -1,7 +1,15 @@
 # General interfaces design and implementation plan
 
-Status: design confirmed and implementation authorized. Implementation proceeds
-in logical, independently checked commits following the slices below.
+Status: implemented in logical, independently checked commits. The user guide is
+[Interfaces, concrete members, and conversions](interfaces.md); the complete
+[example](../examples/general_interfaces.cmps) runs through the CLI.
+
+Validation on 2026-10-02: workspace tests (including CLI, editor protocol, and
+error-code documentation tests), all-targets workspace checking, and formatting
+checks passed. The example prints `label true`, `true false`, `7`, and `12`.
+Strict Clippy was also attempted and reports workspace lint violations; this
+milestone does not claim a lint-clean workspace. A file-ID allocation race found
+during parallel module tests was fixed and committed independently.
 
 ## Scope and core contracts
 
@@ -375,8 +383,7 @@ Run focused parser/resolver, checker/proof, registry/macro, evaluator, project, 
 LSP tests as each slice changes. At completion run workspace formatting, workspace
 checking/testing, existing example checks, and error-code documentation tests.
 Add tests at the public semantic and execution boundaries, not tests duplicating
-private implementation steps. This documentation-only interview does not require
-compiler tests to be run.
+private implementation steps. These checks were run during implementation.
 
 ## Induced conflicts with reserved forwarding
 

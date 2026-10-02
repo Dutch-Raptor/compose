@@ -1,0 +1,34 @@
+class Label { number: Int }
+
+impl From<Int> for Label {
+    concrete fn from(value: Int) -> Self { Label { number: value } }
+}
+
+interface Named {
+    fn name(self) -> String;
+    concrete fn same(self, other: Self) -> Bool;
+    fn ready(self) -> Bool { self.same(self) }
+}
+
+impl Named for Label {
+    fn name(self) -> String { "label" }
+    concrete fn same(self, other: Self) -> Bool { self.number == other.number }
+}
+
+impl PartialEq<Int> for Label {
+    fn eq(self, other: Int) -> Bool { self.number == other }
+}
+
+fn convert<T, U>(value: T) -> U where T: concrete Into<U> { value.into() }
+
+fn main() {
+    let label: Label = convert(42);
+    let named: Named = label;
+    println(named.name(), named.ready());
+    println(label == 42, label != 42);
+    let alias: Label = label.into();
+    alias.number = 7;
+    println(label.number);
+    let other = <Label as From<Int>>::from(12);
+    println(other.number);
+}

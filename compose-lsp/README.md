@@ -34,14 +34,18 @@ For an editor setup, see the [local Zed extension](../editors/zed/README.md).
 - Hover types for resolved variables and parameters, generic function signatures,
   type names, and integer/boolean literals. Generic binders use their source names;
   unavailable types are displayed as `Unknown`. Hover updates with unsaved edits.
+- Receiver-method completion uses interface visibility and evidence: ordinary
+  bounds and erased values expose dynamic members; concrete bounds also expose
+  concrete members. Hover identifies concrete contracts and shows implementation
+  documentation only for a statically selected witness.
 - Incremental or full document changes with UTF-16 positions, including Unicode
   and CRLF. Each accepted change publishes diagnostics with its document version;
   closing the document clears them. Analysis is synchronous and recomputes the
   file on every change, appropriate for small files in this first version.
 
-Imports and workspace indexing are outside this version. Builtins have no source
-definition; arbitrary member navigation is not available. Malformed syntax can
-temporarily suppress name resolution within its enclosing body. Completion,
+Package imports use linked analysis and unsaved module buffers. Builtins have no
+source definition. Malformed syntax can temporarily suppress name resolution
+within its enclosing body. Completion currently covers receiver methods;
 rename, formatting, and semantic highlighting are not implemented.
 
 The adapter keeps one in-memory compiler source per document URI. A URI is an
