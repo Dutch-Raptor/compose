@@ -941,8 +941,65 @@ fn language_core_survives_a_replacement_standard_library() {
 fn conditional_implementation_cycles_are_not_finite_proofs() {
     let source = "interface A { concrete fn value() -> Int; } interface B {} class Label{} impl A for Label where Label: concrete B { concrete fn value() -> Int { 1 } } impl B for Label where Label: concrete A {} let value = <Label as A>::value();";
     let report = check(source);
-    assert!(report.source_diagnostics().iter().any(|diagnostic| diagnostic.message.contains("cycl")),"{:?}",report.source_diagnostics());
+    assert!(
+        report
+            .source_diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("cycl")),
+        "{:?}",
+        report.source_diagnostics()
+    );
     let source = "interface A<T> { concrete fn value() -> Int; } impl<T> A<T> for Int where Int: concrete A<Vec<T>> { concrete fn value() -> Int { 1 } } let value = <Int as A<Int>>::value();";
     let report = check(source);
-    assert!(report.source_diagnostics().iter().any(|diagnostic| diagnostic.message.contains("exhaust")),"{:?}",report.source_diagnostics());
+    assert!(
+        report
+            .source_diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("exhaust")),
+        "{:?}",
+        report.source_diagnostics()
+    );
+}
+
+#[test]
+fn concrete_evidence_belongs_to_one_applied_bound() {
+    assert_valid(
+        "interface View<T> { concrete fn copy(self) -> Self; fn accept(self,value:T); } fn copy<U>(value:U) -> U where U: View<Int> + concrete View<String> { value.copy() }",
+    );
+    let report = check(
+        "interface View<T> { concrete fn copy(self) -> Self; fn accept(self,value:T); } fn copy<U>(value:U) -> U where U: View<Int> + concrete View<String> { <U as View<Int>>::copy(value) }",
+    );
+    assert!(!report.is_valid());
+    assert!(
+        report
+            .source_diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("only its dynamic members")),
+        "{:?}",
+        report.source_diagnostics()
+    );
+}
+
+#[test]
+fn missing_concrete_marker_has_a_precise_self_location_and_working_fix() {
+    let source = "interface Compare { fn same(self,other:Self) -> Bool; }";
+    let report = check(source);
+    let diagnostic = report
+        .source_diagnostics()
+        .into_iter()
+        .find(|diagnostic| diagnostic.message.contains("concrete fn"))
+        .unwrap();
+    assert_eq!(&source[diagnostic.span.range().unwrap()], "Self");
+    let mut repaired = source.to_owned();
+    for patch in &diagnostic.fixes[0].patches {
+        patch.apply(&mut repaired);
+    }
+    assert_valid(&repaired);
+}
+
+#[test]
+fn generic_implementation_slots_match_nested_function_types() {
+    assert_valid(
+        "interface Call<T> { fn run(self,input:T) -> Int; } class Label{} impl<T> Call<Fn(T)->T> for Label { fn run(self,input:Fn(T)->T)->Int {1} } let result = Label{}.run({x=>x+1});",
+    );
 }

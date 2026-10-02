@@ -44,6 +44,18 @@ impl Fixture {
         report
     }
 }
+
+#[test]
+fn standard_conversion_prelude_is_available_in_every_child_module() {
+    Fixture::new(&[
+        (
+            "main.cmps",
+            "mod child; fn main() { let number:Int = child::identity(); }",
+        ),
+        ("child.cmps", "pub fn identity() -> Int { 7.into() }"),
+    ])
+    .valid();
+}
 impl Drop for Fixture {
     fn drop(&mut self) {
         assert!(
@@ -124,7 +136,11 @@ fn aliases_have_binding_identity_and_modules_have_source_destinations() {
     for (name, suffix) in [("counter", "counter.cmps"), ("folder", "folder/mod.cmps")] {
         let symbol = symbols.get(symbol_at(root.find(name).unwrap())).unwrap();
         let (file, range) = symbol.definition_location.as_ref().unwrap();
-        assert!(file.path().as_path().ends_with(suffix));
+        assert!(
+            file.path().as_path().ends_with(suffix),
+            "module {name} points to {:?}, expected {suffix}",
+            file.path()
+        );
         assert_eq!(*range, 0..0);
     }
     assert!(

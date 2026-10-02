@@ -72,6 +72,10 @@ impl Default for Library {
             global: Module::new("global", global),
             type_info,
         };
+        library.type_owners.insert(
+            compose_typeinfo::semantic::display_identity(),
+            "compose_core".into(),
+        );
         interfaces::install_conversions(&mut library);
         interfaces::install_equality(&mut library);
         let standard = Module::new("std", library.global.scope().clone());
@@ -127,22 +131,7 @@ impl Library {
         let display_type = compose_typeinfo::semantic::DeclaredType::App(display.clone(), vec![]);
         registry.add_type(
             "Display",
-            compose_typeinfo::TypeDefinition {
-                identity: display,
-                parameters: vec![],
-                kind: compose_typeinfo::DefinitionKind::Interface,
-                methods: vec![compose_typeinfo::MethodDefinition {
-                    name: "display".into(),
-                    receiver: compose_typeinfo::Receiver::Shared,
-                    signature: compose_typeinfo::CallableSignature::new(
-                        vec![],
-                        vec![compose_typeinfo::FunctionParameter::positional(
-                            display_type.clone(),
-                        )],
-                        compose_typeinfo::semantic::DeclaredType::Str,
-                    ),
-                }],
-            },
+            compose_typeinfo::semantic::display_definition(),
             display_type.clone(),
         );
         for target in [
@@ -163,6 +152,10 @@ impl Library {
             global: Module::new("std", Scope::new_lexical()),
             type_info: registry.finish().expect("core interface declarations"),
         };
+        library.type_owners.insert(
+            compose_typeinfo::semantic::display_identity(),
+            "compose_core".into(),
+        );
         library
             .global
             .scope_mut()

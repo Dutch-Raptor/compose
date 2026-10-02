@@ -9,22 +9,38 @@ pub fn substitute<V: Clone, E: Clone>(
     ty: &TypeExpr<V, E>,
     bindings: &Substitutions<V, E>,
 ) -> TypeExpr<V, E> {
-    match ty {
-        TypeExpr::Param(id) => bindings
-            .get(id)
-            .map_or_else(|| ty.clone(), |t| substitute(t, bindings)),
-        TypeExpr::App(name, args) => TypeExpr::App(
-            name.clone(),
-            args.iter().map(|t| substitute(t, bindings)).collect(),
-        ),
-        TypeExpr::Fn(args, result) => TypeExpr::Fn(
-            args.iter()
-                .map(|p| p.map_type(substitute(&p.ty, bindings)))
-                .collect(),
-            Box::new(substitute(result, bindings)),
-        ),
-        _ => ty.clone(),
+    fn walk<V: Clone, E: Clone>(
+        ty: &TypeExpr<V, E>,
+        bindings: &Substitutions<V, E>,
+        active: &mut Vec<SymbolId>,
+    ) -> TypeExpr<V, E> {
+        match ty {
+            TypeExpr::Param(id) => {
+                let Some(replacement) = bindings.get(id) else {
+                    return ty.clone();
+                };
+                if active.contains(id) {
+                    return ty.clone();
+                }
+                active.push(*id);
+                let result = walk(replacement, bindings, active);
+                active.pop();
+                result
+            }
+            TypeExpr::App(name, args) => TypeExpr::App(
+                name.clone(),
+                args.iter().map(|t| walk(t, bindings, active)).collect(),
+            ),
+            TypeExpr::Fn(args, result) => TypeExpr::Fn(
+                args.iter()
+                    .map(|p| p.map_type(walk(&p.ty, bindings, active)))
+                    .collect(),
+                Box::new(walk(result, bindings, active)),
+            ),
+            _ => ty.clone(),
+        }
     }
+    walk(ty, bindings, &mut Vec::new())
 }
 
 /// Visit all binder occurrences, including nested function signatures.

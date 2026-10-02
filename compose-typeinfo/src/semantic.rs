@@ -563,6 +563,35 @@ pub fn display_identity() -> TypeName {
     ID.clone()
 }
 
+/// The core formatting contract uses the same implementing-Self evidence as source interfaces.
+#[must_use]
+pub fn display_definition() -> TypeDefinition {
+    static SELF: std::sync::LazyLock<SymbolId> = std::sync::LazyLock::new(SymbolId::fresh);
+    let self_type = DeclaredType::Param(*SELF);
+    TypeDefinition {
+        identity: display_identity(),
+        parameters: vec![],
+        kind: DefinitionKind::Interface,
+        methods: vec![MethodDefinition {
+            name: "display".into(),
+            receiver: Receiver::Shared,
+            signature: CallableSignature {
+                type_parameters: vec![GenericParameter {
+                    id: *SELF,
+                    name: "Self".into(),
+                }],
+                parameters: vec![FunctionParameter::positional(self_type.clone())],
+                result: DeclaredType::Str,
+                bounds: vec![(
+                    self_type,
+                    DeclaredType::App(display_identity(), vec![]),
+                    EvidenceMode::Dynamic,
+                )],
+            },
+        }],
+    }
+}
+
 /// Fixed language identity used by == and !=, independent of lexical imports.
 pub fn partial_eq_identity() -> TypeName {
     static ID: std::sync::LazyLock<TypeName> =
@@ -570,6 +599,7 @@ pub fn partial_eq_identity() -> TypeName {
     ID.clone()
 }
 
+#[must_use]
 pub fn partial_eq_definition() -> TypeDefinition {
     static SELF: std::sync::LazyLock<SymbolId> = std::sync::LazyLock::new(SymbolId::fresh);
     static RHS: std::sync::LazyLock<SymbolId> = std::sync::LazyLock::new(SymbolId::fresh);

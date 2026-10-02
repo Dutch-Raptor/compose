@@ -320,6 +320,16 @@ fn bounded_interface_defaults_retain_the_applied_generic_evidence() {
         println(erased.make());
     "#;
     let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
-    assert!(checked.is_valid(),"{:?}",checked.source_diagnostics());
-    eval_code(source).assert_no_errors().assert_stdout("12\n12\n");
+    assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
+    eval_code(source)
+        .assert_no_errors()
+        .assert_stdout("12\n12\n");
+}
+
+#[test]
+fn identity_conversion_preserves_first_class_functions() {
+    let source = "let original:Fn(Int)->Int = {x=>x+1}; let copied:Fn(Int)->Int = original.into(); println(original(4),copied(4));";
+    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
+    eval_code(source).assert_no_errors().assert_stdout("5 5\n");
 }

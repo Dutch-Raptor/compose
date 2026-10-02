@@ -349,6 +349,58 @@ mod tests {
         assert_eq!(library.type_info.implementations().len(), before);
         assert_eq!(library.implementation_scopes.len(), 6);
     }
+
+    #[test]
+    fn reused_native_binder_identity_reports_overlap_without_recursive_substitution() {
+        let mut library = Library::default();
+        let parameter = CONVERSIONS.argument;
+        let data = Box::leak(Box::new(NativeFuncData {
+            name: "from",
+            fn_type: FuncType::Associated,
+            scope: LazyLock::new(|| Box::leak(Box::new(Scope::new_lexical()))),
+            signature: LazyLock::new(|| {
+                Some(CallableSignature::new(
+                    vec![GenericParameter {
+                        id: CONVERSIONS.argument,
+                        name: "T".into(),
+                    }],
+                    vec![FunctionParameter::positional(T::Param(
+                        CONVERSIONS.argument,
+                    ))],
+                    T::Param(CONVERSIONS.argument),
+                ))
+            }),
+            closure: |_, args| {
+                let value: Value = args.expect("value")?;
+                args.clone().finish()?;
+                Ok(value)
+            },
+        }));
+        let mut scope = Scope::new_lexical();
+        scope.bind(
+            "from".into(),
+            Binding::new(Func::from(&*data), compose_syntax::Span::detached()),
+        );
+        let before = library.type_info.implementations().len();
+        let errors = library
+            .register_native_implementation(
+                "compose_library",
+                InterfaceImplementation {
+                    target: T::Param(parameter),
+                    interface: T::App(CONVERSIONS.from.clone(), vec![T::Param(parameter)]),
+                    bounds: vec![],
+                },
+                scope,
+            )
+            .unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.kind == DeclarationErrorKind::OverlappingImplementation),
+            "{errors:?}"
+        );
+        assert_eq!(library.type_info.implementations().len(), before);
+    }
 }
 
 struct ConversionDeclarations {
@@ -563,17 +615,6 @@ fn equality_signature<N: crate::foundations::types::NativeType>() -> Option<Call
     ))
 }
 
-fn unit_equality_signature() -> Option<CallableSignature> {
-    Some(CallableSignature::new(
-        vec![],
-        vec![
-            FunctionParameter::positional(T::Unit),
-            FunctionParameter::positional(T::Unit),
-        ],
-        T::Bool,
-    ))
-}
-
 pub(crate) fn install_equality(library: &mut Library) {
     let identity = compose_typeinfo::semantic::partial_eq_identity();
     library
@@ -599,7 +640,8 @@ pub(crate) fn install_equality(library: &mut Library) {
         ),
         (
             T::Unit,
-            unit_equality_signature as fn() -> Option<CallableSignature>,
+            equality_signature::<crate::foundations::types::UnitValue>
+                as fn() -> Option<CallableSignature>,
         ),
     ] {
         let data = Box::leak(Box::new(NativeFuncData {

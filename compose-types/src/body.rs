@@ -167,6 +167,15 @@ impl<'a, 'b> Body<'a, 'b> {
                 Ty::function_with_parameters(parameters, result)
             }
             TypeForm::Named { name, arguments } => {
+                if name.as_str() == "Self" && arguments.is_none() {
+                    return match self.self_type.clone() {
+                        Some(ty) => ty.lower(&mut self.solver, owner, &BTreeMap::new()),
+                        None => self.error(
+                            annotation.span(),
+                            "Self is only available in an interface or impl",
+                        ),
+                    };
+                }
                 let Some(symbol) = self.file.symbol(name.span()) else {
                     return self.error(annotation.span(), "unresolved type");
                 };
@@ -824,17 +833,45 @@ impl<'a, 'b> Body<'a, 'b> {
                         return;
                     };
                     let access = self.obligations[id].access;
-                    self.file.members.insert(self.file.id(access),*symbol);
+                    self.file.members.insert(self.file.id(access), *symbol);
                     self.file
                         .check_member_access(*symbol, self.obligations[id].member);
-                    let preset = self.file.library_members.iter().find(|member| member.symbol == *symbol).and_then(|member| match &member.owner {
-                        crate::DeclaredType::App(identity,parameters) if self.file.interfaces.contains(identity) => self.solver.known_interface(&head,identity).and_then(|interface| match interface {
-                            Ty::App(_,arguments) => Some(parameters.iter().zip(arguments).filter_map(|(parameter,argument)| match parameter { crate::DeclaredType::Param(id) => Some((*id,argument)), _ => None }).collect()),
+                    let preset = self
+                        .file
+                        .library_members
+                        .iter()
+                        .find(|member| member.symbol == *symbol)
+                        .and_then(|member| match &member.owner {
+                            crate::DeclaredType::App(identity, parameters)
+                                if self.file.interfaces.contains(identity) =>
+                            {
+                                self.solver
+                                    .known_interface(&head, identity, self.file.signatures[symbol].bounds.iter().find_map(|(subject,interface,mode)| (matches!(subject,crate::DeclaredType::Param(parameter) if self.file.interface_self.get(identity) == Some(parameter)) && matches!(interface,crate::DeclaredType::App(name,_) if name == identity)).then_some(*mode)).unwrap_or(compose_typeinfo::EvidenceMode::Dynamic))
+                                    .and_then(|interface| match interface {
+                                        Ty::App(_, arguments) => Some(
+                                            parameters
+                                                .iter()
+                                                .zip(arguments)
+                                                .filter_map(|(parameter, argument)| match parameter
+                                                {
+                                                    crate::DeclaredType::Param(id) => {
+                                                        Some((*id, argument))
+                                                    }
+                                                    _ => None,
+                                                })
+                                                .collect(),
+                                        ),
+                                        _ => None,
+                                    })
+                            }
                             _ => None,
-                        }),
-                        _ => None,
-                    }).unwrap_or_default();
-                    let Ty::Fn(parameters, result) = self.file.signatures[symbol].instantiate_with(&mut self.solver,&self.file.origin(access,OriginKind::Definition),preset) else {
+                        })
+                        .unwrap_or_default();
+                    let Ty::Fn(parameters, result) = self.file.signatures[symbol].instantiate_with(
+                        &mut self.solver,
+                        &self.file.origin(access, OriginKind::Definition),
+                        preset,
+                    ) else {
                         unreachable!("method signature")
                     };
                     let mut parameters = parameters.into_iter();

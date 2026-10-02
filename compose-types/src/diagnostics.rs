@@ -162,6 +162,26 @@ impl TypeDiagnostic {
             }
         };
         let mut diagnostic = SourceDiagnostic::error(self.origin.span, message);
+        if let DiagnosticPayload::MissingImplementation {
+            actual,
+            interface,
+            concrete: true,
+            failure: compose_typeinfo::EvidenceFailure::Missing,
+        } = &self.payload
+        {
+            if matches!(actual, Type::Param(_)) {
+                diagnostic.hints.push(
+                    format!(
+                        "require `{}: concrete {}` on this particular interface bound",
+                        actual.display_with_symbols(symbols),
+                        interface.display_with_symbols(symbols)
+                    )
+                    .into(),
+                );
+            } else if matches!((actual,interface),(Type::App(a,_),Type::App(b,_)) if a == b) {
+                diagnostic.hints.push("preserve the receiver's original type through a generic parameter with a concrete bound; an erased value cannot recover concrete evidence".into());
+            }
+        }
         diagnostic.label_message = Some(
             match self.origin.kind {
                 OriginKind::BranchResult {

@@ -289,6 +289,14 @@ impl TypeResolver {
                         .zip(actuals)
                         .all(|(t, a)| self.matches_template(t, a, substitutions))
             }
+            (crate::DeclaredType::Fn(parameters, result), Ty::Fn(actuals, actual_result)) => {
+                parameters.len() == actuals.len()
+                    && parameters.iter().zip(actuals).all(|(parameter, actual)| {
+                        parameter.mode == actual.mode
+                            && self.matches_template(&parameter.ty, &actual.ty, substitutions)
+                    })
+                    && self.matches_template(result, actual_result, substitutions)
+            }
             _ => false,
         }
     }
@@ -340,6 +348,15 @@ impl TypeResolver {
                         a.into_iter()
                             .map(|t| substitute(t, substitutions))
                             .collect(),
+                    ),
+                    Ty::Fn(parameters, result) => Ty::Fn(
+                        parameters
+                            .into_iter()
+                            .map(|parameter| {
+                                parameter.map_type(substitute(parameter.ty.clone(), substitutions))
+                            })
+                            .collect(),
+                        Box::new(substitute(*result, substitutions)),
                     ),
                     other => other,
                 }
@@ -396,22 +413,62 @@ impl TypeResolver {
             })
     }
 
-    pub(crate) fn known_interface(&self, actual: &Ty, identity: &compose_typeinfo::TypeName) -> Option<Ty> {
+    pub(crate) fn known_interface(
+        &self,
+        actual: &Ty,
+        identity: &compose_typeinfo::TypeName,
+        required: compose_typeinfo::EvidenceMode,
+    ) -> Option<Ty> {
         let actual = self.normalized(actual);
-        if matches!(&actual,Ty::App(name,_) if name == identity) { return Some(actual); }
-        let mut applications: Vec<_> = self.bounds.iter().filter(|(subject,interface,_)| self.normalized(subject) == actual && matches!(interface,Ty::App(name,_) if name == identity)).map(|(_,interface,_)| self.normalized(interface)).collect();
-        for implementation in &self.implementations {
-            if !matches!(&implementation.interface,crate::DeclaredType::App(name,_) if name == identity) { continue; }
-            let mut substitutions = BTreeMap::new();
-            if !self.matches_template(&implementation.target,&actual,&mut substitutions) { continue; }
-            let mut constrained = true;
-            compose_typeinfo::coherence::parameters(&implementation.interface,&mut |id| { if !substitutions.contains_key(&id) { constrained = false; } });
-            if !constrained { continue; }
-            let interface: Ty = implementation.interface.map_leaves(&mut |void| match *void {},&mut |_| unreachable!("checked declaration"));
-            applications.push(compose_typeinfo::coherence::substitute(&interface,&substitutions));
+        if matches!(&actual,Ty::App(name,_) if name == identity) {
+            return Some(actual);
         }
-        applications.dedup();
-        (applications.len() == 1).then(|| applications.remove(0))
+        let mut applications: Vec<_> = self
+            .bounds
+            .iter()
+            .filter(|(subject, interface, available)| {
+                self.normalized(subject) == actual
+                    && matches!(interface,Ty::App(name,_) if name == identity)
+                    && (required == compose_typeinfo::EvidenceMode::Dynamic
+                        || *available == required)
+            })
+            .map(|(_, interface, _)| self.normalized(interface))
+            .collect();
+        for implementation in &self.implementations {
+            if !matches!(&implementation.interface,crate::DeclaredType::App(name,_) if name == identity)
+            {
+                continue;
+            }
+            let mut substitutions = BTreeMap::new();
+            if !self.matches_template(&implementation.target, &actual, &mut substitutions) {
+                continue;
+            }
+            let mut constrained = true;
+            compose_typeinfo::coherence::parameters(&implementation.interface, &mut |id| {
+                if !substitutions.contains_key(&id) {
+                    constrained = false;
+                }
+            });
+            if !constrained {
+                continue;
+            }
+            let interface: Ty = implementation
+                .interface
+                .map_leaves(&mut |void| match *void {}, &mut |_| {
+                    unreachable!("checked declaration")
+                });
+            applications.push(compose_typeinfo::coherence::substitute(
+                &interface,
+                &substitutions,
+            ));
+        }
+        let mut unique = Vec::new();
+        for application in applications {
+            if !unique.contains(&application) {
+                unique.push(application);
+            }
+        }
+        (unique.len() == 1).then(|| unique.remove(0))
     }
 
     /// Return the expected existential type while retaining the concrete producer.

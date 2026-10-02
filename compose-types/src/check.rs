@@ -447,6 +447,12 @@ impl Checker<'_> {
         parameters.push(self_parameter);
         let generics = parameters.iter().copied().collect();
         let interface_bounds = self.bounds_with_self(item.bounds(), &generics, Some(&self_ty));
+        if interface_bounds
+            .iter()
+            .any(|(subject, _, _)| *subject == self_ty)
+        {
+            self.error(item.span(), "bounds on interface Self require superinterface semantics, which are not supported; put the condition on a concrete method instead");
+        }
         self.interface_requirements.insert(
             identity.clone(),
             (
@@ -502,10 +508,39 @@ impl Checker<'_> {
                     .any(|p| mentions(&p.ty, self_parameter))
                 || mentions(&signature.result, self_parameter);
             if restricted && !method.is_concrete() {
-                self.error(
-                    method.span(),
+                fn self_position(node: &SyntaxNode) -> Option<Span> {
+                    if node
+                        .cast::<compose_syntax::ast::Ident<'_>>()
+                        .is_some_and(|ident| ident.as_str() == "Self")
+                    {
+                        return Some(node.span());
+                    }
+                    node.children().find_map(self_position)
+                }
+                let position =
+                    self_position(method.to_untyped()).unwrap_or_else(|| method.name().span());
+                let cause = self.error(
+                    position,
                     "this signature requires type-directed dispatch; declare it as `concrete fn`",
                 );
+                self.errors[cause]
+                    .labels
+                    .push(compose_syntax::Label::secondary(
+                        method.name().span(),
+                        "this member requires concrete evidence",
+                    ));
+                if let Some(keyword) = method
+                    .to_untyped()
+                    .children()
+                    .find(|node| node.kind() == compose_syntax::SyntaxKind::FnKw)
+                {
+                    let mut fix = compose_syntax::FixBuilder::new(
+                        "declare this member as concrete fn",
+                        method.span(),
+                    );
+                    fix.insert_before(keyword, "concrete ");
+                    self.errors[cause].fixes.push(fix.build());
+                }
             }
             self.member_public.insert(symbol, true);
             // Associated members were provisionally recorded by collect_method.
@@ -1613,7 +1648,7 @@ fn check_sources(
                 .map(|p| p.ty.clone())
                 .chain(std::iter::once(signature.result.clone()))
                 .collect::<Vec<_>>();
-            Some((span, types, signature.bounds.clone()))
+            Some((span, types, signature.bounds.clone(), true))
         })
         .chain(
             checker
@@ -1627,7 +1662,7 @@ fn check_sources(
                         .symbol_origin
                         .expr_id()
                         .and_then(|id| ids.get_span(id))?;
-                    Some((span, vec![field.ty.clone()], vec![]))
+                    Some((span, vec![field.ty.clone()], vec![], true))
                 }),
         )
         .chain(checker.implementation_sources.iter().map(|(span, index)| {
@@ -1639,10 +1674,11 @@ fn check_sources(
                     implementation.interface.clone(),
                 ],
                 implementation.bounds.clone(),
+                false,
             )
         }))
         .collect();
-    for (span, types, bounds) in declaration_sets {
+    for (span, types, bounds, existential_uses) in declaration_sets {
         let mut solver = crate::TypeResolver::new();
         solver.interfaces(checker.interfaces.clone(), checker.implementations.clone());
         solver.interface_requirements = checker.interface_requirements.clone();
@@ -1653,7 +1689,9 @@ fn check_sources(
             solver.assume_bound(subject, interface, *mode);
         }
         for ty in types {
-            checker.warn_existential(&ty, span);
+            if existential_uses {
+                checker.warn_existential(&ty, span);
+            }
             ty.lower(&mut solver, &origin, &BTreeMap::new());
         }
         declaration_diagnostics.extend(solver.finish().diagnostics.iter().cloned());

@@ -54,6 +54,7 @@ fn create(ty: &Type, item: Option<&syn::Item>) -> TokenStream {
         "bool" => Some(quote! { ::compose_typeinfo::semantic::DeclaredType::Bool }),
         "i64" => Some(quote! { ::compose_typeinfo::semantic::DeclaredType::Int }),
         "Str" => Some(quote! { ::compose_typeinfo::semantic::DeclaredType::Str }),
+        "UnitValue" => Some(quote! { ::compose_typeinfo::semantic::DeclaredType::Unit }),
         _ => None,
     };
     let type_expression = core.map(|ty| quote! {

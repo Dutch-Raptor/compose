@@ -60,22 +60,7 @@ pub fn standard_type_info() -> TypeInfoRegistry {
     let display_ty = DeclaredType::App(display.clone(), vec![]);
     registry.add_type(
         "Display",
-        compose_typeinfo::TypeDefinition {
-            identity: display.clone(),
-            parameters: vec![],
-            kind: compose_typeinfo::DefinitionKind::Interface,
-            methods: vec![compose_typeinfo::MethodDefinition {
-                name: "display".into(),
-                receiver: compose_typeinfo::Receiver::Shared,
-                signature: compose_typeinfo::CallableSignature::new(
-                    vec![],
-                    vec![compose_typeinfo::FunctionParameter::positional(
-                        display_ty.clone(),
-                    )],
-                    DeclaredType::Str,
-                ),
-            }],
-        },
+        compose_typeinfo::semantic::display_definition(),
         display_ty.clone(),
     );
     for target in [
