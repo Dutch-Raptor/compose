@@ -69,16 +69,22 @@ impl FileId {
         if let Some(&id) = interner.to_id.get(&path) {
             return id;
         }
+        drop(interner);
+
+        let mut interner = INTERNER.write().unwrap();
+        // Another thread can publish this path after the read lock is released.
+        // Recheck and allocate the identifier under the same exclusive lock.
+        if let Some(&id) = interner.to_id.get(&path) {
+            return id;
+        }
 
         let num = u16::try_from(interner.from_id.len() + 1)
             .and_then(NonZeroU16::try_from)
             .expect("out of file ids");
-        drop(interner);
 
         let id = FileId(num);
         let leaked = Box::leak(Box::new(path));
 
-        let mut interner = INTERNER.write().unwrap();
         interner.to_id.insert(leaked, id);
         interner.from_id.push(leaked);
         id
@@ -139,6 +145,38 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn concurrent_interning_preserves_unique_paths_and_shared_identity() {
+        let barrier = std::sync::Barrier::new(16);
+        let results = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..16)
+                .map(|index| {
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        let path = format!("concurrently-interned-{index}.cmps");
+                        barrier.wait();
+                        let id = FileId::new(path.clone());
+                        let shared = FileId::new("concurrently-interned-shared.cmps");
+                        (path, id, shared)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for (path, id, shared) in &results {
+            assert_eq!(id.path(), &VirtualPath::new(path));
+            assert_eq!(*id, FileId::new(path));
+            assert_eq!(*shared, results[0].2);
+            assert_eq!(
+                shared.path(),
+                &VirtualPath::new("concurrently-interned-shared.cmps")
+            );
+        }
+    }
 
     #[test]
     fn path_lookup_waits_for_concurrent_interning() {
