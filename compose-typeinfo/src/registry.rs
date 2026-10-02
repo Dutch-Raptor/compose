@@ -818,6 +818,9 @@ fn receiver_matches(
     signature: &CallableSignature,
     receiver: &DeclaredType,
 ) -> bool {
+    if matches!(draft.definition.kind,DefinitionKind::Interface) && signature.bounds.iter().any(|(target,interface,_)| target == receiver && matches!(interface,DeclaredType::App(identity,_) if identity == &draft.definition.identity)) {
+        return true;
+    }
     match (&draft.ty, receiver) {
         (DeclaredType::Int, DeclaredType::Int)
         | (DeclaredType::Bool, DeclaredType::Bool)

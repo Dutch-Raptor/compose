@@ -192,6 +192,46 @@ fn applied_conversions_and_mixed_defaults_use_checked_type_arguments() {
 }
 
 #[test]
+fn standard_prelude_conversions_preserve_reference_identity() {
+    let source = r#"
+        class Label { number:Int }
+        impl From<Int> for Label { concrete fn from(value:Int) -> Self { Label {number:value} } }
+        fn convert<T,U>(value:T) -> U where T: concrete Into<U> { value.into() }
+        let label:Label = convert(42);
+        let alias:Label = label.into();
+        alias.number = 9;
+        println(label.number);
+        let number:Int = 7.into();
+        println(number);
+        let other = Label::from(5);
+        println(other.number);
+    "#;
+    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
+    eval_code(source)
+        .assert_no_errors()
+        .assert_stdout("9\n7\n5\n");
+}
+
+#[test]
+fn explicitly_registered_rust_from_supplies_source_into_evidence() {
+    let mut world = TestWorld::new();
+    world
+        .library
+        .register_from_cloned::<bool, i64>("compose_library")
+        .unwrap();
+    let mut vm = Machine::new(&world);
+    eval_code_with_vm(
+        &mut vm,
+        &world,
+        "let value:Int = true.into(); println(value);",
+    )
+    .assert_no_errors()
+    .assert_stdout("1\n");
+    assert!(compose_types::check_file(&world).unwrap().is_valid());
+}
+
+#[test]
 fn applied_interface_dispatch_preserves_arguments_through_erasure() {
     let source = r#"
         interface Compare<T> { fn eq(self, other:T) -> Bool; }

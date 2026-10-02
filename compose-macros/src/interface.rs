@@ -1,7 +1,7 @@
 use crate::kw;
 use crate::util::{determine_name_and_title, foundations, parse_string};
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{ItemTrait, Result};
 
@@ -9,12 +9,24 @@ pub fn interface(stream: TokenStream, item: &ItemTrait) -> Result<TokenStream> {
     let meta: Meta = syn::parse2(stream)?;
     let (name, _) = determine_name_and_title(meta.name, None, &item.ident, None)?;
     let ident = &item.ident;
+    let marker = format_ident!("{}Interface", ident);
+    let visibility = &item.vis;
+    let parameters = item.generics.type_params().count();
 
     Ok(quote! {
         #item
 
-        impl #foundations::type_info::NativeInterface for dyn #ident {
+        /// Compose declaration marker, independent of Rust dyn compatibility.
+        #visibility struct #marker;
+
+        impl #foundations::type_info::NativeInterface for #marker {
             const NAME: &'static str = #name;
+            const OWNER: &'static str = module_path!();
+            fn identity() -> ::compose_typeinfo::TypeName {
+                static ID: ::std::sync::LazyLock<::compose_typeinfo::TypeName> = ::std::sync::LazyLock::new(|| ::compose_typeinfo::TypeName::new(#name));
+                ID.clone()
+            }
+            fn parameter_count() -> usize { #parameters }
         }
     })
 }

@@ -787,7 +787,11 @@ impl<'a, 'b> Body<'a, 'b> {
                                     (crate::DeclaredType::App(a, _), _)
                                         if self.file.interfaces.contains(a) =>
                                     {
-                                        self.solver.supports_interface(&head, a)
+                                        (self.solver.declares_interface(&head, a)
+                                            || self
+                                                .file
+                                                .interface_visible(a, self.obligations[id].access))
+                                            && self.solver.supports_interface(&head, a)
                                     }
                                     (crate::DeclaredType::App(a, _), Ty::App(b, _)) => a == b,
                                     (crate::DeclaredType::Str, Ty::Str) => true,
@@ -959,7 +963,9 @@ impl<'a, 'b> Body<'a, 'b> {
                                 &self.file.origin(span, OriginKind::Annotation),
                                 &BTreeMap::new(),
                             );
-                            self.solver.supports_interface(&ty, interface)
+                            (self.solver.declares_interface(&ty, interface)
+                                || self.file.interface_visible(interface, span))
+                                && self.solver.supports_interface(&ty, interface)
                         }
                         (Some(crate::DeclaredType::App(a, _)), crate::DeclaredType::App(b, _)) => {
                             a == b

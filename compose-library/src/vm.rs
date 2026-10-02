@@ -13,6 +13,18 @@ pub trait Vm<'a> {
     fn engine_mut(&mut self) -> &mut Engine<'a>;
 
     fn call_func(&mut self, func: &Func, args: Args) -> SourceResult<Value>;
+    fn type_argument(
+        &self,
+        parameter: compose_typeinfo::SymbolId,
+    ) -> Option<compose_typeinfo::semantic::DeclaredType>;
+    fn call_interface(
+        &mut self,
+        target: &compose_typeinfo::semantic::DeclaredType,
+        interface: &compose_typeinfo::semantic::DeclaredType,
+        mode: compose_typeinfo::EvidenceMode,
+        name: &str,
+        args: Args,
+    ) -> SourceResult<Value>;
 
     /// Package a concrete value with a direct interface witness.
     fn coerce_interface(

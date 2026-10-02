@@ -17,6 +17,10 @@ use std::sync::LazyLock;
 #[derive(Clone, Debug, PartialEq)]
 #[ty(cast)]
 pub struct Func {
+    pub type_arguments: std::collections::BTreeMap<
+        compose_typeinfo::SymbolId,
+        compose_typeinfo::semantic::DeclaredType,
+    >,
     pub kind: FuncKind,
     pub span: Span,
 }
@@ -209,6 +213,7 @@ pub enum FuncType {
 impl From<FuncKind> for Func {
     fn from(value: FuncKind) -> Self {
         Self {
+            type_arguments: Default::default(),
             span: Span::detached(),
             kind: value,
         }

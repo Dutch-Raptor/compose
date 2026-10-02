@@ -4,6 +4,7 @@ pub mod diag;
 pub mod engine;
 pub mod foundations;
 pub mod gc;
+pub mod interfaces;
 pub mod repr;
 pub mod sink;
 pub mod vm;
@@ -27,6 +28,8 @@ pub use world::World;
 
 #[derive(Clone)]
 pub struct Library {
+    pub implementation_scopes: std::collections::BTreeMap<usize, Scope>,
+    pub type_owners: std::collections::HashMap<compose_typeinfo::TypeName, String>,
     /// The module containing global functions, types, and values.
     pub global: Module,
     /// Static type metadata for the standard library/runtime surface.
@@ -58,10 +61,19 @@ impl Default for Library {
 
         global.define("std", Module::new("std", global.clone()));
 
-        Library {
+        let type_info = standard_type_info();
+        let type_owners = type_info
+            .types()
+            .map(|(_, t)| (t.definition().identity.clone(), "compose_library".into()))
+            .collect();
+        let mut library = Library {
+            implementation_scopes: Default::default(),
+            type_owners,
             global: Module::new("global", global),
-            type_info: standard_type_info(),
-        }
+            type_info,
+        };
+        interfaces::install_conversions(&mut library);
+        library
     }
 }
 
@@ -74,6 +86,14 @@ impl Library {
             .register_type(T::NAME, definition, ty)
             .expect("native type declaration must be valid");
         self.global.scope_mut().define_type::<T>();
+        self.type_owners.insert(
+            T::identity(),
+            std::any::type_name::<T>()
+                .split("::")
+                .next()
+                .unwrap_or("native")
+                .into(),
+        );
     }
 
     /// Runtime-only functions remain explicitly absent from checked signatures.
@@ -89,6 +109,8 @@ impl Library {
 
     pub fn empty() -> Self {
         Self {
+            implementation_scopes: Default::default(),
+            type_owners: Default::default(),
             global: Module::new("std", Scope::new_lexical()),
             type_info: TypeInfoRegistry::default(),
         }
@@ -103,6 +125,9 @@ impl Debug for Library {
 
 impl Trace for Library {
     fn visit_refs(&self, f: &mut dyn FnMut(UntypedRef)) {
+        for scope in self.implementation_scopes.values() {
+            scope.visit_refs(f);
+        }
         self.global.visit_refs(f);
     }
 }

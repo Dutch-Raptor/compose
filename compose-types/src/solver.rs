@@ -346,6 +346,18 @@ impl TypeResolver {
             })
     }
 
+    pub(crate) fn declares_interface(
+        &self,
+        actual: &Ty,
+        interface: &compose_typeinfo::TypeName,
+    ) -> bool {
+        let actual = self.head(actual);
+        matches!(&actual,Ty::App(name,_) if name == interface)
+            || self.bounds.iter().any(|(ty, applied, _)| {
+                self.head(ty) == actual && matches!(applied,Ty::App(name,_) if name == interface)
+            })
+    }
+
     /// Return the expected existential type while retaining the concrete producer.
     pub(crate) fn existential(&mut self, expected: &Ty, actual: &Ty, origin: Origin) -> Option<Ty> {
         let Ty::App(interface, args) = self.head(expected) else {

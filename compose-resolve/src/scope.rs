@@ -50,6 +50,15 @@ pub struct Scope {
 }
 
 impl Scope {
+    pub fn id(&self) -> ScopeId {
+        self.id
+    }
+    pub fn parent(&self) -> Option<ScopeId> {
+        self.parent
+    }
+    pub fn bindings(&self) -> impl Iterator<Item = (&str, SymbolId)> {
+        self.map.iter().map(|(name, id)| (name.as_str(), *id))
+    }
     pub(crate) fn new_flow(id: ScopeId, source: ScopeSource, parent: ScopeId) -> Self {
         Self {
             id,

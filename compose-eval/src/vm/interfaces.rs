@@ -48,6 +48,14 @@ impl Machine<'_> {
             return;
         }
         let checked = &mut self.checked_interfaces;
+        checked.scopes = self
+            .engine
+            .world
+            .library()
+            .implementation_scopes
+            .iter()
+            .map(|(i, s)| (*i, s.clone()))
+            .collect();
         checked.interface_self = report.interface_self.clone();
         for ty in report.type_templates.values() {
             if let compose_types::DeclaredType::App(identity, args) = ty {
@@ -178,6 +186,13 @@ impl Machine<'_> {
         let Value::Func(mut func) = value else {
             return value;
         };
+        if let Some(substitutions) = self.checked_interfaces.instantiations.get(&span) {
+            func.type_arguments.extend(
+                substitutions
+                    .iter()
+                    .map(|(id, ty)| (*id, self.substitute_type(ty))),
+            );
+        }
         if let (FuncKind::Closure(closure), Some(substitutions)) = (
             &mut func.kind,
             self.checked_interfaces.instantiations.get(&span),
@@ -319,6 +334,9 @@ impl Machine<'_> {
             );
         };
         let mut value = binding.read().clone();
+        if let Value::Func(func) = &mut value {
+            func.type_arguments.extend(substitutions.clone());
+        }
         if let Value::Func(Func {
             kind: FuncKind::Closure(closure),
             ..

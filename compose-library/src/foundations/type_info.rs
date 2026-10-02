@@ -8,6 +8,21 @@ use compose_typeinfo::{InterfaceName, TypeInfoBuilder, TypeInfoRegistry};
 pub trait ComposeDisplay {}
 pub trait NativeInterface {
     const NAME: &'static str;
+    const OWNER: &'static str;
+    fn identity() -> compose_typeinfo::TypeName;
+    fn parameter_count() -> usize {
+        0
+    }
+    fn definition() -> compose_typeinfo::TypeDefinition {
+        compose_typeinfo::TypeDefinition {
+            identity: Self::identity(),
+            parameters: (0..Self::parameter_count())
+                .map(|_| compose_typeinfo::SymbolId::fresh())
+                .collect(),
+            kind: compose_typeinfo::DefinitionKind::Interface,
+            methods: vec![],
+        }
+    }
     fn interface_name() -> InterfaceName {
         InterfaceName::std(Self::NAME)
     }
@@ -16,6 +31,7 @@ pub trait NativeInterface {
 /// Collect the default library's checked types and temporary Vec intrinsic.
 pub fn standard_type_info() -> TypeInfoRegistry {
     let mut registry = TypeInfoBuilder::new();
+    crate::interfaces::add_conversion_declarations(&mut registry);
     let definition = VecValue::definition();
     let ty = DeclaredType::App(
         definition.identity.clone(),

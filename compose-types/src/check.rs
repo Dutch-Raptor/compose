@@ -123,6 +123,7 @@ pub(crate) struct Checker<'a> {
     pub(crate) interface_prototypes: BTreeMap<SymbolId, SyntaxNode>,
     pub interface_methods: std::collections::HashMap<compose_typeinfo::TypeName, Vec<SymbolId>>,
     pub interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
+    library_interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
     pub(crate) interface_self: std::collections::HashMap<compose_typeinfo::TypeName, SymbolId>,
     pub implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
     /// Syntax identities shared by every body in this file.
@@ -147,6 +148,36 @@ pub(crate) struct Checker<'a> {
 }
 
 impl Checker<'_> {
+    pub(crate) fn interface_visible(
+        &self,
+        identity: &compose_typeinfo::TypeName,
+        span: Span,
+    ) -> bool {
+        let mut current = self.resolution.scopes.iter().filter_map(|scope| {
+            let compose_resolve::scope::ScopeSource::Expr {expr,..} = scope.source() else {return None;};
+            let candidate = self.ids.get_span(*expr)?;
+            let range = candidate.range()?; let access=span.range()?;
+            (candidate.id() == span.id() && range.start <= access.start && range.end >= access.end).then_some((range.len(),scope))
+        }).min_by_key(|(len,_)| *len).map(|(_,scope)| scope)
+            .or_else(|| self.resolution.scopes.iter().find(|scope| matches!(scope.source(),compose_resolve::scope::ScopeSource::ModuleRoot {module} if Some(*module) == self.resolution.modules.get(1).map(|m| m.id))));
+        let mut names = BTreeSet::new();
+        while let Some(scope) = current {
+            for (name, symbol) in scope.bindings() {
+                if names.insert(name.to_owned())
+                    && matches!(self.types.get(&self.resolution.symbol_table.canonical(symbol)),Some(DeclaredType::App(candidate,_)) if candidate == identity)
+                {
+                    return true;
+                }
+            }
+            current = scope.parent().and_then(|parent| {
+                self.resolution
+                    .scopes
+                    .iter()
+                    .find(|scope| scope.id() == parent)
+            });
+        }
+        self.library_interfaces.contains(identity) && !names.contains(&identity.to_string())
+    }
     pub(crate) fn check_member_access(&mut self, symbol: SymbolId, span: Span) {
         if self.member_public.get(&symbol).copied().unwrap_or(true) {
             return;
@@ -1150,6 +1181,7 @@ fn check_sources(
     let mut types = BTreeMap::new();
     let mut signatures = BTreeMap::new();
     let mut library_members = Vec::new();
+    let mut native_self = std::collections::HashMap::new();
 
     let lift = |ty: &compose_typeinfo::semantic::DeclaredType| {
         ty.map_leaves(&mut |v| match *v {}, &mut |e| match *e {})
@@ -1173,6 +1205,17 @@ fn check_sources(
         let symbol = resolver.register_builtin(name, SymbolKind::Type);
         types.insert(symbol, lift(registered.ty()));
         for method in &registered.definition().methods {
+            for (subject, interface, _) in &method.signature.bounds {
+                if let (
+                    compose_typeinfo::TypeExpr::Param(parameter),
+                    compose_typeinfo::TypeExpr::App(identity, _),
+                ) = (subject, interface)
+                {
+                    if identity == &registered.definition().identity {
+                        native_self.insert(identity.clone(), *parameter);
+                    }
+                }
+            }
             for parameter in &method.signature.type_parameters {
                 resolver.register_native_parameter(parameter.id, &parameter.name);
             }
@@ -1216,8 +1259,18 @@ fn check_sources(
         member_public: BTreeMap::new(),
         interface_prototypes: BTreeMap::new(),
         interface_methods: std::collections::HashMap::new(),
-        interface_self: std::collections::HashMap::new(),
+        interface_self: native_self,
         interfaces: registry
+            .types()
+            .filter(|(_, t)| {
+                matches!(
+                    t.definition().kind,
+                    compose_typeinfo::DefinitionKind::Interface
+                )
+            })
+            .map(|(_, t)| t.definition().identity.clone())
+            .collect(),
+        library_interfaces: registry
             .types()
             .filter(|(_, t)| {
                 matches!(

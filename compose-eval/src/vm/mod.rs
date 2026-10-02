@@ -47,6 +47,31 @@ pub struct Machine<'a> {
 }
 
 impl<'a> Vm<'a> for Machine<'a> {
+    fn type_argument(
+        &self,
+        parameter: compose_typeinfo::SymbolId,
+    ) -> Option<compose_typeinfo::semantic::DeclaredType> {
+        self.frames.top.type_parameters.get(&parameter).cloned()
+    }
+
+    fn call_interface(
+        &mut self,
+        target: &compose_typeinfo::semantic::DeclaredType,
+        interface: &compose_typeinfo::semantic::DeclaredType,
+        mode: compose_typeinfo::EvidenceMode,
+        name: &str,
+        args: Args,
+    ) -> SourceResult<Value> {
+        let evidence = interfaces::Evidence {
+            target: target.clone(),
+            interface: interface.clone(),
+            mode,
+            implementation: None,
+        };
+        let value = self.selected_member(&evidence, name, args.span)?;
+        let func = value.cast::<Func>().at(args.span)?;
+        func.call(self, args)
+    }
     fn coerce_interface(
         &mut self,
         value: Value,
@@ -155,10 +180,13 @@ impl<'a> Vm<'a> for Machine<'a> {
             }
         }
         match &func.kind {
-            FuncKind::Native(native) => self.temp_root_scope(|vm| {
-                vm.track_tmp_root(func);
-                vm.track_tmp_root(&args);
-                native.call(vm, args)
+            FuncKind::Native(native) => self.with_frame(|vm| {
+                vm.temp_root_scope(|vm| {
+                    vm.frames.top.type_parameters = func.type_arguments.clone();
+                    vm.track_tmp_root(func);
+                    vm.track_tmp_root(&args);
+                    native.call(vm, args)
+                })
             }),
             FuncKind::Closure(closure) => eval_lambda(closure, self, args),
         }
