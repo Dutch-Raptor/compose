@@ -201,7 +201,7 @@ impl Library {
             let Some(actual) = data.signature() else {
                 return Err(invalid(
                     &implementation.interface,
-                    "runtime-only adapters cannot establish checked evidence",
+                    "runtime-only adapters cannot establish a statically checked interface implementation",
                 ));
             };
             let mut own_bound = None;

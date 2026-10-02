@@ -3,7 +3,7 @@
 An ordinary interface bound provides access only to dynamic members. Add
 `concrete` to also access concrete members.
 
-For example, this function's bound does not provide the evidence needed by its
+For example, this function's bound does not grant the access needed by its
 body:
 
 ```cmps
@@ -39,7 +39,7 @@ The qualifier on a generic bound states what the function requires from callers:
 
 A concrete bound still allows a generic function to accept different implementing
 types. It does not name one fixed type or require a separate function declaration
-for every type. It supplies the evidence needed to select the implementation
+for every type. It guarantees that the implementation can be selected
 statically for each use.
 
 An ordinary bound does not prove that a concrete implementation is absent. It
@@ -57,7 +57,7 @@ where U: Display + concrete From<T> {
 }
 ```
 
-Here `Display` remains an ordinary bound. `From<T>` supplies concrete evidence.
+Here `Display` remains an ordinary bound. `From<T>` grants access to concrete members.
 Different applications, such as `From<Int>` and `From<String>`, have separate
 guarantees; strengthening one does not strengthen the other.
 
@@ -69,6 +69,6 @@ original concrete implementation to satisfy a concrete bound for that interface.
 Preserve the original implementing type through a generic parameter when concrete
 access is needed.
 
-`concrete` describes dispatch and available interface evidence. It does not mean
+`concrete` describes dispatch and access to interface members. It does not mean
 mutable, owned, non-null, or evaluated at compile time. A concrete bound requires
 static dispatch even if the interface currently has no concrete members.

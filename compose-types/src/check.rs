@@ -179,7 +179,7 @@ impl FileCheckResult {
                             )
                             .into();
                             diagnostic.label_message =
-                                Some("requires concrete interface evidence".into());
+                                Some("requires access to concrete members".into());
                             diagnostic.labels.push(compose_syntax::Label::secondary(
                                 *span,
                                 "this bound guarantees only its dynamic members",
@@ -582,7 +582,7 @@ impl Checker<'_> {
                     .labels
                     .push(compose_syntax::Label::secondary(
                         method.name().span(),
-                        "this member requires concrete evidence",
+                        "this member requires static dispatch",
                     ));
                 if let Some(keyword) = method
                     .to_untyped()

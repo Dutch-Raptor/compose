@@ -21,9 +21,9 @@ Concrete members require static dispatch. Other members can be called on an
 existential value: `let named: Named = label;` packages the value with its selected
 implementation. That value guarantees only its dynamic members, so it can call
 `name` and `ready`, but cannot call `same`. The default `ready` body retains its
-implementation's concrete evidence and can call `same` internally.
+implementation's access to concrete members and can call `same` internally.
 
-Choose evidence separately for each generic bound:
+Choose the guarantees separately for each generic bound:
 
 ```compose
 fn name<T>(value: T) -> String where T: Named { value.name() }
@@ -37,10 +37,10 @@ dispatch and access to concrete members, even if the interface currently has
 none. There is no default warning for intentionally stronger bounds. A lint for
 unnecessary concrete bounds is reserved for later.
 
-Concrete evidence can be used where dynamic evidence is required. The reverse
-requires an independent implementation: erasing a value never preserves access
-to its original concrete type. An existential does not satisfy a concrete bound
-for its own interface, even if that interface has no concrete members.
+Types satisfying a concrete bound can also satisfy the corresponding ordinary
+bound. The reverse requires an independent implementation: erasing a value never
+preserves access to its original concrete type. An existential does not satisfy
+a concrete bound for its own interface, even if that interface has no concrete members.
 
 Interface parameter bounds apply at every type use and implementation:
 
@@ -126,9 +126,10 @@ or concrete surface; hover shows the interface contract and adds implementation
 documentation only when static checking selected that implementation.
 
 Rust interfaces use a generated `TraitNameInterface` declaration marker, which
-works for traits that cannot form Rust trait objects. Native source evidence
-requires an explicitly registered complete set of checked adapters. Runtime
-`FromValue`/`IntoValue` casts do not establish source-language evidence.
+works for traits that cannot form Rust trait objects. Native interface
+implementations require an explicitly registered complete set of checked adapters.
+Runtime `FromValue`/`IntoValue` casts do not establish source-language interface
+implementations.
 `Library::register_from_cloned::<Source, Destination>(owner)` explicitly adapts a
 Rust `Destination: From<Source>` using a cloned/snapshot input. Unique-move heap
 payloads require a different adapter; there is no automatic ownership extraction

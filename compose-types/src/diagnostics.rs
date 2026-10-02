@@ -179,7 +179,7 @@ impl TypeDiagnostic {
                     .into(),
                 );
             } else if matches!((actual,interface),(Type::App(a,_),Type::App(b,_)) if a == b) {
-                diagnostic.hints.push("preserve the receiver's original type through a generic parameter with a concrete bound; an erased value cannot recover concrete evidence".into());
+                diagnostic.hints.push("preserve the receiver's original type through a generic parameter with a concrete bound; an erased value cannot recover access to its original concrete members".into());
             }
         }
         diagnostic.label_message = Some(
