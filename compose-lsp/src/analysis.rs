@@ -1,14 +1,17 @@
 use crate::positions;
 use compose_library::diag::{FileError, FileResult, Severity};
 use compose_library::{Library, SourceDiagnostic, World};
-use compose_resolve::{ExprId, SymbolId, symbol::SymbolKind};
-use compose_syntax::{FileId, Fix, Patch, PatchEngine, Source, Span};
+use compose_resolve::{
+    ExprId, SymbolId,
+    symbol::{SymbolKind, SymbolOrigin},
+};
+use compose_syntax::{FileId, Fix, Lexer, Patch, PatchEngine, Source, Span, SyntaxKind};
 use compose_types::{DeclaredType, FileCheckResult};
 use lsp_types::{
     CodeAction, CodeActionKind, Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity,
     DocumentChanges, Hover, HoverContents, LanguageString, Location, MarkedString, MarkupContent,
-    MarkupKind, NumberOrString, OneOf, OptionalVersionedTextDocumentIdentifier, Position, Range,
-    TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
+    MarkupKind, NumberOrString, OneOf, OptionalVersionedTextDocumentIdentifier, Position,
+    PrepareRenameResponse, Range, TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
 use std::io::{Read, Write};
 
@@ -57,6 +60,7 @@ pub(crate) struct Document {
     report: Option<FileCheckResult>,
     diagnostics: Vec<SourceDiagnostic>,
     module_sources: Vec<Source>,
+    module_graph: Option<compose_project::ModuleGraph>,
 }
 
 impl Document {
@@ -171,6 +175,7 @@ impl Document {
             report: Some(report),
             diagnostics,
             module_sources: Vec::new(),
+            module_graph: None,
         })
     }
 
@@ -201,6 +206,7 @@ impl Document {
             report: Some(report),
             diagnostics,
             module_sources: world.modules,
+            module_graph: Some(graph.clone()),
         })
     }
 
@@ -331,6 +337,315 @@ impl Document {
 
     pub(crate) fn definition(&self, position: Position) -> Option<Location> {
         self.definition_of(self.symbol_at(position)?.1)
+    }
+
+    /// Captures are synthetic bindings of the same source name. Explicit import
+    /// aliases, in contrast, have their own spelling and must remain independent.
+    fn rename_identity(&self, mut id: SymbolId) -> Option<SymbolId> {
+        let symbols = &self.report.as_ref()?.resolution.symbol_table;
+        for _ in 0..=symbols.iter().count() {
+            match symbols.get(id)?.symbol_origin {
+                SymbolOrigin::Capture { source, .. } => id = source,
+                _ => return Some(id),
+            }
+        }
+        None
+    }
+
+    fn source_for(&self, span: Span) -> Option<&Source> {
+        let id = span.id()?;
+        if id == self.source.id() {
+            Some(&self.source)
+        } else {
+            self.module_sources.iter().find(|source| source.id() == id)
+        }
+    }
+
+    fn name_location(&self, span: Span, name: &str) -> Option<Location> {
+        let source = self.source_for(span)?;
+        // Some expression mappings cover an entire access or call. Only edit
+        // precise name spans, never the enclosing expression.
+        (source.span_text(span)? == name && self.valid_identifier(name))
+            .then(|| self.location(span))?
+    }
+
+    pub(crate) fn valid_identifier(&self, name: &str) -> bool {
+        if matches!(name, "self" | "Self" | "super" | "crate") {
+            return false;
+        }
+        let mut lexer = Lexer::new(name, self.source.id());
+        let (kind, node) = lexer.next();
+        kind == SyntaxKind::Ident && node.span().range() == Some(0..name.len())
+    }
+
+    fn rename_target(&self, position: Position) -> Option<(SymbolId, Location, String)> {
+        let report = self.report.as_ref()?;
+        let (expr, symbol) = self.symbol_at(position)?;
+        let symbol = self.rename_identity(symbol)?;
+        let binding = report.resolution.symbol_table.get(symbol)?;
+        let origin = binding.symbol_origin.expr_id()?;
+        let origin_span = report.expression_ids.get_span(origin)?;
+        self.name_location(origin_span, &binding.name)?;
+        let location = self.name_location(report.expression_ids.get_span(expr)?, &binding.name)?;
+        // A source implementation of a builtin contract cannot rename that
+        // contract. Every member in a rename family must have a source name.
+        for member in self.rename_family(symbol) {
+            let member = report.resolution.symbol_table.get(member)?;
+            self.name_location(
+                report
+                    .expression_ids
+                    .get_span(member.symbol_origin.expr_id()?)?,
+                &member.name,
+            )?;
+        }
+        Some((symbol, location, binding.name.to_string()))
+    }
+
+    fn rename_family(&self, symbol: SymbolId) -> Vec<SymbolId> {
+        let Some(report) = &self.report else {
+            return vec![symbol];
+        };
+        let contract = report
+            .implementation_members
+            .iter()
+            .find(|(_, member)| **member == symbol)
+            .and_then(|((index, name), _)| {
+                let DeclaredType::App(interface, _) =
+                    &report.implementations.get(*index)?.interface
+                else {
+                    return None;
+                };
+                report.declared_members.iter().find(|member| member.name == *name
+                    && matches!(&member.owner, DeclaredType::App(owner, _) if owner == interface))
+            })
+            .or_else(|| {
+                report
+                    .declared_members
+                    .iter()
+                    .find(|member| member.symbol == symbol)
+            });
+        let Some(contract) = contract else {
+            return vec![symbol];
+        };
+        let DeclaredType::App(owner, _) = &contract.owner else {
+            return vec![symbol];
+        };
+        let mut family = vec![contract.symbol];
+        family.extend(report.implementation_members.iter().filter_map(
+            |((index, name), member)| {
+                (name == &contract.name
+                    && matches!(&report.implementations.get(*index)?.interface,
+                DeclaredType::App(interface, _) if interface == owner))
+                .then_some(*member)
+            },
+        ));
+        family
+    }
+
+    pub(crate) fn prepare_rename(&self, position: Position) -> Option<PrepareRenameResponse> {
+        let (_, location, placeholder) = self.rename_target(position)?;
+        Some(PrepareRenameResponse::RangeWithPlaceholder {
+            range: location.range,
+            placeholder,
+        })
+    }
+
+    pub(crate) fn rename_locations(&self, position: Position) -> Option<Vec<Location>> {
+        let (symbol, _, name) = self.rename_target(position)?;
+        let family = self.rename_family(symbol);
+        let report = self.report.as_ref()?;
+        let mut locations: Vec<_> = report
+            .resolution
+            .expr_to_symbol
+            .iter()
+            .chain(report.members.iter())
+            .map(|(expr, id)| (*expr, *id))
+            .chain(
+                report
+                    .resolution
+                    .usages
+                    .iter()
+                    .map(|usage| (usage.expr_id, usage.symbol_id)),
+            )
+            .filter(|(_, id)| {
+                self.rename_identity(*id)
+                    .is_some_and(|id| family.contains(&id))
+            })
+            .filter_map(|(expr, _)| {
+                self.name_location(report.expression_ids.get_span(expr)?, &name)
+            })
+            .collect();
+        for member in family {
+            let origin = report
+                .resolution
+                .symbol_table
+                .get(member)?
+                .symbol_origin
+                .expr_id()?;
+            locations.push(self.name_location(report.expression_ids.get_span(origin)?, &name)?);
+        }
+        locations.sort_by_key(|location| {
+            (
+                location.uri.as_str().to_owned(),
+                location.range.start,
+                location.range.end,
+            )
+        });
+        locations.dedup();
+        Some(locations)
+    }
+
+    pub(crate) fn rename_is_field(&self, position: Position) -> bool {
+        self.rename_target(position)
+            .and_then(|(symbol, _, _)| self.report.as_ref()?.resolution.symbol_table.get(symbol))
+            .is_some_and(|symbol| symbol.symbol_kind == SymbolKind::Field)
+    }
+
+    /// Only graph-owned modules can request resource moves. Aliases and inline
+    /// declarations keep their own binding identities.
+    pub(crate) fn module_renames(
+        &self,
+        position: Position,
+        new_name: &str,
+    ) -> Result<Vec<(Uri, Uri)>, String> {
+        let Some((symbol, _, old_name)) = self.rename_target(position) else {
+            return Ok(vec![]);
+        };
+        let Some(graph) = &self.module_graph else {
+            return Ok(vec![]);
+        };
+        let Some(program) = self
+            .report
+            .as_ref()
+            .and_then(|report| report.resolution.program.as_ref())
+        else {
+            return Ok(vec![]);
+        };
+        let Some(index) = program.symbols.iter().position(|id| *id == symbol) else {
+            return Ok(vec![]);
+        };
+        let compose_resolve::program::DeclarationKind::Module(module) =
+            program.index.declarations[index].kind
+        else {
+            return Ok(vec![]);
+        };
+        if old_name == new_name {
+            return Ok(vec![]);
+        }
+        let module_id = module;
+        let module = &graph.modules[module_id.0];
+        let Some(parent) = module.parent else {
+            return Ok(vec![]);
+        };
+        let external = module.source.id() != graph.modules[parent.0].source.id();
+        // Inline modules with external descendants also own their descendants'
+        // lookup directory; it must follow the inline name to preserve loading.
+        let directory = &module.directory;
+        let has_descendants = graph.modules.iter().any(|child| {
+            let Some(parent) = child.parent else {
+                return false;
+            };
+            if child.source.id() == graph.modules[parent.0].source.id() {
+                return false;
+            }
+            let mut ancestor = Some(parent);
+            while let Some(id) = ancestor {
+                if id == module_id {
+                    return true;
+                }
+                ancestor = graph.modules[id.0].parent;
+            }
+            false
+        });
+        if !external && !has_descendants {
+            return Ok(vec![]);
+        }
+        let new_directory = directory.with_file_name(new_name);
+        let mut moves = Vec::new();
+        let flat = external && directory.with_extension("cmps").is_file();
+        if flat {
+            moves.push((
+                directory.with_extension("cmps"),
+                new_directory.with_extension("cmps"),
+            ));
+        }
+        if (!flat && external) || has_descendants {
+            moves.push((directory.clone(), new_directory.clone()));
+        }
+        // Check both loading alternatives, including an existing directory even
+        // when the module currently uses the flat-file layout. Never overwrite.
+        for destination in [new_directory.with_extension("cmps"), new_directory] {
+            if destination
+                .try_exists()
+                .map_err(|error| error.to_string())?
+            {
+                // A case-only rename can resolve to the same existing resource
+                // on case-insensitive filesystems. It is not an overwrite.
+                let identity = destination
+                    .canonicalize()
+                    .map_err(|error| error.to_string())?;
+                if moves.iter().any(|(old, _)| {
+                    cfg!(windows)
+                        && old.to_string_lossy().to_lowercase()
+                            == destination.to_string_lossy().to_lowercase()
+                        && old.canonicalize().ok().as_ref() == Some(&identity)
+                }) {
+                    continue;
+                }
+                return Err(format!(
+                    "module rename destination already exists: {}",
+                    destination.display()
+                ));
+            }
+        }
+        moves
+            .into_iter()
+            .map(|(old, new)| {
+                Ok((
+                    crate::workspace::file_uri(&old).ok_or("invalid module source URI")?,
+                    crate::workspace::file_uri(&new).ok_or("invalid module destination URI")?,
+                ))
+            })
+            .collect()
+    }
+
+    pub(crate) fn rename_edit(&self, location: &Location, new_name: &str, field: bool) -> TextEdit {
+        use compose_syntax::ast::{AstNode, ClassLiteralField, MapEntry};
+
+        fn shorthand(node: &compose_syntax::SyntaxNode, bytes: &std::ops::Range<usize>) -> bool {
+            let spans = node
+                .cast::<ClassLiteralField<'_>>()
+                .map(|field| (field.name().span(), field.value().span()))
+                .or_else(|| {
+                    node.cast::<MapEntry<'_>>()
+                        .map(|entry| (entry.key().span(), entry.value().span()))
+                });
+            spans.is_some_and(|(key, value)| key == value && value.range().as_ref() == Some(bytes))
+                || node.children().any(|child| shorthand(child, bytes))
+        }
+
+        let source = if location.uri == self.uri {
+            Some(&self.source)
+        } else {
+            self.module_sources.iter().find(|source| {
+                crate::workspace::file_uri(source.id().path().as_path()).as_ref()
+                    == Some(&location.uri)
+            })
+        };
+        let replacement = source
+            .and_then(|source| {
+                let start = positions::offset(source.text(), location.range.start)?;
+                let end = positions::offset(source.text(), location.range.end)?;
+                shorthand(source.root_node(), &(start..end)).then(|| {
+                    if field {
+                        format!("{new_name}: {}", &source.text()[start..end])
+                    } else {
+                        format!("{}: {new_name}", &source.text()[start..end])
+                    }
+                })
+            })
+            .unwrap_or_else(|| new_name.to_owned());
+        TextEdit::new(location.range, replacement)
     }
 
     pub(crate) fn hover(&self, position: Position) -> Option<Hover> {
@@ -655,6 +970,194 @@ mod tests {
             &Library::default(),
         )
         .expect("analysis")
+    }
+
+    #[test]
+    fn rename_respects_shadowing_and_captures() {
+        let text = "let value = 1; { let value = 2; value; }; let closure = () => value; value;";
+        let document = document(text);
+        let locations = document
+            .rename_locations(
+                positions::position(
+                    text,
+                    text.rfind("value").expect("rename test setup or result"),
+                )
+                .expect("rename test setup or result"),
+            )
+            .expect("rename test setup or result");
+        let starts: Vec<_> = locations
+            .iter()
+            .map(|location| location.range.start.character)
+            .collect();
+        assert_eq!(
+            starts,
+            vec![
+                4,
+                text.find("=> value").expect("rename test setup or result") as u32 + 3,
+                text.rfind("value").expect("rename test setup or result") as u32
+            ]
+        );
+        let inner = document
+            .rename_locations(
+                positions::position(
+                    text,
+                    text.find("value = 2").expect("rename test setup or result"),
+                )
+                .expect("rename test setup or result"),
+            )
+            .expect("rename test setup or result");
+        assert_eq!(inner.len(), 2);
+    }
+
+    #[test]
+    fn rename_functions_parameters_generics_and_types() {
+        let text = "class Label {} fn identity<T>(value: T) -> T { value } let label: Label = Label{}; identity(label);";
+        let document = document(text);
+        for (name, count) in [("identity", 2), ("T>", 3), ("value", 2), ("Label", 3)] {
+            let locations = document
+                .rename_locations(
+                    positions::position(
+                        text,
+                        text.find(name).expect("rename test setup or result"),
+                    )
+                    .expect("rename test setup or result"),
+                )
+                .expect("rename test setup or result");
+            assert_eq!(locations.len(), count, "{name}: {locations:?}");
+        }
+    }
+
+    #[test]
+    fn rename_expands_shorthand_without_changing_keys_or_fields() {
+        let text = "class Label { value: Int } let value = 1; let label = Label{value}; let map = {value, other: value};";
+        let document = document(text);
+        let locations = document
+            .rename_locations(
+                positions::position(text, text.find("value =").expect("binding"))
+                    .expect("position"),
+            )
+            .expect("renameable");
+        assert_eq!(locations.len(), 4);
+        let mut renamed = text.to_owned();
+        for location in locations.iter().rev() {
+            let edit = document.rename_edit(location, "renamed", false);
+            let start = positions::offset(text, edit.range.start).expect("start");
+            let end = positions::offset(text, edit.range.end).expect("end");
+            renamed.replace_range(start..end, &edit.new_text);
+        }
+        assert_eq!(
+            renamed,
+            "class Label { value: Int } let renamed = 1; let label = Label{value: renamed}; let map = {value: renamed, other: renamed};"
+        );
+        // Map expressions are currently unsupported by static checking. Verify
+        // the class initializer still type-checks after expanding its shorthand.
+        let checked = super::Document::new(
+            "untitled:renamed".parse().expect("uri"),
+            1,
+            renamed
+                .split("let map")
+                .next()
+                .expect("class prefix")
+                .to_owned(),
+            &Library::default(),
+        )
+        .expect("analysis")
+        .diagnostics(false);
+        assert!(checked.is_empty(), "{checked:?}");
+    }
+
+    #[test]
+    fn rename_rejects_non_names() {
+        let text = "class Label { value: Int } impl Label { fn read(self) -> Int { self.value } } let label = Label{value: 1}; label.read(); missing;";
+        let document = document(text);
+        for needle in ["self)", "missing", "1}"] {
+            assert!(
+                document
+                    .prepare_rename(
+                        positions::position(
+                            text,
+                            text.find(needle).expect("rename test setup or result")
+                        )
+                        .expect("rename test setup or result")
+                    )
+                    .is_none(),
+                "{needle}"
+            );
+        }
+        for name in [
+            "", "_", "let", "fn", "self", "new name", "value;", "1value", " value", "value ",
+        ] {
+            assert!(!document.valid_identifier(name), "{name}");
+        }
+        for name in ["renamed", "_value", "café"] {
+            assert!(document.valid_identifier(name), "{name}");
+        }
+    }
+
+    fn renamed(text: &str, needle: &str, new_name: &str) -> String {
+        let document = document(text);
+        let position =
+            positions::position(text, text.find(needle).expect("rename token")).expect("position");
+        let locations = document.rename_locations(position).expect("renameable");
+        let field = document.rename_is_field(position);
+        let mut result = text.to_owned();
+        for location in locations.iter().rev() {
+            let edit = document.rename_edit(location, new_name, field);
+            result.replace_range(
+                positions::offset(text, edit.range.start).expect("start")
+                    ..positions::offset(text, edit.range.end).expect("end"),
+                &edit.new_text,
+            );
+        }
+        result
+    }
+
+    #[test]
+    fn field_rename_preserves_shorthand_values_and_other_classes() {
+        let text = "class Label { value: Int } class Other { value: Int } let value = 1; let label = Label{value}; let other = Other{value}; label.value; other.value;";
+        let result = renamed(text, "value: Int", "count");
+        assert_eq!(
+            result,
+            "class Label { count: Int } class Other { value: Int } let value = 1; let label = Label{count: value}; let other = Other{value}; label.count; other.value;"
+        );
+        assert!(document(&result).diagnostics(false).is_empty());
+        assert_eq!(renamed(text, "value; other.value", "count"), result);
+    }
+
+    #[test]
+    fn inherent_method_rename_covers_receivers_and_qualified_calls() {
+        let text = "class Label {} impl Label { fn read(self) -> Int { 1 } } class Other {} impl Other { fn read(self) -> Int { 2 } } let label = Label{}; label.read(); Label::read(label); let other = Other{}; other.read();";
+        let result = renamed(text, "read(self)", "inspect");
+        assert_eq!(
+            result,
+            "class Label {} impl Label { fn inspect(self) -> Int { 1 } } class Other {} impl Other { fn read(self) -> Int { 2 } } let label = Label{}; label.inspect(); Label::inspect(label); let other = Other{}; other.read();"
+        );
+        assert!(document(&result).diagnostics(false).is_empty());
+        assert_eq!(renamed(text, "read(); Label", "inspect"), result);
+    }
+
+    #[test]
+    fn interface_method_rename_coordinates_contract_implementations_and_dispatch() {
+        let text = "interface Named { fn name(self) -> String; } class A {} class B {} impl Named for A { fn name(self) -> String { \"a\" } } impl Named for B { fn name(self) -> String { \"b\" } } fn inspect<T>(x:T) where T: Named { x.name(); } let a = A{}; a.name(); let erased: Named = a; erased.name();";
+        assert!(document(text).diagnostics(false).is_empty());
+        let result = renamed(text, "name(self)", "label");
+        assert_eq!(result, text.replace("name(", "label("));
+        assert!(document(&result).diagnostics(false).is_empty());
+        assert_eq!(
+            renamed(text, "name(self) -> String { \"a\"", "label"),
+            result
+        );
+        assert_eq!(renamed(text, "name(); let erased", "label"), result);
+        let foreign =
+            "class Label {} impl Display for Label { fn display(self) -> String { \"label\" } }";
+        assert!(
+            document(foreign)
+                .prepare_rename(
+                    positions::position(foreign, foreign.find("display").expect("method"))
+                        .expect("position")
+                )
+                .is_none()
+        );
     }
 
     #[test]

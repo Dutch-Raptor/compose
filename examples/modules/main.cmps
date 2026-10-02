@@ -1,12 +1,13 @@
-mod counter;
-mod messages;
+mod counting;
+mod messaging;
 
 // Re-exports and aliases refer to the original declaration, not a copy.
-use counter::Counter as Count;
-use messages::greeting;
+use counting::Counter as Count;
+use messaging::greeting;
 
 fn main() {
     let count = Count { value: 41 };
+    let a = count.next();
     println(greeting(), count.next());
-    println(counter::detail::read());
+    println(counting::detail::read());
 }

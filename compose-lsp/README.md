@@ -31,6 +31,26 @@ For an editor setup, see the [local Zed extension](../editors/zed/README.md).
   including variables, functions, parameters, and generic parameters. References
   respect shadowing and the client's `includeDeclaration` flag. Explicit captures
   retain the resolver's separate identity and point to their capture declaration.
+- Prepare rename and rename for source-defined variables, functions, parameters,
+  generic parameters, types, modules, fields, methods, and explicit import aliases.
+  Edits respect shadowing, include lambda captures, and search only modules
+  reachable from the current program root. Unreachable files and other program
+  targets are excluded. Shorthand class fields and map entries expand to preserve
+  the field/key or bound value as appropriate. Interface method renames coordinate
+  the contract, its reachable implementations, and resolved calls; builtin
+  contracts cannot be renamed.
+  Explicit aliases rename independently of their targets. New names must be valid
+  identifiers; keywords, `_`, and reserved receiver/module names are rejected.
+  Clients supporting `workspaceEdit.documentChanges` receive current versions for
+  open buffers and unversioned edits for closed files; other clients receive
+  ordinary workspace edits. External module renames move `name.cmps` or the
+  `name/` directory for `name/mod.cmps`. A flat module's external descendants move
+  with its lookup directory; inline modules need no file move unless they own
+  external descendants. These moves require client support for both document
+  changes and the `rename` resource operation, never overwrite existing
+  destinations, and follow text edits using the old URIs. Rename notifications
+  preserve unsaved buffers after file/directory moves. Rename does not yet check
+  for binding-name collisions.
 - Hover types for resolved variables and parameters, generic function signatures,
   type names, and integer/boolean literals. Generic binders use their source names;
   unavailable types are displayed as `Unknown`. Hover updates with unsaved edits.
@@ -46,7 +66,7 @@ For an editor setup, see the [local Zed extension](../editors/zed/README.md).
 Package imports use linked analysis and unsaved module buffers. Builtins have no
 source definition. Malformed syntax can temporarily suppress name resolution
 within its enclosing body. Completion currently covers receiver methods;
-rename, formatting, and semantic highlighting are not implemented.
+formatting and semantic highlighting are not implemented.
 
 The adapter keeps one in-memory compiler source per document URI. A URI is an
 opaque identity, so unsaved documents work without filesystem reads. The compiler
@@ -56,5 +76,7 @@ and does not depend on the compiler.
 
 The protocol tests exercise initialization/shutdown, a real stdio subprocess,
 diagnostics and fix application, scoped navigation, document isolation, malformed
-input recovery, stale versions, and Unicode edits. Capability definitions follow
+input recovery, stale versions, Unicode edits, and rename across linked modules
+and aliases, fields and methods, interface contracts, and applied file/directory
+moves. Capability definitions follow
 the [LSP specification](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/).

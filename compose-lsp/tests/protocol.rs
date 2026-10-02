@@ -18,6 +18,18 @@ impl Client {
     }
 
     fn with_workspace(workspace_folders: Value) -> Self {
+        Self::with_capabilities(workspace_folders, true)
+    }
+
+    fn with_capabilities(workspace_folders: Value, versioned_edits: bool) -> Self {
+        Self::with_rename_capabilities(workspace_folders, versioned_edits, true)
+    }
+
+    fn with_rename_capabilities(
+        workspace_folders: Value,
+        versioned_edits: bool,
+        resource_renames: bool,
+    ) -> Self {
         let (server, client) = Connection::memory();
         let thread = std::thread::spawn(move || compose_lsp::run(&server).expect("server session"));
         let mut client = Self {
@@ -28,12 +40,16 @@ impl Client {
         let initialized = client.request(
             "initialize",
             json!({"workspaceFolders": workspace_folders, "capabilities": {
-                "workspace": {"workspaceEdit": {"documentChanges": true}},
+                "workspace": {"workspaceEdit": {"documentChanges": versioned_edits, "resourceOperations": if resource_renames { json!(["rename"]) } else { json!([]) }}},
                 "textDocument": {"publishDiagnostics": {"relatedInformation": true}}
             }}),
         );
         assert_eq!(initialized["capabilities"]["positionEncoding"], "utf-16");
         assert_eq!(initialized["capabilities"]["textDocumentSync"]["change"], 2);
+        assert_eq!(
+            initialized["capabilities"]["renameProvider"]["prepareProvider"],
+            true
+        );
         client.notify("initialized", json!({}));
         client
     }
@@ -114,6 +130,577 @@ impl Client {
 
 fn at(uri: &str, line: u32, character: u32) -> Value {
     json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}})
+}
+
+struct RenameProject(std::path::PathBuf);
+
+impl RenameProject {
+    fn new() -> Self {
+        let directory = std::env::temp_dir().join(format!(
+            "compose-lsp-resources-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).expect("temporary project");
+        let project = Self(directory.canonicalize().expect("project path"));
+        project.write("compose.toml", "");
+        project
+    }
+
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.0.join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("parents");
+        std::fs::write(path, text).expect("source");
+    }
+
+    fn uri(&self, relative: &str) -> String {
+        let path = self.0.join(relative).to_string_lossy().replace('\\', "/");
+        let path = path.strip_prefix("//?/").unwrap_or(&path);
+        let path: String = path
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() || b"/:._-~".contains(&byte) {
+                    char::from(byte).to_string()
+                } else {
+                    format!("%{byte:02X}")
+                }
+            })
+            .collect();
+        format!(
+            "{}{path}",
+            if cfg!(windows) { "file:///" } else { "file://" }
+        )
+    }
+
+    fn path(&self, uri: &Value) -> std::path::PathBuf {
+        let prefix = self.uri("");
+        let suffix = uri
+            .as_str()
+            .expect("URI")
+            .strip_prefix(&prefix)
+            .expect("operation stays in test project")
+            .trim_start_matches('/');
+        // Test resource basenames are ASCII; the project prefix may be escaped.
+        self.0.join(suffix)
+    }
+
+    fn apply(&self, edit: &Value) {
+        fn offset(text: &str, position: &Value) -> usize {
+            let line =
+                usize::try_from(position["line"].as_u64().expect("line")).expect("line index");
+            let character = usize::try_from(position["character"].as_u64().expect("column"))
+                .expect("column index");
+            let line_start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
+            let mut units = 0;
+            for (byte, ch) in text[line_start..].char_indices() {
+                if units == character {
+                    return line_start + byte;
+                }
+                units += ch.len_utf16();
+            }
+            assert_eq!(units, character);
+            text.len()
+        }
+        for operation in edit["documentChanges"].as_array().expect("operations") {
+            if operation["kind"] == "rename" {
+                assert_eq!(operation["options"]["overwrite"], false);
+                std::fs::rename(
+                    self.path(&operation["oldUri"]),
+                    self.path(&operation["newUri"]),
+                )
+                .expect("resource rename");
+            } else {
+                let path = self.path(&operation["textDocument"]["uri"]);
+                let text = std::fs::read_to_string(&path).expect("source before edit");
+                let mut result = text.clone();
+                for edit in operation["edits"]
+                    .as_array()
+                    .expect("text edits")
+                    .iter()
+                    .rev()
+                {
+                    result.replace_range(
+                        offset(&text, &edit["range"]["start"])
+                            ..offset(&text, &edit["range"]["end"]),
+                        edit["newText"].as_str().expect("replacement"),
+                    );
+                }
+                std::fs::write(path, result).expect("apply text edits");
+            }
+        }
+    }
+}
+
+impl Drop for RenameProject {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).expect("remove temporary project");
+    }
+}
+
+#[test]
+fn module_rename_moves_resources_and_preserves_the_root_graph() {
+    for layout in ["flat", "directory", "inline", "inline_external"] {
+        let project = RenameProject::new();
+        let declaration = if layout.starts_with("inline") {
+            if layout == "inline_external" {
+                "mod child { pub mod nested; pub fn read() -> Int { nested::value() } }"
+            } else {
+                "mod child { pub fn read() -> Int { 1 } }"
+            }
+        } else {
+            "mod child;"
+        };
+        let root = format!(
+            "{declaration} use child as alias; fn main() {{ child::read(); alias::read(); }}"
+        );
+        project.write("main.cmps", &root);
+        project.write(
+            "unreachable.cmps",
+            "mod child; fn main() { child::read(); }",
+        );
+        if !layout.starts_with("inline") {
+            project.write(
+                if layout == "flat" {
+                    "child.cmps"
+                } else {
+                    "child/mod.cmps"
+                },
+                "pub mod nested; pub fn read() -> Int { crate::child::nested::value() }",
+            );
+        }
+        if layout != "inline" {
+            project.write("child/nested.cmps", "pub fn value() -> Int { 1 }");
+        }
+        let root_uri = project.uri("main.cmps");
+        let mut client = Client::new();
+        assert_eq!(client.open(&root_uri, &root)["diagnostics"], json!([]));
+        let prepared = client.request("textDocument/prepareRename", at(&root_uri, 0, 5));
+        assert_eq!(prepared["placeholder"], "child");
+        let mut params = at(&root_uri, 0, 5);
+        params["newName"] = json!("renamed");
+        let edit = client.request("textDocument/rename", params);
+        let operations = edit["documentChanges"].as_array().expect("changes");
+        let moves: Vec<_> = operations
+            .iter()
+            .filter(|op| op["kind"] == "rename")
+            .collect();
+        assert_eq!(
+            moves.len(),
+            match layout {
+                "flat" => 2,
+                "inline" => 0,
+                _ => 1,
+            }
+        );
+        assert!(
+            operations
+                .iter()
+                .take_while(|op| op["kind"].is_null())
+                .all(|op| op["textDocument"]["uri"] != project.uri("unreachable.cmps"))
+        );
+        if layout == "flat" {
+            assert_eq!(moves[0]["newUri"], project.uri("renamed.cmps"));
+        }
+        if layout != "inline" {
+            assert_eq!(
+                moves.last().expect("directory move")["newUri"],
+                project.uri("renamed")
+            );
+        }
+        client.close();
+        project.apply(&edit);
+        let renamed_root =
+            std::fs::read_to_string(project.0.join("main.cmps")).expect("renamed entry");
+        assert!(
+            renamed_root.contains("use renamed as alias")
+                && renamed_root.contains("renamed::read(); alias::read()")
+        );
+        assert_eq!(
+            std::fs::read_to_string(project.0.join("unreachable.cmps"))
+                .expect("unreachable source"),
+            "mod child; fn main() { child::read(); }"
+        );
+        let check = Client::new();
+        assert_eq!(
+            check.open(&root_uri, &renamed_root)["diagnostics"],
+            json!([]),
+            "{layout}"
+        );
+        check.close();
+    }
+}
+
+#[test]
+fn module_resource_rename_rejects_collisions_and_missing_client_support() {
+    let project = RenameProject::new();
+    let root = "mod child; fn main() { child::value(); }";
+    project.write("main.cmps", root);
+    project.write("child.cmps", "pub fn value() -> Int { 1 }");
+    project.write("occupied/mod.cmps", "");
+    let root_uri = project.uri("main.cmps");
+    let mut client = Client::new();
+    client.open(&root_uri, root);
+    let mut params = at(&root_uri, 0, 5);
+    params["newName"] = json!("occupied");
+    let error = client
+        .response("textDocument/rename", params)
+        .error
+        .expect("collision");
+    assert!(error.message.contains("already exists"));
+    client.close();
+    for (versioned, resources) in [(false, true), (true, false)] {
+        let mut client = Client::with_rename_capabilities(Value::Null, versioned, resources);
+        client.open(&root_uri, root);
+        let mut params = at(&root_uri, 0, 5);
+        params["newName"] = json!("renamed");
+        assert!(
+            client
+                .response("textDocument/rename", params)
+                .error
+                .expect("client support")
+                .message
+                .contains("documentChanges")
+        );
+        client.close();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn module_resources_can_be_renamed_with_only_a_case_change() {
+    let project = RenameProject::new();
+    let root = "mod child; fn main() { child::value(); }";
+    project.write("main.cmps", root);
+    project.write("child/mod.cmps", "pub fn value() -> Int { 1 }");
+    let root_uri = project.uri("main.cmps");
+    let mut client = Client::new();
+    client.open(&root_uri, root);
+    let mut params = at(&root_uri, 0, 5);
+    params["newName"] = json!("Child");
+    let edit = client.request("textDocument/rename", params);
+    assert_eq!(edit["documentChanges"][1]["newUri"], project.uri("Child"));
+    client.close();
+    project.apply(&edit);
+    let root = std::fs::read_to_string(project.0.join("main.cmps")).expect("updated root");
+    let client = Client::new();
+    assert_eq!(client.open(&root_uri, &root)["diagnostics"], json!([]));
+    client.close();
+}
+
+#[test]
+fn member_renames_span_only_modules_reachable_from_the_root() {
+    for (needle, new_name) in [
+        ("value: Int", "count"),
+        ("read(self)", "inspect"),
+        ("name(self)", "label"),
+    ] {
+        let project = RenameProject::new();
+        let root = "mod child; pub interface Named { fn name(self) -> String; } fn main() { let label = child::Label{value: 1}; label.value; label.read(); label.name(); let erased: Named = label; erased.name(); }";
+        let child = "use super::Named; pub class Label { pub value: Int } impl Label { pub fn read(self) -> Int { self.value } } impl Named for Label { fn name(self) -> String { \"a\" } }";
+        project.write("main.cmps", root);
+        project.write("child.cmps", child);
+        project.write("unreachable.cmps", child);
+        let root_uri = project.uri("main.cmps");
+        let child_uri = project.uri("child.cmps");
+        let mut client = Client::new();
+        assert_eq!(client.open(&root_uri, root)["diagnostics"], json!([]));
+        assert_eq!(client.open(&child_uri, child)["diagnostics"], json!([]));
+        client.diagnostics();
+        let mut params = at(
+            &child_uri,
+            0,
+            u32::try_from(child.find(needle).expect("member token")).expect("column"),
+        );
+        assert_eq!(
+            client.request("textDocument/prepareRename", params.clone())["placeholder"],
+            needle.split([':', '(']).next().expect("name")
+        );
+        params["newName"] = json!(new_name);
+        let edit = client.request("textDocument/rename", params);
+        let changes = edit["documentChanges"].as_array().expect("changes");
+        assert_eq!(changes.len(), 2);
+        assert!(
+            changes
+                .iter()
+                .all(|change| change["textDocument"]["version"] == 1)
+        );
+        assert!(
+            changes
+                .iter()
+                .all(|change| change["textDocument"]["uri"] == root_uri
+                    || change["textDocument"]["uri"] == child_uri)
+        );
+        client.close();
+        project.apply(&edit);
+        assert_eq!(
+            std::fs::read_to_string(project.0.join("unreachable.cmps")).expect("unreachable"),
+            child
+        );
+        let updated = std::fs::read_to_string(project.0.join("main.cmps")).expect("updated entry");
+        assert!(updated.contains(new_name));
+        let check = Client::new();
+        assert_eq!(
+            check.open(&root_uri, &updated)["diagnostics"],
+            json!([]),
+            "{needle}"
+        );
+        check.close();
+    }
+}
+
+#[test]
+fn resource_rename_notifications_preserve_unsaved_module_buffers() {
+    for layout in ["flat", "directory"] {
+        let project = RenameProject::new();
+        let root = "mod child; fn main() { child::value(); }";
+        let relative = if layout == "flat" {
+            "child.cmps"
+        } else {
+            "child/mod.cmps"
+        };
+        let renamed_relative = if layout == "flat" {
+            "renamed.cmps"
+        } else {
+            "renamed/mod.cmps"
+        };
+        project.write("main.cmps", root);
+        project.write(relative, "pub fn value() -> Int { 1 }");
+        let root_uri = project.uri("main.cmps");
+        let child_uri = project.uri(relative);
+        let new_uri = project.uri(renamed_relative);
+        let unsaved = "// unsaved\npub fn value() -> Int { 2 }";
+        let mut client = Client::new();
+        client.open(&root_uri, root);
+        client.open(&child_uri, unsaved);
+        client.diagnostics();
+        let mut params = at(&root_uri, 0, 5);
+        params["newName"] = json!("renamed");
+        let edit = client.request("textDocument/rename", params);
+        project.apply(&edit);
+        let updated_root =
+            std::fs::read_to_string(project.0.join("main.cmps")).expect("updated root");
+        client.notify("textDocument/didChange", json!({"textDocument": {"uri": root_uri, "version": 2}, "contentChanges": [{"text": updated_root}]}));
+        client.diagnostics();
+        client.diagnostics();
+        let moves: Vec<_> = edit["documentChanges"]
+            .as_array()
+            .expect("operations")
+            .iter()
+            .filter(|op| op["kind"] == "rename")
+            .map(|op| json!({"oldUri": op["oldUri"], "newUri": op["newUri"]}))
+            .collect();
+        client.notify("workspace/didRenameFiles", json!({"files": moves}));
+        let cleared = client.diagnostics();
+        assert_eq!(cleared["uri"], child_uri);
+        assert_eq!(cleared["diagnostics"], json!([]));
+        for _ in 0..2 {
+            assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+        }
+        let mut params = at(&new_uri, 1, 8);
+        params["newName"] = json!("count");
+        let next_edit = client.request("textDocument/rename", params);
+        let child = next_edit["documentChanges"]
+            .as_array()
+            .expect("edits")
+            .iter()
+            .find(|change| change["textDocument"]["uri"] == new_uri)
+            .expect("moved buffer");
+        assert_eq!(child["textDocument"]["version"], 1);
+        assert_eq!(child["edits"][0]["range"]["start"]["line"], 1);
+        assert!(
+            client
+                .request("textDocument/prepareRename", at(&child_uri, 1, 8))
+                .is_null()
+        );
+        client.close();
+    }
+}
+
+#[test]
+fn rename_uses_utf16_ranges_and_current_versions_with_both_edit_formats() {
+    for versioned in [false, true] {
+        let mut client = Client::with_capabilities(Value::Null, versioned);
+        let text = "// 😀\r\nlet café = 1; { let café = 2; café; }; café;";
+        client.open(URI, "let old = 1;");
+        client.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": {"uri": URI, "version": 7},
+                "contentChanges": [{"text": text}]
+            }),
+        );
+        client.diagnostics();
+        let position = at(URI, 1, 5);
+        let prepared = client.request("textDocument/prepareRename", position.clone());
+        assert_eq!(
+            prepared,
+            json!({"range": {
+            "start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 8}
+        }, "placeholder": "café"})
+        );
+        let mut params = position.clone();
+        params["newName"] = json!("renamed");
+        let edit = client.request("textDocument/rename", params.clone());
+        let edits = if versioned {
+            assert_eq!(
+                edit["documentChanges"][0]["textDocument"],
+                json!({"uri": URI, "version": 7})
+            );
+            &edit["documentChanges"][0]["edits"]
+        } else {
+            &edit["changes"][URI]
+        };
+        let edits = edits.as_array().expect("rename test setup or result");
+        assert_eq!(edits.len(), 2);
+        assert!(edits.iter().all(|edit| edit["newText"] == "renamed"));
+        assert_eq!(edits[0]["range"], prepared["range"]);
+        assert_eq!(edits[1]["range"]["start"]["character"], 39);
+        for name in ["fn", "_", "two words", ""] {
+            params["newName"] = json!(name);
+            assert_eq!(
+                client
+                    .response("textDocument/rename", params.clone())
+                    .error
+                    .expect("rename test setup or result")
+                    .code,
+                -32602
+            );
+        }
+        assert!(
+            client
+                .request("textDocument/prepareRename", at(URI, 0, 3))
+                .is_null()
+        );
+        let mut absent = at("untitled:absent", 0, 0);
+        absent["newName"] = json!("renamed");
+        assert!(client.request("textDocument/rename", absent).is_null());
+        client.close();
+    }
+}
+
+#[test]
+fn rename_linked_symbols_preserves_explicit_aliases_and_edits_closed_modules() {
+    let directory = std::env::temp_dir().join(format!(
+        "compose-lsp-rename-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("rename test setup or result")
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).expect("rename test setup or result");
+    let directory = directory
+        .canonicalize()
+        .expect("rename test setup or result");
+    let root_text =
+        "mod child; use child::{value, value as alias}; fn main() { value(); alias(); }";
+    let child_text = "pub fn value() -> Int { 1 }";
+    std::fs::write(directory.join("compose.toml"), "").expect("rename test setup or result");
+    std::fs::write(directory.join("main.cmps"), root_text).expect("rename test setup or result");
+    std::fs::write(directory.join("child.cmps"), child_text).expect("rename test setup or result");
+    let path = directory
+        .to_str()
+        .expect("rename test setup or result")
+        .replace('\\', "/");
+    let path = path
+        .strip_prefix("//?/")
+        .unwrap_or(&path)
+        .replace(' ', "%20");
+    let prefix = if cfg!(windows) { "file:///" } else { "file://" };
+    let root_uri = format!("{prefix}{path}/main.cmps");
+    let child_uri = format!("{prefix}{path}/child.cmps");
+    let mut client = Client::new();
+    assert_eq!(client.open(&root_uri, root_text)["diagnostics"], json!([]));
+    let mut params = at(
+        &root_uri,
+        0,
+        root_text
+            .rfind("value()")
+            .expect("rename test setup or result") as u32,
+    );
+    params["newName"] = json!("renamed");
+    let original = client.request("textDocument/rename", params);
+    let changes = original["documentChanges"]
+        .as_array()
+        .expect("rename test setup or result");
+    assert_eq!(changes.len(), 2);
+    let root = changes
+        .iter()
+        .find(|edit| edit["textDocument"]["uri"] == root_uri)
+        .expect("rename test setup or result");
+    let child = changes
+        .iter()
+        .find(|edit| edit["textDocument"]["uri"] == child_uri)
+        .expect("rename test setup or result");
+    assert_eq!(root["textDocument"]["version"], 1);
+    assert!(child["textDocument"]["version"].is_null());
+    assert_eq!(
+        root["edits"]
+            .as_array()
+            .expect("rename test setup or result")
+            .len(),
+        3
+    );
+    assert_eq!(
+        child["edits"]
+            .as_array()
+            .expect("rename test setup or result")
+            .len(),
+        1
+    );
+    let mut params = at(
+        &root_uri,
+        0,
+        root_text
+            .rfind("alias()")
+            .expect("rename test setup or result") as u32,
+    );
+    params["newName"] = json!("other_alias");
+    let alias = client.request("textDocument/rename", params);
+    assert_eq!(
+        alias["documentChanges"]
+            .as_array()
+            .expect("rename test setup or result")
+            .len(),
+        1
+    );
+    assert_eq!(
+        alias["documentChanges"][0]["edits"]
+            .as_array()
+            .expect("rename test setup or result")
+            .len(),
+        2
+    );
+    // Renaming from an unsaved imported buffer must also include the entry file.
+    let unsaved = "// unsaved\n\npub fn value() -> Int { 2 }";
+    assert_eq!(client.open(&child_uri, unsaved)["diagnostics"], json!([]));
+    client.diagnostics();
+    let mut params = at(&child_uri, 2, 8);
+    params["newName"] = json!("renamed");
+    let from_child = client.request("textDocument/rename", params);
+    let changes = from_child["documentChanges"]
+        .as_array()
+        .expect("rename test setup or result");
+    let child = changes
+        .iter()
+        .find(|edit| edit["textDocument"]["uri"] == child_uri)
+        .expect("rename test setup or result");
+    assert_eq!(changes.len(), 2);
+    assert_eq!(child["textDocument"]["version"], 1);
+    assert_eq!(
+        child["edits"][0]["range"]["start"],
+        json!({"line": 2, "character": 7})
+    );
+    assert!(
+        client
+            .request("textDocument/prepareRename", at(&root_uri, 0, 4))
+            .is_object()
+    );
+    client.close();
+    std::fs::remove_dir_all(directory).expect("rename test setup or result");
 }
 
 #[test]

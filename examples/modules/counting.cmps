@@ -8,5 +8,7 @@ impl Counter {
 fn seed() -> Int { 7 }
 
 pub mod detail {
-    pub fn read() -> Int { super::seed() }
+    use super::{seed};
+    
+    pub fn read() -> Int { seed() }
 }

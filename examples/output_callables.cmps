@@ -21,4 +21,5 @@ fn main() {
     emit(1, "two", suffix: "done");
     show(Label { text: "hello" });
     assert(true, message: "checked assertions are ordinary calls");
+    abort("I give up");
 }

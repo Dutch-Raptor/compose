@@ -19,13 +19,19 @@ impl PartialEq<Int> for Label {
     fn eq(self, other: Int) -> Bool { self.number == other }
 }
 
-fn convert<T, U>(value: T) -> U where T: concrete Into<U> { value.into() }
+fn convert_with_into<T, U>(value: T) -> U where T: Into<U> { value.into() }
+fn convert_with_from<T, U>(value: T) -> U where U: From<T> { U::from(value) }
 
 fn main() {
-    let label: Label = convert(42);
+    let label: Label = convert_with_into(42);
+
+    let intoLabel: Into<Label> = 42;
+    let label2: Label = convert_with_into(42);
+
     let named: Named = label;
     println(named.name(), named.ready());
-    println(label == 42, label != 42);
+
+    println("label == 42:", label == 42, "label != 42:", label != 42);
     let alias: Label = label.into();
     alias.number = 7;
     println(label.number);
