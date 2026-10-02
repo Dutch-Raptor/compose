@@ -44,6 +44,45 @@ impl Eval for ast::Binary<'_> {
         let r = self.rhs();
         let rhs = r.eval(vm)?;
 
+        if matches!(self.op(), BinOp::Eq | BinOp::Neq) {
+            if let Some(evidence) = vm.dispatch_evidence(self.span()) {
+                let callee = vm.selected_member(&evidence, "eq", self.span())?;
+                let func = callee
+                    .cast::<compose_library::foundations::types::Func>()
+                    .at(self.span())?;
+                let result = func.call(
+                    &mut **vm,
+                    compose_library::foundations::args::Args::new(
+                        self.span(),
+                        [lhs.value, rhs.value],
+                    ),
+                )?;
+                let Value::Bool(equal) = result else {
+                    bail!(self.span(), "equality implementation must return Bool");
+                };
+                return Ok(Value::Bool(if self.op() == BinOp::Neq {
+                    !equal
+                } else {
+                    equal
+                })
+                .mutable());
+            }
+            // The legacy unchecked evaluator still supports intrinsic primitive comparisons.
+            // Source classes always require the checked interface witness above.
+            if !matches!(
+                (&lhs.value, &rhs.value),
+                (Value::Int(_), Value::Int(_))
+                    | (Value::Bool(_), Value::Bool(_))
+                    | (Value::Str(_), Value::Str(_))
+                    | (Value::Unit(_), Value::Unit(_))
+            ) {
+                bail!(
+                    self.span(),
+                    "equality requires checked PartialEq<Rhs> evidence"
+                );
+            }
+        }
+
         Ok(op(&lhs.value, &rhs.value, &vm.heap)
             .at(self.span())?
             .mutable())

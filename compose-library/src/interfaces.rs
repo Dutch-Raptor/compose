@@ -144,7 +144,10 @@ impl Library {
             ));
         }
         let owner = owner.split("::").next().unwrap_or(owner);
-        let owns = |ty: &T| matches!(ty,T::App(name,_) if self.type_owners.get(name).is_some_and(|o| o == owner));
+        let owns = |ty: &T| {
+            matches!(ty,T::App(name,_) if self.type_owners.get(name).is_some_and(|o| o == owner))
+                || (owner == "compose_core" && matches!(ty, T::Int | T::Bool | T::Str | T::Unit))
+        };
         let mut slots = vec![&implementation.target];
         slots.extend(arguments);
         let local = slots.iter().position(|ty| owns(ty));
@@ -344,7 +347,7 @@ mod tests {
             matches!(&errors[0].kind,DeclarationErrorKind::InvalidCallable(message) if message.contains("missing native adapter"))
         );
         assert_eq!(library.type_info.implementations().len(), before);
-        assert_eq!(library.implementation_scopes.len(), 2);
+        assert_eq!(library.implementation_scopes.len(), 6);
     }
 }
 
@@ -529,4 +532,98 @@ pub(crate) fn install_conversions(library: &mut Library) {
             into,
         )
         .expect("checked blanket conversion");
+}
+
+fn primitive_equality(_vm: &mut dyn crate::Vm, args: &mut Args) -> crate::SourceResult<Value> {
+    let left: Value = args.expect("self")?;
+    let right: Value = args.expect("other")?;
+    args.clone().finish()?;
+    let equal = match (left, right) {
+        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Str(a), Value::Str(b)) => a == b,
+        (Value::Unit(_), Value::Unit(_)) => true,
+        _ => bail!(
+            args.span,
+            "primitive equality adapter received values outside its checked signature"
+        ),
+    };
+    Ok(Value::Bool(equal))
+}
+
+fn equality_signature<N: crate::foundations::types::NativeType>() -> Option<CallableSignature> {
+    let ty = N::type_expression(&N::definition());
+    Some(CallableSignature::new(
+        vec![],
+        vec![
+            FunctionParameter::positional(ty.clone()),
+            FunctionParameter::positional(ty),
+        ],
+        T::Bool,
+    ))
+}
+
+fn unit_equality_signature() -> Option<CallableSignature> {
+    Some(CallableSignature::new(
+        vec![],
+        vec![
+            FunctionParameter::positional(T::Unit),
+            FunctionParameter::positional(T::Unit),
+        ],
+        T::Bool,
+    ))
+}
+
+pub(crate) fn install_equality(library: &mut Library) {
+    let identity = compose_typeinfo::semantic::partial_eq_identity();
+    library
+        .type_owners
+        .insert(identity.clone(), "compose_core".into());
+    library
+        .global
+        .scope_mut()
+        .define("PartialEq", Type::class("PartialEq".into(), vec![]));
+    for (ty, signature) in [
+        (
+            T::Int,
+            equality_signature::<i64> as fn() -> Option<CallableSignature>,
+        ),
+        (
+            T::Bool,
+            equality_signature::<bool> as fn() -> Option<CallableSignature>,
+        ),
+        (
+            T::Str,
+            equality_signature::<crate::foundations::types::Str>
+                as fn() -> Option<CallableSignature>,
+        ),
+        (
+            T::Unit,
+            unit_equality_signature as fn() -> Option<CallableSignature>,
+        ),
+    ] {
+        let data = Box::leak(Box::new(NativeFuncData {
+            name: "eq",
+            fn_type: FuncType::Method,
+            scope: LazyLock::new(|| Box::leak(Box::new(Scope::new_lexical()))),
+            signature: LazyLock::new(signature),
+            closure: primitive_equality,
+        }));
+        let mut scope = Scope::new_lexical();
+        scope.bind(
+            "eq".into(),
+            Binding::new(Func::from(&*data), compose_syntax::Span::detached()),
+        );
+        library
+            .register_native_implementation(
+                "compose_core",
+                InterfaceImplementation {
+                    target: ty.clone(),
+                    interface: T::App(identity.clone(), vec![ty]),
+                    bounds: vec![],
+                },
+                scope,
+            )
+            .expect("checked primitive equality");
+    }
 }

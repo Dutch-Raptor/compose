@@ -73,6 +73,9 @@ impl Default for Library {
             type_info,
         };
         interfaces::install_conversions(&mut library);
+        interfaces::install_equality(&mut library);
+        let standard = Module::new("std", library.global.scope().clone());
+        library.global.scope_mut().define("std", standard);
         library
     }
 }

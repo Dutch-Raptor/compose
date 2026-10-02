@@ -1723,6 +1723,26 @@ impl<'a, 'b> Body<'a, 'b> {
             Expr::Binary(binary) => {
                 let lhs = self.expr(binary.lhs());
                 let rhs = self.expr(binary.rhs());
+                if matches!(binary.op(), BinOp::Eq | BinOp::Neq) {
+                    let identity = compose_typeinfo::semantic::partial_eq_identity();
+                    if let (Some(left), Some(right)) = (lhs.type_for_check(), rhs.type_for_check())
+                    {
+                        self.solver.require_bound(
+                            left.clone(),
+                            Ty::App(identity.clone(), vec![right.clone()]),
+                            compose_typeinfo::EvidenceMode::Dynamic,
+                            origin,
+                        );
+                        self.file
+                            .operator_dispatch
+                            .insert(self.file.id(span), identity);
+                    }
+                    return if lhs.completes_normally() && rhs.completes_normally() {
+                        Completion::Value(Ty::Bool)
+                    } else {
+                        Completion::UnreachableValue(Ty::Bool)
+                    };
+                }
                 let expected = match binary.op() {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => Ty::Int,
                     BinOp::And | BinOp::Or => Ty::Bool,

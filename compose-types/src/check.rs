@@ -118,6 +118,7 @@ pub(crate) struct SourceClass {
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
+    pub(crate) operator_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
     pub(crate) method_owners: BTreeMap<SymbolId, DeclaredType>,
     implementation_sources: BTreeMap<Span, usize>,
     member_public: BTreeMap<SymbolId, bool>,
@@ -1257,6 +1258,7 @@ fn check_sources(
         None => resolver.resolve(),
     };
     let mut checker = Checker {
+        operator_dispatch: BTreeMap::new(),
         method_owners: BTreeMap::new(),
         implementation_sources: BTreeMap::new(),
         member_public: BTreeMap::new(),
@@ -1485,7 +1487,7 @@ fn check_sources(
         );
     }
     let signatures = checker.signatures;
-    let interface_dispatch = checker
+    let mut interface_dispatch: BTreeMap<_, _> = checker
         .members
         .iter()
         .filter_map(|(expr, symbol)| {
@@ -1502,6 +1504,7 @@ fn check_sources(
                 .then(|| (*expr, interface.clone()))
         })
         .collect();
+    interface_dispatch.extend(checker.operator_dispatch);
     let members = checker.members;
     let member_types = checker.member_types;
     let warnings = checker.warnings;

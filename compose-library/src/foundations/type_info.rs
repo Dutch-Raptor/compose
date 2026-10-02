@@ -32,6 +32,17 @@ pub trait NativeInterface {
 pub fn standard_type_info() -> TypeInfoRegistry {
     let mut registry = TypeInfoBuilder::new();
     crate::interfaces::add_conversion_declarations(&mut registry);
+    let equality = compose_typeinfo::semantic::partial_eq_definition();
+    let application = DeclaredType::App(
+        equality.identity.clone(),
+        equality
+            .parameters
+            .iter()
+            .copied()
+            .map(DeclaredType::Param)
+            .collect(),
+    );
+    registry.add_type("PartialEq", equality, application);
     let definition = VecValue::definition();
     let ty = DeclaredType::App(
         definition.identity.clone(),

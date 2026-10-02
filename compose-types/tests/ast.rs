@@ -868,3 +868,21 @@ fn returning_collection_operands_do_not_invent_missing_element_types() {
     assert_valid("fn f() -> Int { [{ return 1; }] }");
     assert_valid("fn f() -> Int { for (x in { return 1; }) { let y: Bool = x; } }");
 }
+
+#[test]
+fn equality_requires_directional_core_partial_eq_evidence() {
+    assert_valid(
+        "class Label {} impl PartialEq<Int> for Label { fn eq(self,other:Int) -> Bool { true } } let x = Label{} == 1;",
+    );
+    for source in [
+        "class Label {} let x = Label{} == Label{};",
+        "class Label {} impl PartialEq<Int> for Label { fn eq(self,other:Int) -> Bool { true } } let x = 1 == Label{};",
+        "let x = 1 == true;",
+        "interface PartialEq<T> { fn eq(self,other:T) -> Bool; } class Label {} impl PartialEq<Int> for Label { fn eq(self,other:Int) -> Bool { true } } let x = Label{} == 1;",
+    ] {
+        assert!(
+            !check_file(&TestWorld::new(source)).unwrap().is_valid(),
+            "{source}"
+        );
+    }
+}

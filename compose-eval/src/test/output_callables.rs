@@ -286,3 +286,22 @@ fn applied_interface_dispatch_preserves_arguments_through_erasure() {
         .assert_no_errors()
         .assert_stdout("true false\ntrue false\n");
 }
+
+#[test]
+fn equality_uses_directional_applied_contract_and_negates_the_same_method() {
+    let source = r#"
+        class Label { number:Int }
+        impl PartialEq<Int> for Label { fn eq(self,other:Int) -> Bool { self.number == other } }
+        fn equal<T,U>(left:T,right:U) -> Bool where T: PartialEq<U> { left == right }
+        let label = Label {number:4};
+        println(label == 4, label != 4, equal(label,3));
+        println(1 == 1, true != false, "a" == "b", () == ());
+        let erased:PartialEq<Int> = label;
+        println(erased == 4);
+    "#;
+    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
+    eval_code(source)
+        .assert_no_errors()
+        .assert_stdout("true false false\ntrue true false true\ntrue\n");
+}

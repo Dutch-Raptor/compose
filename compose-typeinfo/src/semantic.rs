@@ -563,6 +563,47 @@ pub fn display_identity() -> TypeName {
     ID.clone()
 }
 
+/// Fixed language identity used by == and !=, independent of lexical imports.
+pub fn partial_eq_identity() -> TypeName {
+    static ID: std::sync::LazyLock<TypeName> =
+        std::sync::LazyLock::new(|| TypeName::new("PartialEq"));
+    ID.clone()
+}
+
+pub fn partial_eq_definition() -> TypeDefinition {
+    static SELF: std::sync::LazyLock<SymbolId> = std::sync::LazyLock::new(SymbolId::fresh);
+    static RHS: std::sync::LazyLock<SymbolId> = std::sync::LazyLock::new(SymbolId::fresh);
+    let application = DeclaredType::App(partial_eq_identity(), vec![DeclaredType::Param(*RHS)]);
+    let self_type = DeclaredType::Param(*SELF);
+    TypeDefinition {
+        identity: partial_eq_identity(),
+        parameters: vec![*RHS],
+        kind: DefinitionKind::Interface,
+        methods: vec![MethodDefinition {
+            name: "eq".into(),
+            receiver: Receiver::Shared,
+            signature: CallableSignature {
+                type_parameters: vec![
+                    GenericParameter {
+                        id: *SELF,
+                        name: "Self".into(),
+                    },
+                    GenericParameter {
+                        id: *RHS,
+                        name: "Rhs".into(),
+                    },
+                ],
+                parameters: vec![
+                    FunctionParameter::positional(self_type.clone()),
+                    FunctionParameter::positional(DeclaredType::Param(*RHS)),
+                ],
+                result: DeclaredType::Bool,
+                bounds: vec![(self_type, application, EvidenceMode::Dynamic)],
+            },
+        }],
+    }
+}
+
 /// The access required to invoke a declared member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Receiver {
