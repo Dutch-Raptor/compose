@@ -211,6 +211,7 @@ impl<'a, 'b> Body<'a, 'b> {
             let declared =
                 self.file
                     .annotation_with_self(annotation, &self.generics, self.self_type.as_ref());
+            self.file.warn_existential(&declared, annotation.span());
             let lowered = declared.lower(&mut self.solver, &owner, &BTreeMap::new());
             (lowered, Some(declared))
         }

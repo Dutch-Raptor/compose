@@ -304,6 +304,23 @@ use compose_library::World;
 pub type SourceResult<T> = Result<T, EcoVec<SourceDiagnostic>>;
 pub type StrResult<T> = Result<T, EcoString>;
 
+/// Presentation policy for advisory diagnostics. Errors are never suppressed.
+#[derive(Debug, Clone, Default)]
+pub struct DiagnosticPolicy {
+    pub suppressed_warnings: Vec<String>,
+}
+
+impl DiagnosticPolicy {
+    pub fn allows(&self, diagnostic: &SourceDiagnostic) -> bool {
+        diagnostic.severity != Severity::Warning
+            || !diagnostic.code.is_some_and(|code| {
+                self.suppressed_warnings
+                    .iter()
+                    .any(|suppressed| suppressed == code.code)
+            })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceDiagnostic {
     pub severity: Severity,

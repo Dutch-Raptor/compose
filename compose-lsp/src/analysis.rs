@@ -60,6 +60,97 @@ pub(crate) struct Document {
 }
 
 impl Document {
+    pub(crate) fn completion(&self, position: Position) -> Vec<lsp_types::CompletionItem> {
+        use compose_syntax::ast::{AstNode, FnItem};
+        use compose_typeinfo::EvidenceMode;
+        let Some(report) = &self.report else {
+            return vec![];
+        };
+        let Some(cursor) = positions::offset(&self.text, position) else {
+            return vec![];
+        };
+        let prefix = &self.text[..cursor];
+        let Some(dot) = prefix.rfind('.') else {
+            return vec![];
+        };
+        let member_prefix = &prefix[dot + 1..];
+        if !member_prefix
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || ch == '_')
+        {
+            return vec![];
+        }
+        let receiver = report
+            .bodies
+            .values()
+            .flat_map(|body| &body.expression_types)
+            .filter_map(|(expr, ty)| {
+                let span = report.expression_ids.get_span(*expr)?;
+                let range = span.range()?;
+                (span.id() == Some(self.source.id()) && range.end == dot).then_some((
+                    range.len(),
+                    ty,
+                    span,
+                ))
+            })
+            .min_by_key(|(len, _, _)| *len)
+            .map(|(_, ty, span)| (ty, span));
+        let Some((receiver, receiver_span)) = receiver else {
+            return vec![];
+        };
+        let mut bounds = Vec::new();
+        fn enclosing_bounds(
+            node: &compose_syntax::SyntaxNode,
+            cursor: usize,
+            report: &FileCheckResult,
+            bounds: &mut Vec<(DeclaredType, DeclaredType, EvidenceMode)>,
+        ) {
+            if !node
+                .span()
+                .range()
+                .is_some_and(|range| range.start <= cursor && cursor <= range.end)
+            {
+                return;
+            }
+            if let Some(item) = node.cast::<FnItem<'_>>() {
+                if let Some(symbol) = item
+                    .try_name()
+                    .and_then(|name| report.expression_ids.get_expr_id(name.span()))
+                    .and_then(|expr| report.resolution.expr_to_symbol.get(&expr))
+                    .and_then(|symbol| report.signatures.get(symbol))
+                {
+                    bounds.extend(symbol.bounds.clone());
+                }
+            }
+            for child in node.children() {
+                enclosing_bounds(child, cursor, report, bounds);
+            }
+        }
+        enclosing_bounds(self.source.root_node(), cursor, report, &mut bounds);
+        let mut items = std::collections::BTreeMap::new();
+        for member in report.receiver_members(receiver, &bounds, receiver_span) {
+            if !member.name.starts_with(member_prefix) {
+                continue;
+            }
+            let concrete_method = report.is_concrete_member(member);
+            let documentation = report
+                .resolution
+                .symbol_table
+                .get(member.symbol)
+                .and_then(|symbol| symbol.documentation.as_ref())
+                .map(|docs| lsp_types::Documentation::String(docs.to_string()));
+            items
+                .entry(member.name.clone())
+                .or_insert_with(|| lsp_types::CompletionItem {
+                    label: member.name.clone(),
+                    kind: Some(lsp_types::CompletionItemKind::METHOD),
+                    detail: Some(if concrete_method { "concrete fn" } else { "fn" }.into()),
+                    documentation,
+                    ..lsp_types::CompletionItem::default()
+                });
+        }
+        items.into_values().collect()
+    }
     pub(crate) fn new(uri: Uri, version: i32, text: String, library: &Library) -> FileResult<Self> {
         // URIs are opaque identities. This also supports unsaved/untitled documents,
         // avoids platform-specific URI-to-path conversion, and never reads disk.
@@ -250,9 +341,39 @@ impl Document {
             let symbol = symbols.get(symbol_id)?;
             let canonical = symbols.canonical(symbol_id);
             let value = if let Some(signature) = report.signatures.get(&canonical) {
+                let own_self =
+                    signature
+                        .bounds
+                        .iter()
+                        .find_map(|(subject, interface, mode)| match (subject, interface) {
+                            (DeclaredType::Param(parameter), DeclaredType::App(identity, _))
+                                if report.interface_self.get(identity) == Some(parameter) =>
+                            {
+                                Some((*parameter, *mode))
+                            }
+                            _ => None,
+                        });
+                struct Names<'a> {
+                    symbols: &'a compose_resolve::symbol::SymbolTable,
+                    self_parameter: Option<SymbolId>,
+                }
+                impl compose_typeinfo::SymbolNames for Names<'_> {
+                    fn symbol_name(&self, id: SymbolId) -> Option<&str> {
+                        if Some(id) == self.self_parameter {
+                            Some("Self")
+                        } else {
+                            self.symbols.get(id).map(|symbol| symbol.name.as_str())
+                        }
+                    }
+                }
+                let names = Names {
+                    symbols,
+                    self_parameter: own_self.map(|(parameter, _)| parameter),
+                };
                 let generics: Vec<_> = signature
                     .type_parameters
                     .iter()
+                    .filter(|id| Some(**id) != names.self_parameter)
                     .filter_map(|id| symbols.get(*id).map(|s| s.name.as_str()))
                     .collect();
                 let generics = if generics.is_empty() {
@@ -264,10 +385,23 @@ impl Document {
                     signature.parameters.clone(),
                     Box::new(signature.result.clone()),
                 );
+                let bounds: Vec<_> = signature.bounds.iter().filter(|(subject,_,_)| !matches!(subject,DeclaredType::Param(id) if Some(*id) == names.self_parameter)).map(|(subject,interface,mode)| format!("{}: {}{}",subject.display_with_symbols(Some(&names)),if *mode == compose_typeinfo::EvidenceMode::Concrete {"concrete "} else {""},interface.display_with_symbols(Some(&names)))).collect();
                 format!(
-                    "{}{generics}: {}",
+                    "{}{}{generics}: {}{}",
+                    if own_self
+                        .is_some_and(|(_, mode)| mode == compose_typeinfo::EvidenceMode::Concrete)
+                    {
+                        "concrete fn "
+                    } else {
+                        ""
+                    },
                     symbol.name,
-                    ty.display_with_symbols(Some(symbols))
+                    ty.display_with_symbols(Some(&names)),
+                    if bounds.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" where {}", bounds.join(", "))
+                    },
                 )
             } else if let Some(ty) = report.bodies.values().find_map(|body| {
                 body.expression_types
@@ -293,11 +427,58 @@ impl Document {
                 };
                 format!("{kind} {}", symbol.name)
             };
-            (
-                report.expression_ids.get_span(expr)?,
-                value,
-                symbol.documentation.as_deref(),
-            )
+            let span = report.expression_ids.get_span(expr)?;
+            let mut documentation = symbol.documentation.as_deref().map(str::to_owned);
+            if let Some(member) = report
+                .declared_members
+                .iter()
+                .find(|member| member.symbol == canonical)
+            {
+                let evidence = report
+                    .bodies
+                    .values()
+                    .flat_map(|body| &body.evidence)
+                    .filter_map(|(use_expr, evidence)| {
+                        let use_span = report.expression_ids.get_span(*use_expr)?;
+                        let use_range = use_span.range()?;
+                        let range = span.range()?;
+                        if use_span.id() != span.id()
+                            || use_range.start > range.start
+                            || use_range.end < range.end
+                        {
+                            return None;
+                        }
+                        let implementation = evidence.iter().find_map(|evidence| {
+                            let interface = match (&member.owner, &evidence.interface) {
+                                (
+                                    DeclaredType::App(owner, _),
+                                    compose_types::Type::App(selected, _),
+                                ) if owner == selected => true,
+                                _ => false,
+                            };
+                            interface.then_some(evidence.implementation).flatten()
+                        })?;
+                        Some((use_range.len(), implementation))
+                    })
+                    .min_by_key(|(len, _)| *len)
+                    .map(|(_, implementation)| implementation);
+                if let Some(implementation_docs) = evidence
+                    .and_then(|index| {
+                        report
+                            .implementation_members
+                            .get(&(index, member.name.clone()))
+                    })
+                    .and_then(|symbol| symbols.get(*symbol))
+                    .and_then(|symbol| symbol.documentation.as_deref())
+                {
+                    documentation = Some(format!(
+                        "{}{}Implementation:\n\n{implementation_docs}",
+                        documentation.as_deref().unwrap_or(""),
+                        if documentation.is_some() { "\n\n" } else { "" }
+                    ));
+                }
+            }
+            (span, value, documentation)
         } else {
             let byte = positions::offset(&self.text, position)?;
             // Literals have no symbol identity. Match their precise expression span,
@@ -474,6 +655,70 @@ mod tests {
             &Library::default(),
         )
         .expect("analysis")
+    }
+
+    #[test]
+    fn completions_distinguish_dynamic_and_concrete_interface_bounds() {
+        let contract = "interface Named { fn name(self) -> String; concrete fn same(self,other:Self) -> Bool; } ";
+        for (body, expected) in [
+            (
+                "fn inspect<T>(x:T) where T: Named { x.name(); }",
+                vec!["into", "name"],
+            ),
+            (
+                "fn inspect<T>(x:T) where T: concrete Named { x.name(); }",
+                vec!["into", "name", "same"],
+            ),
+            ("fn inspect(x:Named) { x.name(); }", vec!["into", "name"]),
+        ] {
+            let text = format!("{contract}{body}");
+            let cursor = text.rfind("x.name").unwrap() + 2;
+            let document = document(&text);
+            let items = document.completion(positions::position(&text, cursor).unwrap());
+            let names: Vec<_> = items.iter().map(|item| item.label.as_str()).collect();
+            assert_eq!(names, expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn hover_explains_concrete_contract_and_bound() {
+        let text = "interface Named { concrete fn same(self,other:Self) -> Bool; } fn inspect<T>(x:T) where T: concrete Named {}";
+        let document = document(text);
+        let hover = document
+            .hover(positions::position(text, text.find("same").unwrap()).unwrap())
+            .unwrap();
+        let value = serde_json::to_string(&hover).unwrap();
+        assert!(
+            value.contains("concrete fn same") && value.contains("Self"),
+            "{value}"
+        );
+        let hover = document
+            .hover(positions::position(text, text.find("inspect").unwrap()).unwrap())
+            .unwrap();
+        let value = serde_json::to_string(&hover).unwrap();
+        assert!(value.contains("where T: concrete Named"), "{value}");
+    }
+
+    #[test]
+    fn implementation_documentation_requires_a_statically_selected_witness() {
+        let text = "interface Named {\n/// The name contract.\nfn name(self) -> String;\n}\nclass Label {}\nimpl Named for Label {\n/// Label-specific documentation.\nfn name(self) -> String { \"label\" }\n}\nlet label = Label{}; label.name(); let erased:Named = label; erased.name();";
+        let document = document(text);
+        let direct = document
+            .hover(positions::position(text, text.find("label.name").unwrap() + 6).unwrap())
+            .unwrap();
+        let direct = serde_json::to_string(&direct).unwrap();
+        assert!(
+            direct.contains("name contract") && direct.contains("Label-specific"),
+            "{direct}"
+        );
+        let erased = document
+            .hover(positions::position(text, text.find("erased.name").unwrap() + 7).unwrap())
+            .unwrap();
+        let erased = serde_json::to_string(&erased).unwrap();
+        assert!(
+            erased.contains("name contract") && !erased.contains("Label-specific"),
+            "{erased}"
+        );
     }
 
     #[test]

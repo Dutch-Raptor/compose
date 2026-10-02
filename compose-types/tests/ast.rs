@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 struct TestWorld {
     source: Source,
     library: Library,
+    policy: compose_library::diag::DiagnosticPolicy,
 }
 
 impl TestWorld {
@@ -14,10 +15,14 @@ impl TestWorld {
         Self {
             source: Source::new(FileId::fake("check.cmps"), text.to_owned()),
             library: Library::default(),
+            policy: Default::default(),
         }
     }
 }
 impl World for TestWorld {
+    fn diagnostic_policy(&self) -> compose_library::diag::DiagnosticPolicy {
+        self.policy.clone()
+    }
     fn entry_point(&self) -> FileId {
         self.source.id()
     }
@@ -899,4 +904,35 @@ fn interface_parameter_bounds_are_required_without_calling_members() {
         let report = check_file(&TestWorld::new(source)).unwrap();
         assert!(!report.is_valid(), "{source}");
     }
+}
+
+#[test]
+fn empty_existential_advisory_is_suppressible_and_concrete_bounds_are_quiet() {
+    let source = "interface Factory { concrete fn make() -> Self; } fn accept(x:Factory) {}";
+    let mut world = TestWorld::new(source);
+    let report = check_file(&world).unwrap();
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.code.is_some_and(|code| code.code == "W0002"))
+    );
+    world.policy.suppressed_warnings.push("W0002".into());
+    assert!(check_file(&world).unwrap().warnings.is_empty());
+    let report = check(
+        "interface Named { fn name(self) -> String; } fn accept<T>(x:T) where T: concrete Named {}",
+    );
+    assert!(report.warnings.is_empty());
+}
+
+#[test]
+fn language_core_survives_a_replacement_standard_library() {
+    let mut world = TestWorld::new(
+        "let equal = 1 == 1; interface HasName { fn name(self) -> String; } fn accept<T>(x:T) where T: Display {}",
+    );
+    world.library = Library::empty();
+    assert!(check_file(&world).unwrap().is_valid());
+    world.source = Source::new(world.source.id(), "let equal = 1.into();".into());
+    assert!(!check_file(&world).unwrap().is_valid());
 }

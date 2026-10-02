@@ -16,5 +16,5 @@ pub use storage::{DiagnosticId, TyVarId};
 mod body;
 mod check;
 mod declared;
-pub use check::{CheckDiagnostic, FileCheckResult, check_file, check_program};
+pub use check::{CheckDiagnostic, FileCheckResult, Member, check_file, check_program};
 pub use declared::{DeclaredSignature, DeclaredType};

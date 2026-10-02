@@ -396,6 +396,7 @@ dependencies = [
  "compose-project",
  "compose-resolve",
  "compose-syntax",
+ "compose-typeinfo",
  "compose-types",
  "lsp-server",
  "lsp-types",

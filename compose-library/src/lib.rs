@@ -111,12 +111,64 @@ impl Library {
     }
 
     pub fn empty() -> Self {
-        Self {
+        let mut registry = compose_typeinfo::TypeInfoBuilder::new();
+        let equality = compose_typeinfo::semantic::partial_eq_definition();
+        let application = compose_typeinfo::semantic::DeclaredType::App(
+            equality.identity.clone(),
+            equality
+                .parameters
+                .iter()
+                .copied()
+                .map(compose_typeinfo::semantic::DeclaredType::Param)
+                .collect(),
+        );
+        registry.add_type("PartialEq", equality, application);
+        let display = compose_typeinfo::semantic::display_identity();
+        let display_type = compose_typeinfo::semantic::DeclaredType::App(display.clone(), vec![]);
+        registry.add_type(
+            "Display",
+            compose_typeinfo::TypeDefinition {
+                identity: display,
+                parameters: vec![],
+                kind: compose_typeinfo::DefinitionKind::Interface,
+                methods: vec![compose_typeinfo::MethodDefinition {
+                    name: "display".into(),
+                    receiver: compose_typeinfo::Receiver::Shared,
+                    signature: compose_typeinfo::CallableSignature::new(
+                        vec![],
+                        vec![compose_typeinfo::FunctionParameter::positional(
+                            display_type.clone(),
+                        )],
+                        compose_typeinfo::semantic::DeclaredType::Str,
+                    ),
+                }],
+            },
+            display_type.clone(),
+        );
+        for target in [
+            compose_typeinfo::semantic::DeclaredType::Int,
+            compose_typeinfo::semantic::DeclaredType::Bool,
+            compose_typeinfo::semantic::DeclaredType::Str,
+            compose_typeinfo::semantic::DeclaredType::Unit,
+        ] {
+            registry.add_implementation(compose_typeinfo::InterfaceImplementation {
+                target,
+                interface: display_type.clone(),
+                bounds: vec![],
+            });
+        }
+        let mut library = Self {
             implementation_scopes: Default::default(),
             type_owners: Default::default(),
             global: Module::new("std", Scope::new_lexical()),
-            type_info: TypeInfoRegistry::default(),
-        }
+            type_info: registry.finish().expect("core interface declarations"),
+        };
+        library
+            .global
+            .scope_mut()
+            .define("Display", Type::class("Display".into(), vec![]));
+        interfaces::install_equality(&mut library);
+        library
     }
 }
 

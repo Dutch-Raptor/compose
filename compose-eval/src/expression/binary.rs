@@ -32,9 +32,11 @@ impl Eval for ast::Binary<'_> {
         // we make sure to run in a flow scope that last at least as long
         // as this entire binary expression
         let vm = &mut vm.in_flow_scope_guard();
+        let vm = &mut vm.temp_root_guard();
 
         let l = self.lhs();
         let lhs = l.eval(vm)?;
+        vm.track_tmp_root(&lhs.value);
 
         // make sure we dont evaluate rhs when short-circuiting
         if self.op().short_circuits(&lhs.value) {
@@ -43,10 +45,12 @@ impl Eval for ast::Binary<'_> {
 
         let r = self.rhs();
         let rhs = r.eval(vm)?;
+        vm.track_tmp_root(&rhs.value);
 
         if matches!(self.op(), BinOp::Eq | BinOp::Neq) {
             if let Some(evidence) = vm.dispatch_evidence(self.span()) {
                 let callee = vm.selected_member(&evidence, "eq", self.span())?;
+                vm.track_tmp_root(&callee);
                 let func = callee
                     .cast::<compose_library::foundations::types::Func>()
                     .at(self.span())?;

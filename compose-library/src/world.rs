@@ -21,6 +21,10 @@ This trait allows Compose to be embedded in different environments
 filesystem or I/O behaviour.
 */
 pub trait World {
+    /// Configure suppression of advisory diagnostic codes for this compilation.
+    fn diagnostic_policy(&self) -> crate::diag::DiagnosticPolicy {
+        crate::diag::DiagnosticPolicy::default()
+    }
     /// Returns the [`FileId`] of the entrypoint of the program.
     fn entry_point(&self) -> FileId;
 

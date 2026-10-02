@@ -36,6 +36,11 @@ impl CheckDiagnostic {
 
 /// Partial semantic output remains available even when the file has errors.
 pub struct FileCheckResult {
+    /// Source overrides available for documentation when checking selected an implementation.
+    pub implementation_members: BTreeMap<(usize, String), SymbolId>,
+    prelude_interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
+    /// Member declarations, including their owning contract and receiver kind.
+    pub declared_members: Vec<Member>,
     pub interface_self: std::collections::HashMap<compose_typeinfo::TypeName, SymbolId>,
     pub type_templates: BTreeMap<SymbolId, DeclaredType>,
     pub implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
@@ -62,6 +67,78 @@ pub struct FileCheckResult {
 }
 
 impl FileCheckResult {
+    /// Discover callable receiver members using the same declaration visibility as checking.
+    pub fn receiver_members(
+        &self,
+        receiver: &crate::Type,
+        bounds: &[(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)],
+        span: Span,
+    ) -> Vec<&Member> {
+        use crate::declared::LowerDeclared;
+        let Some(expression) = self.expression_ids.get_expr_id(span) else {
+            return vec![];
+        };
+        let origin = Origin::new(expression, span, OriginKind::Annotation);
+        let mut solver = crate::TypeResolver::new();
+        let interfaces = self
+            .interface_self
+            .keys()
+            .cloned()
+            .chain(self.prelude_interfaces.iter().cloned())
+            .collect();
+        solver.interfaces(interfaces, self.implementations.clone());
+        for (subject, interface, mode) in bounds {
+            let subject = subject.lower(&mut solver, &origin, &BTreeMap::new());
+            let interface = interface.lower(&mut solver, &origin, &BTreeMap::new());
+            solver.assume_bound(subject, interface, *mode);
+        }
+        let receiver =
+            receiver.map_leaves(&mut |void| match *void {}, &mut |unknown| unknown.clone());
+        let mut members: Vec<_> = self.declared_members.iter().filter(|member| {
+            if member.receiver == compose_typeinfo::Receiver::Associated { return false; }
+            match &member.owner {
+                DeclaredType::App(identity,_) if self.interface_self.contains_key(identity) || self.prelude_interfaces.contains(identity) => {
+                    let visible = solver.declares_interface(&receiver,identity) || self.interface_visible(identity,span);
+                    let full = !matches!(&receiver,crate::Ty::App(name,_) if name == identity) && (!matches!(&receiver,crate::Ty::Param(_)) || bounds.iter().any(|(subject,interface,mode)| *mode == compose_typeinfo::EvidenceMode::Concrete && matches!((subject,&receiver),(DeclaredType::Param(a),crate::Ty::Param(b)) if a == b) && matches!(interface,DeclaredType::App(name,_) if name == identity)));
+                    visible && solver.supports_interface(&receiver,identity) && (!self.is_concrete_member(member) || full)
+                }
+                DeclaredType::App(identity,_) => matches!(&receiver,crate::Ty::App(name,_) if name == identity),
+                DeclaredType::Int => receiver == crate::Ty::Int,
+                DeclaredType::Bool => receiver == crate::Ty::Bool,
+                DeclaredType::Str => receiver == crate::Ty::Str,
+                _ => false,
+            }
+        }).collect();
+        // Inherent declarations win for the same spelling, as they do at calls.
+        let inherent: BTreeSet<_> = members.iter().filter(|member| !matches!(&member.owner,DeclaredType::App(identity,_) if self.interface_self.contains_key(identity) || self.prelude_interfaces.contains(identity))).map(|member| member.name.clone()).collect();
+        members.retain(|member| !inherent.contains(&member.name) || !matches!(&member.owner,DeclaredType::App(identity,_) if self.interface_self.contains_key(identity) || self.prelude_interfaces.contains(identity)));
+        members
+    }
+
+    /// Whether a contract member requires concrete evidence for its owning interface.
+    pub fn is_concrete_member(&self, member: &Member) -> bool {
+        let DeclaredType::App(identity, _) = &member.owner else {
+            return false;
+        };
+        self.signatures[&member.symbol]
+            .bounds
+            .iter()
+            .any(|(_, interface, mode)| {
+                *mode == compose_typeinfo::EvidenceMode::Concrete
+                    && matches!(interface,DeclaredType::App(name,_) if name == identity)
+            })
+    }
+    /// Whether an interface declaration participates in lexical method lookup.
+    pub fn interface_visible(&self, identity: &compose_typeinfo::TypeName, span: Span) -> bool {
+        interface_visible(
+            &self.resolution,
+            &self.expression_ids,
+            &self.type_templates,
+            &self.prelude_interfaces,
+            identity,
+            span,
+        )
+    }
     /// Whether all checked declarations and bodies are valid.
     #[must_use]
     pub fn is_valid(&self) -> bool {
@@ -86,8 +163,40 @@ impl FileCheckResult {
     }
 }
 
+fn interface_visible(
+    resolution: &ResolutionResult,
+    ids: &ExprIdTable,
+    types: &BTreeMap<SymbolId, DeclaredType>,
+    prelude: &std::collections::HashSet<compose_typeinfo::TypeName>,
+    identity: &compose_typeinfo::TypeName,
+    span: Span,
+) -> bool {
+    let mut current = resolution.scopes.iter().filter_map(|scope| {
+        let compose_resolve::scope::ScopeSource::Expr {expr,..} = scope.source() else {return None;};
+        let candidate = ids.get_span(*expr)?;
+        let range = candidate.range()?; let access=span.range()?;
+        (candidate.id() == span.id() && range.start <= access.start && range.end >= access.end).then_some((range.len(),scope))
+    }).min_by_key(|(len,_)| *len).map(|(_,scope)| scope)
+        .or_else(|| resolution.scopes.iter().find(|scope| matches!(scope.source(),compose_resolve::scope::ScopeSource::ModuleRoot {module} if Some(*module) == resolution.modules.get(1).map(|m| m.id))));
+    let mut names = BTreeSet::new();
+    while let Some(scope) = current {
+        for (name, symbol) in scope.bindings() {
+            if names.insert(name.to_owned())
+                && matches!(types.get(&resolution.symbol_table.canonical(symbol)),Some(DeclaredType::App(candidate,_)) if candidate == identity)
+            {
+                return true;
+            }
+        }
+        current = scope
+            .parent()
+            .and_then(|parent| resolution.scopes.iter().find(|scope| scope.id() == parent));
+    }
+    prelude.contains(identity) && !names.contains(&identity.to_string())
+}
+
 /// Member discovery is an adapter concern; the solver sees callable signatures.
-pub(crate) struct Member {
+#[derive(Clone)]
+pub struct Member {
     /// The declaration template used to match the receiver type.
     pub owner: DeclaredType,
     /// Source-visible member spelling.
@@ -118,6 +227,7 @@ pub(crate) struct SourceClass {
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
+    implementation_members: BTreeMap<(usize, String), SymbolId>,
     pub(crate) interface_requirements: std::collections::HashMap<
         compose_typeinfo::TypeName,
         (
@@ -157,35 +267,41 @@ pub(crate) struct Checker<'a> {
 }
 
 impl Checker<'_> {
+    pub(crate) fn warn_existential(&mut self, ty: &DeclaredType, span: Span) {
+        match ty {
+            DeclaredType::App(identity, arguments) => {
+                if self.interfaces.contains(identity) && !self.library_members.iter().any(|member| matches!(&member.owner, DeclaredType::App(owner,_) if owner == identity) && member.receiver != compose_typeinfo::Receiver::Associated && !self.signatures[&member.symbol].bounds.iter().any(|(_,interface,mode)| *mode == compose_typeinfo::EvidenceMode::Concrete && matches!(interface, DeclaredType::App(owner,_) if owner == identity))) {
+                    let code = &compose_error_codes::W0002_EMPTY_DYNAMIC_SURFACE;
+                    if !self.warnings.iter().any(|warning| warning.span == span && warning.code == Some(code)) {
+                        self.warnings.push(SourceDiagnostic::warning(span,format!("`{ty}` has no dynamic members; an existential value guarantees only its dynamic members")).with_code(code));
+                    }
+                }
+                for argument in arguments {
+                    self.warn_existential(argument, span);
+                }
+            }
+            DeclaredType::Fn(parameters, result) => {
+                for parameter in parameters {
+                    self.warn_existential(&parameter.ty, span);
+                }
+                self.warn_existential(result, span);
+            }
+            _ => {}
+        }
+    }
     pub(crate) fn interface_visible(
         &self,
         identity: &compose_typeinfo::TypeName,
         span: Span,
     ) -> bool {
-        let mut current = self.resolution.scopes.iter().filter_map(|scope| {
-            let compose_resolve::scope::ScopeSource::Expr {expr,..} = scope.source() else {return None;};
-            let candidate = self.ids.get_span(*expr)?;
-            let range = candidate.range()?; let access=span.range()?;
-            (candidate.id() == span.id() && range.start <= access.start && range.end >= access.end).then_some((range.len(),scope))
-        }).min_by_key(|(len,_)| *len).map(|(_,scope)| scope)
-            .or_else(|| self.resolution.scopes.iter().find(|scope| matches!(scope.source(),compose_resolve::scope::ScopeSource::ModuleRoot {module} if Some(*module) == self.resolution.modules.get(1).map(|m| m.id))));
-        let mut names = BTreeSet::new();
-        while let Some(scope) = current {
-            for (name, symbol) in scope.bindings() {
-                if names.insert(name.to_owned())
-                    && matches!(self.types.get(&self.resolution.symbol_table.canonical(symbol)),Some(DeclaredType::App(candidate,_)) if candidate == identity)
-                {
-                    return true;
-                }
-            }
-            current = scope.parent().and_then(|parent| {
-                self.resolution
-                    .scopes
-                    .iter()
-                    .find(|scope| scope.id() == parent)
-            });
-        }
-        self.library_interfaces.contains(identity) && !names.contains(&identity.to_string())
+        interface_visible(
+            self.resolution,
+            self.ids,
+            &self.types,
+            &self.library_interfaces,
+            identity,
+            span,
+        )
     }
     pub(crate) fn check_member_access(&mut self, symbol: SymbolId, span: Span) {
         if self.member_public.get(&symbol).copied().unwrap_or(true) {
@@ -859,6 +975,10 @@ impl Checker<'_> {
                 if let Some(signature) = self.signatures.get_mut(&symbol) {
                     signature.bounds.extend(bounds.clone());
                 }
+                if let Some(index) = self.implementation_sources.get(&implementation.span()) {
+                    self.implementation_members
+                        .insert((*index, method.name().as_str().into()), symbol);
+                }
             }
         }
         if let Some(interface) = interface {
@@ -1276,6 +1396,7 @@ fn check_sources(
         None => resolver.resolve(),
     };
     let mut checker = Checker {
+        implementation_members: Default::default(),
         interface_requirements: Default::default(),
         operator_dispatch: BTreeMap::new(),
         method_owners: BTreeMap::new(),
@@ -1532,6 +1653,7 @@ fn check_sources(
             solver.assume_bound(subject, interface, *mode);
         }
         for ty in types {
+            checker.warn_existential(&ty, span);
             ty.lower(&mut solver, &origin, &BTreeMap::new());
         }
         declaration_diagnostics.extend(solver.finish().diagnostics.iter().cloned());
@@ -1594,8 +1716,16 @@ fn check_sources(
     interface_dispatch.extend(checker.operator_dispatch);
     let members = checker.members;
     let member_types = checker.member_types;
-    let warnings = checker.warnings;
+    let policy = world.diagnostic_policy();
+    let warnings = checker
+        .warnings
+        .into_iter()
+        .filter(|warning| policy.allows(warning))
+        .collect();
     Ok(FileCheckResult {
+        implementation_members: checker.implementation_members,
+        prelude_interfaces: checker.library_interfaces,
+        declared_members: checker.library_members,
         interface_self: checker.interface_self,
         type_templates: checker.types,
         implementations: checker.implementations,
