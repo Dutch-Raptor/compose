@@ -118,6 +118,18 @@ struct IncompleteDefinition {
 /// the session that created them. Passing one to another session is API misuse
 /// and panics; ordinary source type errors produce structured diagnostics.
 pub struct TypeResolver {
+    pub(crate) interface_requirements: std::collections::HashMap<
+        compose_typeinfo::TypeName,
+        (
+            Vec<SymbolId>,
+            Vec<(
+                crate::DeclaredType,
+                crate::DeclaredType,
+                compose_typeinfo::EvidenceMode,
+            )>,
+        ),
+    >,
+    application_guard: std::collections::HashSet<compose_typeinfo::TypeName>,
     instantiations: BTreeMap<ExprId, BTreeMap<SymbolId, Ty>>,
     interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
     implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
@@ -153,6 +165,8 @@ impl Default for TypeResolver {
     fn default() -> Self {
         let session = SessionId::default();
         Self {
+            interface_requirements: Default::default(),
+            application_guard: Default::default(),
             instantiations: BTreeMap::new(),
             interfaces: std::collections::HashSet::new(),
             implementations: Vec::new(),
@@ -175,6 +189,30 @@ impl Default for TypeResolver {
 }
 
 impl TypeResolver {
+    pub(crate) fn require_well_formed(
+        &mut self,
+        name: &compose_typeinfo::TypeName,
+        arguments: &[Ty],
+        origin: &Origin,
+    ) {
+        use crate::declared::LowerDeclared;
+        let Some((parameters, bounds)) = self.interface_requirements.get(name).cloned() else {
+            return;
+        };
+        if !self.application_guard.insert(name.clone()) {
+            return;
+        }
+        let substitutions = parameters
+            .into_iter()
+            .zip(arguments.iter().cloned())
+            .collect();
+        for (subject, interface, mode) in bounds {
+            let subject = subject.lower(self, origin, &substitutions);
+            let interface = interface.lower(self, origin, &substitutions);
+            self.require_bound(subject, interface, mode, origin.clone());
+        }
+        self.application_guard.remove(name);
+    }
     pub(crate) fn record_instantiation(
         &mut self,
         expression: ExprId,

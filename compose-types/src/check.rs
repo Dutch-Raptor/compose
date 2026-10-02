@@ -118,6 +118,13 @@ pub(crate) struct SourceClass {
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
+    pub(crate) interface_requirements: std::collections::HashMap<
+        compose_typeinfo::TypeName,
+        (
+            Vec<SymbolId>,
+            Vec<(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)>,
+        ),
+    >,
     pub(crate) operator_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
     pub(crate) method_owners: BTreeMap<SymbolId, DeclaredType>,
     implementation_sources: BTreeMap<Span, usize>,
@@ -324,6 +331,17 @@ impl Checker<'_> {
         parameters.push(self_parameter);
         let generics = parameters.iter().copied().collect();
         let interface_bounds = self.bounds_with_self(item.bounds(), &generics, Some(&self_ty));
+        self.interface_requirements.insert(
+            identity.clone(),
+            (
+                parameters
+                    .iter()
+                    .copied()
+                    .filter(|id| *id != self_parameter)
+                    .collect(),
+                interface_bounds.clone(),
+            ),
+        );
         for method in item.methods() {
             self.collect_method(method, &parameters, &self_ty, false);
             if let Some(symbol) = method.try_name().and_then(|n| self.symbol(n.span())) {
@@ -1258,6 +1276,7 @@ fn check_sources(
         None => resolver.resolve(),
     };
     let mut checker = Checker {
+        interface_requirements: Default::default(),
         operator_dispatch: BTreeMap::new(),
         method_owners: BTreeMap::new(),
         implementation_sources: BTreeMap::new(),
@@ -1454,6 +1473,69 @@ fn check_sources(
     }
 
     let mut bodies = BTreeMap::new();
+    // Validate declaration applications even when there is no executable body or call.
+    use crate::declared::LowerDeclared;
+    let mut declaration_diagnostics = Vec::new();
+    let declaration_sets: Vec<_> = checker
+        .signatures
+        .iter()
+        .filter_map(|(symbol, signature)| {
+            let span = resolution
+                .symbol_table
+                .get(*symbol)?
+                .symbol_origin
+                .expr_id()
+                .and_then(|id| ids.get_span(id))?;
+            let types = signature
+                .parameters
+                .iter()
+                .map(|p| p.ty.clone())
+                .chain(std::iter::once(signature.result.clone()))
+                .collect::<Vec<_>>();
+            Some((span, types, signature.bounds.clone()))
+        })
+        .chain(
+            checker
+                .classes
+                .values()
+                .flat_map(|class| class.fields.iter())
+                .filter_map(|field| {
+                    let span = resolution
+                        .symbol_table
+                        .get(field.symbol)?
+                        .symbol_origin
+                        .expr_id()
+                        .and_then(|id| ids.get_span(id))?;
+                    Some((span, vec![field.ty.clone()], vec![]))
+                }),
+        )
+        .chain(checker.implementation_sources.iter().map(|(span, index)| {
+            let implementation = &checker.implementations[*index];
+            (
+                *span,
+                vec![
+                    implementation.target.clone(),
+                    implementation.interface.clone(),
+                ],
+                implementation.bounds.clone(),
+            )
+        }))
+        .collect();
+    for (span, types, bounds) in declaration_sets {
+        let mut solver = crate::TypeResolver::new();
+        solver.interfaces(checker.interfaces.clone(), checker.implementations.clone());
+        solver.interface_requirements = checker.interface_requirements.clone();
+        let origin = checker.origin(span, OriginKind::Annotation);
+        for (subject, interface, mode) in &bounds {
+            let subject = subject.lower(&mut solver, &origin, &BTreeMap::new());
+            let interface = interface.lower(&mut solver, &origin, &BTreeMap::new());
+            solver.assume_bound(subject, interface, *mode);
+        }
+        for ty in types {
+            ty.lower(&mut solver, &origin, &BTreeMap::new());
+        }
+        declaration_diagnostics.extend(solver.finish().diagnostics.iter().cloned());
+    }
     if let Some(graph) = graph {
         for module in &graph.modules {
             crate::body::check_module(&mut checker, module.body_node(), &mut bodies);
@@ -1486,6 +1568,11 @@ fn check_sources(
                 .map(|d| (d.id, CheckDiagnostic::Typing(d.clone()))),
         );
     }
+    diagnostics.extend(
+        declaration_diagnostics
+            .into_iter()
+            .map(|d| (d.id, CheckDiagnostic::Typing(d))),
+    );
     let signatures = checker.signatures;
     let mut interface_dispatch: BTreeMap<_, _> = checker
         .members

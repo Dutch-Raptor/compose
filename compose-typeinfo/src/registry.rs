@@ -55,6 +55,8 @@ pub enum DeclarationErrorKind {
     InvalidInterface,
     /// Two witness templates can apply to the same concrete type.
     OverlappingImplementation,
+    /// The bounded symbolic search could not establish reserved-witness coherence.
+    UnverifiedCoherence,
     /// Parameter modes cannot be matched consistently.
     InvalidCallable(String),
     /// Two declarations use the same source-visible export name.
@@ -125,6 +127,7 @@ impl fmt::Display for DeclarationError {
             DeclarationErrorKind::OverlappingImplementation => {
                 f.write_str("overlapping interface implementation")
             }
+            DeclarationErrorKind::UnverifiedCoherence => f.write_str("coherence could not be established: reserved-witness analysis exhausted its supported search"),
             DeclarationErrorKind::InvalidCallable(message) => f.write_str(message),
             DeclarationErrorKind::DuplicateExport => f.write_str("duplicate export"),
             DeclarationErrorKind::DuplicateTypeIdentity => {
@@ -360,14 +363,15 @@ impl TypeInfoBuilder {
             .filter(|t| matches!(t.definition.kind, DefinitionKind::Interface))
             .map(|t| t.ty.clone());
         for conflict in crate::coherence::reserved_conflicts(templates, &self.implementations) {
-            let interface = match conflict {
-                crate::coherence::ReservedConflict::Proven(ty)
-                | crate::coherence::ReservedConflict::Unverified(ty) => ty,
+            let (interface, kind) = match conflict {
+                crate::coherence::ReservedConflict::Proven(ty) => {
+                    (ty, DeclarationErrorKind::OverlappingImplementation)
+                }
+                crate::coherence::ReservedConflict::Unverified(ty) => {
+                    (ty, DeclarationErrorKind::UnverifiedCoherence)
+                }
             };
-            errors.push(error(
-                &interface.to_string(),
-                DeclarationErrorKind::OverlappingImplementation,
-            ));
+            errors.push(error(&interface.to_string(), kind));
         }
         if let Some(vector) = self
             .vector

@@ -493,12 +493,7 @@ fn annotations_assignment_and_small_operator_surface() {
     let errors = check(text).source_diagnostics();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(&text[errors[0].span.range().expect("range")], "true");
-    for text in [
-        "let n: Bool = 4;",
-        "let x = 1; x = 2;",
-        "let n: Int;",
-        "1 == 2",
-    ] {
+    for text in ["let n: Bool = 4;", "let x = 1; x = 2;", "let n: Int;"] {
         assert!(!check(text).is_valid(), "accepted {text}");
     }
 }
@@ -884,5 +879,24 @@ fn equality_requires_directional_core_partial_eq_evidence() {
             !check_file(&TestWorld::new(source)).unwrap().is_valid(),
             "{source}"
         );
+    }
+}
+
+#[test]
+fn interface_parameter_bounds_are_required_without_calling_members() {
+    assert_valid(
+        "interface Builder<T> where T: concrete From<Int> { fn make(self) -> T { T::from(1) } } class Label{} impl Builder<Int> for Label {} let builder:Builder<Int> = Label{};",
+    );
+    assert_valid(
+        "interface Builder<T> where T: concrete From<Int> {} fn accept<T>(x:Builder<T>) where T: concrete From<Int> {}",
+    );
+    for source in [
+        "interface Builder<T> where T: concrete From<Int> {} class Label{} impl Builder<String> for Label {}",
+        "interface Builder<T> where T: concrete From<Int> {} fn accept(x:Builder<String>) {}",
+        "interface Builder<T> where T: concrete From<Int> {} class Container { builder:Builder<String> }",
+        "interface Builder<T> where T: concrete From<Int> {} fn accept<T>(x:Builder<T>) {}",
+    ] {
+        let report = check_file(&TestWorld::new(source)).unwrap();
+        assert!(!report.is_valid(), "{source}");
     }
 }

@@ -94,6 +94,7 @@ impl<'a, 'b> Body<'a, 'b> {
     fn new(file: &'a mut Checker<'b>) -> Self {
         let mut solver = TypeResolver::new();
         solver.interfaces(file.interfaces.clone(), file.implementations.clone());
+        solver.interface_requirements = file.interface_requirements.clone();
         Self {
             file,
             solver,
@@ -184,6 +185,8 @@ impl<'a, 'b> Body<'a, 'b> {
                     crate::DeclaredType::App(identity, parameters)
                         if parameters.len() == arguments.len() =>
                     {
+                        self.solver
+                            .require_well_formed(&identity, &arguments, owner);
                         Ty::App(identity, arguments)
                     }
                     template if arguments.is_empty() => template.lower(
@@ -780,7 +783,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
                 MemberObligationKind::Method => {
                     let name = self.obligations[id].name.clone();
-                    let candidates: Vec<_> = self
+                    let mut candidates: Vec<_> = self
                         .file
                         .library_members
                         .iter()
@@ -806,6 +809,10 @@ impl<'a, 'b> Body<'a, 'b> {
                         })
                         .map(|member| member.symbol)
                         .collect();
+                    let inherent: Vec<_> = candidates.iter().copied().filter(|symbol| self.file.library_members.iter().find(|member| member.symbol == *symbol).is_some_and(|member| !matches!(&member.owner, crate::DeclaredType::App(name,_) if self.file.interfaces.contains(name)))).collect();
+                    if !inherent.is_empty() {
+                        candidates = inherent;
+                    }
                     let [symbol] = candidates.as_slice() else {
                         let span = self.obligations[id].member;
                         self.fail_obligation(
@@ -970,6 +977,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         .map(crate::DeclaredType::Param)
                 })
         };
+        if qualifier.as_ref().is_some_and(|ty| !matches!(ty,crate::DeclaredType::App(identity,_) if self.file.interfaces.contains(identity))) {
+            return Completion::Value(self.error(path.target().span(), "qualified implementation path requires an interface after `as`"));
+        }
         let mut members: Vec<_> = self
             .file
             .library_members

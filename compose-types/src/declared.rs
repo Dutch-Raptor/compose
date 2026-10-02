@@ -32,12 +32,14 @@ impl LowerDeclared for DeclaredType {
             Self::Bool => Ty::Bool,
             Self::Unit => Ty::Unit,
             Self::Never => Ty::Never,
-            Self::App(name, args) => Ty::App(
-                name.clone(),
-                args.iter()
+            Self::App(name, args) => {
+                let arguments = args
+                    .iter()
                     .map(|t| t.lower(solver, origin, substitutions))
-                    .collect(),
-            ),
+                    .collect::<Vec<_>>();
+                solver.require_well_formed(name, &arguments, origin);
+                Ty::App(name.clone(), arguments)
+            }
             Self::Str => Ty::Str,
             Self::Var(v) => match *v {},
             Self::Fn(parameters, result) => Ty::function_with_parameters(
