@@ -22,6 +22,9 @@ fn discard(enabled: Bool) -> () {
         4;
     }
 }
-let number = choose(true);
-let numbers = empty_numbers(false);
-discard(true);
+
+fn main() {
+    let number = choose(true);
+    let numbers = empty_numbers(false);
+    discard(true);
+}

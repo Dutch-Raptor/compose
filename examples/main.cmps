@@ -2,7 +2,9 @@ fn map<T, U>(f: Fn(T) -> U, x: T) -> U {
     f(x)
 }
 
-let  v = map(String::len, "hello");
+fn main() {
+    let v = map(String::len, "hello");
+}
 
 
 fn unreachable_branch(b: Bool) -> Int {

@@ -1,3 +1,5 @@
-let v = Vec::new();
+fn main() {
+    let v = Vec::new();
 
-v.push(true);
+    v.push(true);
+}

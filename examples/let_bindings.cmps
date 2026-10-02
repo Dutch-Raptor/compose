@@ -1,3 +1,5 @@
-let b;
-b = 4;
-b = true;
+fn main() {
+    let b;
+    b = 4;
+    b = true;
+}

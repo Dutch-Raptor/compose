@@ -3,6 +3,8 @@ fn empty_numbers() -> Vec<Int> {
     Vec::new()
 }
 
-// An annotation on a local provides the same kind of backwards information.
-let flags: Vec<Bool> = Vec::new();
-let numbers = empty_numbers();
+fn main() {
+    // An annotation on a local provides the same kind of backwards information.
+    let flags: Vec<Bool> = Vec::new();
+    let numbers = empty_numbers();
+}

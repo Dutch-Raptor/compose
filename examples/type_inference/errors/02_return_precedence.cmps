@@ -6,3 +6,5 @@ fn numbers_as_flags() -> Vec<Bool> {
     values.push(4);
     values
 }
+
+fn main() {}

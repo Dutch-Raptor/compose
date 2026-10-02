@@ -3,21 +3,23 @@ class Pair<Left, Right> {
     right: Right,
 }
 
-let with_fn = Pair {
-    left: { x, y => x.push(y); x },
-    right: { false },
-};
+fn main() {
+    let with_fn = Pair {
+        left: { x, y => x.push(y); x },
+        right: { false },
+    };
 
-let a = { x, y => (x.left)(y, 4) };
+    let a = { x, y => (x.left)(y, 4) };
 
-let b = a(with_fn, Vec::new());
+    let b = a(with_fn, Vec::new());
 
-let _b: Vec<Int> = b;
+    let _b: Vec<Int> = b;
 
-// An expected type can also constrain generic construction.
-let annotated: Pair<String, Int> = Pair {
-    left: "four",
-    right: 4,
-};
+    // An expected type can also constrain generic construction.
+    let annotated: Pair<String, Int> = Pair {
+        left: "four",
+        right: 4,
+    };
 
-let text = annotated.left;
+    let text = annotated.left;
+}

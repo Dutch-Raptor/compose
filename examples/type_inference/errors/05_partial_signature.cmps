@@ -3,5 +3,8 @@
 fn make(input: Missing) -> Vec<Int> {
     Vec::new()
 }
-let first = make(4);
-let second = make(true);
+
+fn main() {
+    let first = make(4);
+    let second = make(true);
+}

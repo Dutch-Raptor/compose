@@ -4,11 +4,13 @@ class Counter {
     value: Int,
 }
 
-let original = Counter { value: 1 };
-let alias = original;
+fn main() {
+    let original = Counter { value: 1 };
+    let alias = original;
 
-// `let` prevents rebinding `alias`; it does not freeze the referenced object.
-alias.value = 2;
+    // `let` prevents rebinding `alias`; it does not freeze the referenced object.
+    alias.value = 2;
 
-let observed_through_original: Int = original.value;
-let observed_through_alias: Int = alias.value;
+    let observed_through_original: Int = original.value;
+    let observed_through_alias: Int = alias.value;
+}

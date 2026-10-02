@@ -1,10 +1,12 @@
-// No annotation is needed on numbers or on its constructor.
-let mut numbers = Vec::new();
-let first = 4;
-numbers.push(first);
-numbers.push(8 + 2);
+fn main() {
+    // No annotation is needed on numbers or on its constructor.
+    let mut numbers = Vec::new();
+    let first = 4;
+    numbers.push(first);
+    numbers.push(8 + 2);
 
-// The constraint travels through the local alias back to the constructor.
-let pending = Vec::new();
-let mut flags = pending;
-flags.push(true);
+    // The constraint travels through the local alias back to the constructor.
+    let pending = Vec::new();
+    let mut flags = pending;
+    flags.push(true);
+}

@@ -8,3 +8,5 @@ fn maybe_flags(enabled: Bool) -> Vec<Bool> {
     values.push(4);
     values
 }
+
+fn main() {}

@@ -124,7 +124,9 @@ fn mutation_conflicts() -> () {
 }
 
 // A valid final declaration checks that earlier failures do not abort traversal.
-let recovered: Int = identity(increment(41));
+fn main() {
+    let recovered: Int = identity(increment(41));
+}
 
 fn generic_can_be_unit() -> () {
     // The argument establishes T = U = () before the local Int requirement.

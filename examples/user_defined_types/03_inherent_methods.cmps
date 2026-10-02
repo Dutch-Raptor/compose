@@ -22,9 +22,11 @@ impl Rect {
     }
 }
 
-let rect = Rect::new(2, 3).resize(4, 5);
-let result: Int = rect.area();
+fn main() {
+    let rect = Rect::new(2, 3).resize(4, 5);
+    let result: Int = rect.area();
 
-// Qualified receiver access produces an ordinary unbound function value.
-let area: Fn(Rect) -> Int = Rect::area;
-let qualified_result: Int = area(rect);
+    // Qualified receiver access produces an ordinary unbound function value.
+    let area: Fn(Rect) -> Int = Rect::area;
+    let qualified_result: Int = area(rect);
+}

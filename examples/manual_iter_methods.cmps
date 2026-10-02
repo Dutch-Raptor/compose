@@ -1,13 +1,15 @@
-let create_take = { n =>
-    let n = box::new(n);
-    { a =>
-        *n -= 1;
-        *n >= 0;
+fn main() {
+    let create_take = { n =>
+        let n = box::new(n);
+        { a =>
+            *n -= 1;
+            *n >= 0;
+        };
     };
-};
 
 
-let mut iter = "abcdefghijklmnop".chars().take_while(create_take(2));
-assert::eq(iter.next(), "a");
-assert::eq(iter.next(), "b");
-assert::eq(iter.next(), ());
+    let mut iter = "abcdefghijklmnop".chars().take_while(create_take(2));
+    assert::eq(iter.next(), "a");
+    assert::eq(iter.next(), "b");
+    assert::eq(iter.next(), ());
+}

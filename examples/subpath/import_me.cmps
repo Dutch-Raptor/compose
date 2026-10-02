@@ -1,6 +1,8 @@
-1;1;1;              let
-    add
-        =
-        {
-            a, b => a + b
-        };
+fn main() {
+    1;1;1;              let
+        add
+            =
+            {
+                a, b => a + b
+            };
+}
