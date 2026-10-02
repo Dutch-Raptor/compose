@@ -182,6 +182,7 @@ pub fn eval_source_range(
     // Consume portable checker decisions without requiring legacy runtime-only
     // programs to pass static checking. No inference variables enter the VM.
     if let Ok(report) = compose_types::check_file(vm.engine.world) {
+        vm.load_checked_interfaces(&report);
         for (expr, interface) in &report.interface_dispatch {
             if let Some(span) = report.expression_ids.get_span(*expr) {
                 vm.interface_dispatch.insert(span, interface.to_string());

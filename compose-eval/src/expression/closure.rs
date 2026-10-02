@@ -45,6 +45,7 @@ impl Eval for ast::Lambda<'_> {
         }
 
         let closure = Closure {
+            type_arguments: vm.frames.top.type_parameters.clone(),
             name: None,
             node: self.to_untyped().clone(),
             declarations: Vec::new(),
@@ -116,13 +117,25 @@ pub fn eval_lambda(closure: &Closure, vm: &mut Machine, args: Args) -> SourceRes
                 item.body().statements().collect(),
             )
         };
-    let owner = vm.linked_owner(closure.node.span()).or_else(|| {
-        closure
-            .owner
-            .as_deref()
-            .and_then(|name| vm.get(name).ok())
-            .map(|binding| binding.read().clone())
-    });
+    let owner = vm
+        .checked_interfaces
+        .method_owners
+        .get(&closure.node.span())
+        .and_then(|target| {
+            vm.runtime_type(&compose_typeinfo::coherence::substitute(
+                target,
+                &closure.type_arguments,
+            ))
+        })
+        .map(Value::Type)
+        .or_else(|| vm.linked_owner(closure.node.span()))
+        .or_else(|| {
+            closure
+                .owner
+                .as_deref()
+                .and_then(|name| vm.get(name).ok())
+                .map(|binding| binding.read().clone())
+        });
     let parameters: Vec<_> = params
         .iter()
         .map(|p| {
@@ -152,6 +165,7 @@ pub fn eval_lambda(closure: &Closure, vm: &mut Machine, args: Args) -> SourceRes
 
     let result = vm
         .with_frame(move |vm| {
+            vm.frames.top.type_parameters = closure.type_arguments.clone();
             let mut args = args;
             if let Some(Spanned { value, span }) = &closure.name {
                 vm.try_bind(
@@ -319,6 +333,7 @@ pub(crate) fn define_functions(
         };
         let name = item.name();
         let closure = Closure {
+            type_arguments: Default::default(),
             node: node.clone(),
             declarations: nodes.to_vec(),
             num_pos_params: item

@@ -1,3 +1,4 @@
+mod interfaces;
 mod stack;
 
 use crate::expression::eval_lambda;
@@ -25,6 +26,7 @@ use std::fmt::Debug;
 use std::ops::DerefMut;
 
 pub struct Machine<'a> {
+    pub(crate) checked_interfaces: interfaces::CheckedInterfaces,
     pub(crate) linked_symbols: std::collections::HashMap<Span, compose_resolve::SymbolId>,
     pub(crate) linked_values: std::collections::HashMap<compose_resolve::SymbolId, Value>,
     pub(crate) linked_names: std::collections::HashMap<Span, String>,
@@ -166,6 +168,7 @@ impl<'a> Vm<'a> for Machine<'a> {
 impl<'a> Machine<'a> {
     pub fn new(world: &'a dyn World) -> Self {
         Self {
+            checked_interfaces: Default::default(),
             linked_symbols: Default::default(),
             linked_values: Default::default(),
             linked_names: Default::default(),
@@ -200,6 +203,7 @@ impl<'a> Machine<'a> {
 
     pub fn maybe_gc(&mut self) {
         let roots = VmRoots {
+            checked: &self.checked_interfaces,
             linked: &self.linked_values,
             witnesses: &self.interface_witnesses,
             frames: &self.frames,
@@ -495,6 +499,7 @@ impl FlowEvent {
 
 #[derive(Debug)]
 pub struct VmRoots<'a> {
+    pub(crate) checked: &'a interfaces::CheckedInterfaces,
     pub linked: &'a std::collections::HashMap<compose_resolve::SymbolId, Value>,
     pub witnesses: &'a [(
         String,
@@ -507,6 +512,17 @@ pub struct VmRoots<'a> {
 
 impl Trace for VmRoots<'_> {
     fn visit_refs(&self, f: &mut dyn FnMut(UntypedRef)) {
+        for scope in self
+            .checked
+            .scopes
+            .values()
+            .chain(self.checked.defaults.values())
+        {
+            scope.visit_refs(f);
+        }
+        for ty in self.checked.type_values.values() {
+            ty.visit_refs(f);
+        }
         for value in self.linked.values() {
             value.visit_refs(f);
         }

@@ -36,6 +36,10 @@ impl CheckDiagnostic {
 
 /// Partial semantic output remains available even when the file has errors.
 pub struct FileCheckResult {
+    pub interface_self: std::collections::HashMap<compose_typeinfo::TypeName, SymbolId>,
+    pub type_templates: BTreeMap<SymbolId, DeclaredType>,
+    pub implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
+    pub implementation_sources: BTreeMap<Span, usize>,
     /// Interface contracts selected for member dispatch, keyed by source use.
     pub interface_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
     /// Real syntax identities shared by resolution and all body tables.
@@ -114,6 +118,7 @@ pub(crate) struct SourceClass {
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
+    implementation_sources: BTreeMap<Span, usize>,
     member_public: BTreeMap<SymbolId, bool>,
     pub(crate) interface_prototypes: BTreeMap<SymbolId, SyntaxNode>,
     pub interface_methods: std::collections::HashMap<compose_typeinfo::TypeName, Vec<SymbolId>>,
@@ -790,6 +795,8 @@ impl Checker<'_> {
                 );
                 return;
             }
+            self.implementation_sources
+                .insert(implementation.span(), self.implementations.len());
             self.implementations.push(candidate);
         }
         for method in implementation.methods() {
@@ -1043,7 +1050,7 @@ impl Checker<'_> {
             .any(|member| member.owner == *owner && member.name == name.as_str());
         if register && duplicate {
             self.error(name.span(), "duplicate inherent member");
-        } else if register || receiver == compose_typeinfo::Receiver::Associated {
+        } else if register {
             self.library_members.push(Member {
                 owner: owner.clone(),
                 name: name.as_str().to_owned(),
@@ -1205,6 +1212,7 @@ fn check_sources(
         None => resolver.resolve(),
     };
     let mut checker = Checker {
+        implementation_sources: BTreeMap::new(),
         member_public: BTreeMap::new(),
         interface_prototypes: BTreeMap::new(),
         interface_methods: std::collections::HashMap::new(),
@@ -1442,6 +1450,10 @@ fn check_sources(
     let member_types = checker.member_types;
     let warnings = checker.warnings;
     Ok(FileCheckResult {
+        interface_self: checker.interface_self,
+        type_templates: checker.types,
+        implementations: checker.implementations,
+        implementation_sources: checker.implementation_sources,
         interface_dispatch,
         expression_ids: ids,
         resolution,

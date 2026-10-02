@@ -62,6 +62,10 @@ impl Trace for StackFrames<'_> {
 
 #[derive(Debug, Clone)]
 pub struct StackFrame<'a> {
+    pub type_parameters: std::collections::BTreeMap<
+        compose_typeinfo::SymbolId,
+        compose_typeinfo::semantic::DeclaredType,
+    >,
     pub scopes: Scopes<'a>,
     tracked: Vec<UntypedRef>,
 }
@@ -69,6 +73,7 @@ pub struct StackFrame<'a> {
 impl<'a> StackFrame<'a> {
     fn new(library: Option<&'a Library>) -> StackFrame<'a> {
         Self {
+            type_parameters: Default::default(),
             scopes: Scopes::new(library),
             tracked: vec![],
         }

@@ -82,6 +82,7 @@ impl InstantiateDeclaration for DeclaredSignature {
                 .entry(*id)
                 .or_insert_with(|| solver.fresh_parameter(*id, origin.clone()));
         }
+        solver.record_instantiation(origin.expression, substitutions.clone());
         for (ty, interface, mode) in &self.bounds {
             let ty = ty.lower(solver, origin, &substitutions);
             let interface = interface.lower(solver, origin, &substitutions);

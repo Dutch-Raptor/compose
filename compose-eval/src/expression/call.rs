@@ -56,6 +56,42 @@ impl ast::FuncCall<'_> {
 
         let target = target_expr.eval(vm)?;
         vm.track_tmp_root(&target.value);
+        if let Some(evidence) = vm.dispatch_evidence(field_access.span()) {
+            let callee = if let Value::Interface(value) = &target.value {
+                if evidence.mode == compose_typeinfo::EvidenceMode::Dynamic
+                    && value.ty.application() == Some(&vm.substitute_type(&evidence.interface))
+                {
+                    value
+                        .ty
+                        .scope()
+                        .get(field.as_str())
+                        .map(|b| b.read().clone())
+                        .ok_or_else(|| {
+                            ecow::eco_vec![compose_library::diag::error!(
+                                field.span(),
+                                "concrete members are unavailable on this interface value"
+                            )]
+                        })?
+                } else {
+                    vm.selected_member(&evidence, field.as_str(), field_access.span())?
+                }
+            } else {
+                vm.selected_member(&evidence, field.as_str(), field_access.span())?
+            };
+            let mut args = self.args().eval(vm)?;
+            let receiver = match target.value {
+                Value::Interface(value)
+                    if evidence.mode == compose_typeinfo::EvidenceMode::Dynamic
+                        && value.ty.application()
+                            == Some(&vm.substitute_type(&evidence.interface)) =>
+                {
+                    value.value
+                }
+                value => value,
+            };
+            args.insert(0, target_expr.span(), receiver);
+            return Ok((Evaluated::new(callee, target.mutable), args));
+        }
 
         let callee_binding = {
             let target_type = target.value.ty();
@@ -138,7 +174,15 @@ impl ast::FuncCall<'_> {
 
     fn eval_regular_call(&self, vm: &mut Machine) -> SourceResult<(Evaluated, Args)> {
         let vm = &mut vm.temp_root_guard();
-        let callee = self.callee().eval(vm)?;
+        if let ast::Expr::PathAccess(path) = self.callee() {
+            if let Some(evidence) = vm.dispatch_evidence(self.span()) {
+                let callee = vm.selected_member(&evidence, path.member().as_str(), self.span())?;
+                let args = self.args().eval(vm)?.spanned(self.span());
+                return Ok((Evaluated::new(callee, false), args));
+            }
+        }
+        let mut callee = self.callee().eval(vm)?;
+        callee.value = vm.specialize(callee.value, self.span());
         vm.track_tmp_root(&callee.value);
         let args = self.args().eval(vm)?.spanned(self.span());
         Ok((callee, args))

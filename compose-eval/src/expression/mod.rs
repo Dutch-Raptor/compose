@@ -93,16 +93,38 @@ pub(crate) fn define_interfaces(
                 identity.clone(),
                 interface
                     .methods()
+                    .filter(|m| !m.is_concrete())
                     .map(|m| m.name().as_str().into())
                     .collect(),
             );
+            let mut ty = Type::class(identity.into(), vec![]);
+            if let Some(template) = vm
+                .checked_interfaces
+                .declarations
+                .get(&name.span())
+                .cloned()
+            {
+                ty = ty.with_application(template.clone());
+                if let compose_typeinfo::TypeExpr::App(identity, _) = &template {
+                    vm.checked_interfaces
+                        .type_values
+                        .insert(identity.clone(), ty.clone());
+                    let mut defaults = Scope::new_lexical();
+                    for method in interface.methods().filter(|m| m.try_body().is_some()) {
+                        let closure = interface_closure(method, Scope::new_lexical(), None);
+                        defaults.bind(
+                            method.name().get().clone(),
+                            Binding::new(Value::Func(Func::from(closure)), method.span()),
+                        );
+                    }
+                    vm.checked_interfaces
+                        .defaults
+                        .insert(identity.clone(), defaults);
+                }
+            }
             vm.bind(
                 name.get().clone(),
-                Binding::new(
-                    Value::Type(Type::class(identity.into(), vec![])),
-                    name.span(),
-                )
-                .with_kind(BindingKind::Constant),
+                Binding::new(Value::Type(ty), name.span()).with_kind(BindingKind::Constant),
             );
         }
     }
@@ -121,6 +143,31 @@ pub(crate) fn define_interfaces(
         let Some(interface) = implementation.interface() else {
             continue;
         };
+        if let Some(index) = vm
+            .checked_interfaces
+            .sources
+            .get(&implementation.span())
+            .copied()
+        {
+            let target = vm.checked_interfaces.implementations[index].target.clone();
+            let mut scope = Scope::new_lexical();
+            for method in implementation.methods() {
+                vm.checked_interfaces
+                    .method_owners
+                    .insert(method.span(), target.clone());
+                let closure = interface_closure(
+                    method,
+                    captured.clone(),
+                    Some(implementation.target().ident().get().clone()),
+                );
+                scope.bind(
+                    method.name().get().clone(),
+                    Binding::new(Value::Func(Func::from(closure)), method.span()),
+                );
+            }
+            vm.checked_interfaces.scopes.insert(index, scope);
+            continue;
+        }
         let target_name = implementation.target().ident();
         let target = if let Some(value) = vm.linked_value(target_name.span()) {
             value
@@ -142,6 +189,7 @@ pub(crate) fn define_interfaces(
                 p.name().is_some_and(|n| n.as_str() == "self") && p.type_annotation().is_none()
             });
             let closure = Closure {
+                type_arguments: Default::default(),
                 node: method.to_untyped().clone(),
                 declarations: vec![],
                 num_pos_params: method.params().children().count(),
@@ -170,6 +218,34 @@ pub(crate) fn define_interfaces(
         vm.interface_witnesses.push((interface_name, target, scope));
     }
     Ok(())
+}
+
+fn interface_closure(
+    method: compose_syntax::ast::FnItem<'_>,
+    captured: compose_library::foundations::scope::Scope,
+    owner: Option<ecow::EcoString>,
+) -> compose_library::foundations::types::func::Closure {
+    use compose_library::foundations::types::func::{Closure, FuncType};
+    let receiver = method.params().children().next().is_some_and(|p| {
+        p.name().is_some_and(|n| n.as_str() == "self") && p.type_annotation().is_none()
+    });
+    Closure {
+        type_arguments: Default::default(),
+        node: method.to_untyped().clone(),
+        declarations: vec![],
+        num_pos_params: method.params().children().count(),
+        name: Some(compose_library::diag::Spanned::new(
+            method.name().get().clone(),
+            method.name().span(),
+        )),
+        captured,
+        func_type: if receiver {
+            FuncType::Method
+        } else {
+            FuncType::Associated
+        },
+        owner,
+    }
 }
 
 pub(crate) fn coerce_annotation(
@@ -248,7 +324,11 @@ impl Eval for Expr<'_> {
         if let Some(interface) = vm.coercions.get(&span).cloned() {
             use compose_library::Vm;
             if vm.flow.is_none() {
-                v.value = vm.coerce_interface(v.value, &interface, span)?;
+                if let Some(evidence) = vm.checked_interfaces.evidence.get(&span).and_then(|items| items.iter().find(|e| matches!(&e.interface, compose_typeinfo::TypeExpr::App(name,_) if name.to_string() == interface))).cloned() {
+                    v.value = vm.coerce_checked(v.value,&evidence,span)?;
+                } else {
+                    v.value = vm.coerce_interface(v.value, &interface, span)?;
+                }
             }
         }
 

@@ -59,6 +59,7 @@ pub(crate) fn eval_class_with_impls(
                 )
             });
             let closure = Closure {
+                type_arguments: Default::default(),
                 name: Some(compose_library::diag::Spanned::new(
                     method_name.get().clone(),
                     method_name.span(),
@@ -94,7 +95,20 @@ pub(crate) fn eval_class_with_impls(
         .linked_names
         .get(&name.span())
         .map_or_else(|| name.get().clone(), |name| name.as_str().into());
-    let ty = Type::class_with_scope(runtime_name, fields, scope);
+    let mut ty = Type::class_with_scope(runtime_name, fields, scope);
+    if let Some(template) = vm
+        .checked_interfaces
+        .declarations
+        .get(&name.span())
+        .cloned()
+    {
+        ty = ty.with_application(template.clone());
+        if let compose_typeinfo::TypeExpr::App(identity, _) = template {
+            vm.checked_interfaces
+                .type_values
+                .insert(identity, ty.clone());
+        }
+    }
     vm.define(
         name,
         Value::Type(ty),
@@ -106,12 +120,15 @@ pub(crate) fn eval_class_with_impls(
 
 impl Eval for ClassLiteral<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
-        let ty = self
+        let mut ty = self
             .target()
             .eval(vm)?
             .value
             .cast::<Type>()
             .at(self.target().span())?;
+        if let Some(application) = vm.checked_interfaces.expressions.get(&self.span()) {
+            ty = ty.with_application(vm.substitute_type(application));
+        }
         let Some(declared_fields) = ty.class_fields() else {
             bail!(self.target().span(), "class literal requires a class type")
         };

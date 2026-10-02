@@ -145,7 +145,7 @@ fn generic_implementations_and_bound_selected_dispatch() {
 #[test]
 fn associated_self_results_do_not_prevent_interface_values() {
     let source = r#"
-        interface Named { fn name(self) -> String; fn make() -> Self; }
+        interface Named { fn name(self) -> String; concrete fn make() -> Self; }
         class Label { text: String }
         impl Named for Label {
             fn name(self) -> String { self.text }
@@ -159,4 +159,55 @@ fn associated_self_results_do_not_prevent_interface_values() {
     eval_code(source)
         .assert_no_errors()
         .assert_stdout("created\n");
+}
+
+#[test]
+fn applied_conversions_and_mixed_defaults_use_checked_type_arguments() {
+    let source = r#"
+        interface From<T> { concrete fn from(value: T) -> Self; }
+        interface Into<T> { fn into(self) -> T; }
+        class Label { number: Int }
+        impl From<Int> for Label { concrete fn from(value: Int) -> Self { Label { number: value } } }
+        impl<T,U> Into<U> for T where U: concrete From<T> { fn into(self) -> U { U::from(self) } }
+        impl<T> From<T> for T { concrete fn from(value:T) -> Self { value } }
+        fn convert<T,U>(value:T) -> U where T: concrete Into<U> { value.into() }
+        let label: Label = convert(42);
+        println(label.number);
+        let alias: Label = label.into();
+        alias.number = 7;
+        println(label.number);
+        interface Named {
+            concrete fn same(self, other:Self) -> Bool;
+            fn ready(self) -> Bool { self.same(self) }
+        }
+        impl Named for Label { concrete fn same(self,other:Self) -> Bool { true } }
+        let named:Named = label;
+        println(named.ready());
+    "#;
+    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
+    eval_code(source)
+        .assert_no_errors()
+        .assert_stdout("42\n7\ntrue\n");
+}
+
+#[test]
+fn applied_interface_dispatch_preserves_arguments_through_erasure() {
+    let source = r#"
+        interface Compare<T> { fn eq(self, other:T) -> Bool; }
+        class Label {}
+        impl Compare<Int> for Label { fn eq(self,other:Int) -> Bool { true } }
+        impl Compare<String> for Label { fn eq(self,other:String) -> Bool { false } }
+        fn compare<T,U>(a:T,b:U) -> Bool where T: Compare<U> { a.eq(b) }
+        let label = Label {};
+        println(compare(label,1),compare(label,"text"));
+        let numbers:Compare<Int> = label;
+        let strings:Compare<String> = label;
+        println(numbers.eq(1),strings.eq("text"));
+    "#;
+    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
+    eval_code(source)
+        .assert_no_errors()
+        .assert_stdout("true false\ntrue false\n");
 }

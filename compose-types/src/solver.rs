@@ -33,6 +33,10 @@ enum ConflictReason {
 #[derive(Debug)]
 #[must_use]
 pub struct TypingResult {
+    /// Portable substitutions for each callable use, including enclosing rigid binders.
+    pub instantiations: BTreeMap<ExprId, BTreeMap<SymbolId, Type>>,
+    /// Checked relationships; generic assumptions remain symbolic.
+    pub evidence: BTreeMap<ExprId, Vec<CheckedEvidence>>,
     /// Concrete-to-interface conversions, separate from the expression's own type.
     pub coercions: BTreeMap<ExprId, (Type, compose_typeinfo::TypeName, usize)>,
     /// Recorded normal expressions; never contains live inference variables.
@@ -45,6 +49,15 @@ pub struct TypingResult {
     pub diagnostics: Diagnostics,
     /// Earlier-stage errors owned by the enclosing file check, never re-emitted here.
     pub external_errors: BTreeSet<DiagnosticId>,
+}
+
+/// A checked relationship retained for interpreter/backend lowering.
+#[derive(Debug, Clone)]
+pub struct CheckedEvidence {
+    pub target: Type,
+    pub interface: Type,
+    pub mode: compose_typeinfo::EvidenceMode,
+    pub implementation: Option<usize>,
 }
 
 impl TypingResult {
@@ -105,6 +118,7 @@ struct IncompleteDefinition {
 /// the session that created them. Passing one to another session is API misuse
 /// and panics; ordinary source type errors produce structured diagnostics.
 pub struct TypeResolver {
+    instantiations: BTreeMap<ExprId, BTreeMap<SymbolId, Ty>>,
     interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
     implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
     bounds: Vec<(Ty, Ty, compose_typeinfo::EvidenceMode)>,
@@ -139,6 +153,7 @@ impl Default for TypeResolver {
     fn default() -> Self {
         let session = SessionId::default();
         Self {
+            instantiations: BTreeMap::new(),
             interfaces: std::collections::HashSet::new(),
             implementations: Vec::new(),
             bounds: Vec::new(),
@@ -160,6 +175,13 @@ impl Default for TypeResolver {
 }
 
 impl TypeResolver {
+    pub(crate) fn record_instantiation(
+        &mut self,
+        expression: ExprId,
+        substitutions: BTreeMap<SymbolId, Ty>,
+    ) {
+        self.instantiations.insert(expression, substitutions);
+    }
     fn normalized(&self, ty: &Ty) -> Ty {
         match self.head(ty) {
             Ty::App(name, args) => Ty::App(name, args.iter().map(|t| self.normalized(t)).collect()),
@@ -1266,10 +1288,20 @@ impl TypeResolver {
             self.diagnostics.set_annotation_suggestion(id, suggestion);
         }
         let mut coercions = BTreeMap::new();
+        let mut evidence: BTreeMap<ExprId, Vec<CheckedEvidence>> = BTreeMap::new();
         let mut failed = std::collections::HashSet::new();
         for (actual, interface, mode, origin, conversion) in &self.interface_obligations {
             let proof = self.witness(actual, interface, *mode, &mut Vec::new());
             if let Ok(witness) = proof {
+                evidence
+                    .entry(origin.expression)
+                    .or_default()
+                    .push(CheckedEvidence {
+                        target: self.output(actual, None),
+                        interface: self.output(interface, None),
+                        mode: *mode,
+                        implementation: (witness != usize::MAX).then_some(witness),
+                    });
                 if *conversion {
                     let Ty::App(name, _) = self.head(interface) else {
                         unreachable!("interface application")
@@ -1298,6 +1330,20 @@ impl TypeResolver {
             }
         }
         TypingResult {
+            evidence,
+            instantiations: self
+                .instantiations
+                .iter()
+                .map(|(expr, substitutions)| {
+                    (
+                        *expr,
+                        substitutions
+                            .iter()
+                            .map(|(id, ty)| (*id, self.output(ty, None)))
+                            .collect(),
+                    )
+                })
+                .collect(),
             coercions,
             expression_types: self
                 .expressions

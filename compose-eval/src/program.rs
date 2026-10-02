@@ -39,6 +39,8 @@ pub fn eval_program(graph: &ModuleGraph, vm: &mut Machine) -> Warned<SourceResul
     vm.interface_specs.retain(|name, _| name == "Display");
     vm.coercions.clear();
     vm.interface_dispatch.clear();
+    vm.checked_interfaces = Default::default();
+    vm.load_checked_interfaces(&report);
     let symbols: std::collections::HashSet<_> = program.symbols.iter().copied().collect();
     for (expr, symbol) in &report.resolution.expr_to_symbol {
         let symbol = report.resolution.symbol_table.canonical(*symbol);

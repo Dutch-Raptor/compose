@@ -11,19 +11,23 @@ use compose_syntax::ast::AstNode;
 impl Eval for ast::Ident<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
         let span = self.span();
+        if let Some(symbol) = vm.checked_interfaces.symbols.get(&span) {
+            if let Some(application) = vm.frames.top.type_parameters.get(symbol) {
+                if let Some(ty) = vm.runtime_type(application) {
+                    return Ok(Evaluated::new(compose_library::Value::Type(ty), false));
+                }
+            }
+        }
         if let Some(value) = vm.linked_value(span) {
-            return Ok(Evaluated::new(value, false));
+            return Ok(Evaluated::new(vm.specialize(value, span), false));
         }
 
         let binding = vm.frames.top.scopes.get(&self).at(span)?;
 
         let mutable = binding.is_mutable();
 
-        Ok(Evaluated::new(
-            binding.read_checked(span, &mut vm.engine.sink).clone(),
-            mutable,
-        )
-        .with_origin(binding.span()))
+        let value = binding.read_checked(span, &mut vm.engine.sink).clone();
+        Ok(Evaluated::new(vm.specialize(value, span), mutable).with_origin(binding.span()))
     }
 }
 

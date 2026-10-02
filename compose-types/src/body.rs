@@ -1010,6 +1010,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 substitutions,
             );
             self.file.members.insert(self.file.id(path.span()), symbol);
+            self.file.members.insert(self.file.id(span), symbol);
             self.file
                 .members
                 .insert(self.file.id(path.member().span()), symbol);

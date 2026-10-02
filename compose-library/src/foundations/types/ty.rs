@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock};
 /// A runtime type value backed by stable native metadata.
 #[derive(Clone, Debug)]
 #[ty(cast, name = "type")]
-pub struct Type(TypeData);
+pub struct Type(TypeData, Option<DeclaredType>);
 
 #[derive(Clone, Debug)]
 enum TypeData {
@@ -36,6 +36,9 @@ struct ClassTypeData {
 
 impl PartialEq for Type {
     fn eq(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (&self.1, &other.1) {
+            return a == b;
+        }
         match (&self.0, &other.0) {
             (TypeData::Native(left), TypeData::Native(right)) => left == right,
             (TypeData::Class(left), TypeData::Class(right)) => left.identity == right.identity,
@@ -55,12 +58,25 @@ impl Type {
     }
 
     pub fn class_with_scope(name: EcoString, fields: Vec<EcoString>, scope: Scope) -> Self {
-        Self(TypeData::Class(Arc::new(ClassTypeData {
-            identity: TypeName::new(name.as_str()),
-            name,
-            fields,
-            scope,
-        })))
+        Self(
+            TypeData::Class(Arc::new(ClassTypeData {
+                identity: TypeName::new(name.as_str()),
+                name,
+                fields,
+                scope,
+            })),
+            None,
+        )
+    }
+
+    /// Attach the compiler's applied identity without deriving it from a payload.
+    pub fn with_application(mut self, application: DeclaredType) -> Self {
+        self.1 = Some(application);
+        self
+    }
+
+    pub fn application(&self) -> Option<&DeclaredType> {
+        self.1.as_ref()
     }
 
     pub fn class_fields(&self) -> Option<&[EcoString]> {
@@ -210,7 +226,7 @@ pub trait NativeType {
 
 impl From<&'static NativeTypeData> for Type {
     fn from(data: &'static NativeTypeData) -> Self {
-        Self(TypeData::Native(Static(data)))
+        Self(TypeData::Native(Static(data)), None)
     }
 }
 

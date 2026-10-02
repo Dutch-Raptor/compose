@@ -7,8 +7,12 @@ use compose_syntax::ast::AstNode;
 
 impl Eval for ast::PathAccess<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
-        if let Some(value) = vm.linked_value(self.span()) {
+        if let Some(evidence) = vm.dispatch_evidence(self.span()) {
+            let value = vm.selected_member(&evidence, self.member().as_str(), self.span())?;
             return Ok(Evaluated::new(value, false));
+        }
+        if let Some(value) = vm.linked_value(self.span()) {
+            return Ok(Evaluated::new(vm.specialize(value, self.span()), false));
         }
         let target_expr = self.target();
         let member = self.member();
