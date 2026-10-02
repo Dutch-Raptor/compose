@@ -53,11 +53,14 @@ Each qualifier applies to the following applied interface:
 ```compose
 fn convert<T, U>(value: T) -> U
 where U: Display + concrete From<T> {
-    U::from(value)
+    let converted = U::from(value);
+    println(converted.display());
+    converted
 }
 ```
 
-Here `Display` remains an ordinary bound. `From<T>` grants access to concrete members.
+Here `Display` remains an ordinary bound and permits the `display()` call.
+`From<T>` grants access to concrete members for the conversion.
 Different applications, such as `From<Int>` and `From<String>`, have separate
 guarantees; strengthening one does not strengthen the other.
 
