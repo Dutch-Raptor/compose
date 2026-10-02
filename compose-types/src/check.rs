@@ -36,6 +36,7 @@ impl CheckDiagnostic {
 
 /// Partial semantic output remains available even when the file has errors.
 pub struct FileCheckResult {
+    ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
     /// Source overrides available for documentation when checking selected an implementation.
     pub implementation_members: BTreeMap<(usize, String), SymbolId>,
     prelude_interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
@@ -154,7 +155,48 @@ impl FileCheckResult {
             .map(|diagnostic| match diagnostic {
                 CheckDiagnostic::Frontend(d) => d.clone(),
                 CheckDiagnostic::Typing(d) => {
-                    d.to_source_diagnostic_with_symbols(&self.resolution.symbol_table)
+                    let mut diagnostic =
+                        d.to_source_diagnostic_with_symbols(&self.resolution.symbol_table);
+                    if let crate::DiagnosticPayload::MissingImplementation {
+                        actual: actual @ crate::Type::Param(_),
+                        interface,
+                        concrete: true,
+                        failure: compose_typeinfo::EvidenceFailure::Missing,
+                    } = &d.payload
+                    {
+                        let subject = actual.map_leaves(&mut |v| match *v {}, &mut |_| d.id);
+                        let required = interface.map_leaves(&mut |v| match *v {}, &mut |_| d.id);
+                        if let Some((_, _, span)) = self
+                            .ordinary_bound_sites
+                            .iter()
+                            .find(|(ty, bound, _)| *ty == subject && *bound == required)
+                        {
+                            let symbols = Some(&self.resolution.symbol_table);
+                            diagnostic.message = format!(
+                                "cannot satisfy concrete {} with an ordinary bound",
+                                interface.display_with_symbols(symbols)
+                            )
+                            .into();
+                            diagnostic.label_message =
+                                Some("requires concrete interface evidence".into());
+                            diagnostic.labels.push(compose_syntax::Label::secondary(
+                                *span,
+                                "this bound guarantees only its dynamic members",
+                            ));
+                            diagnostic.hints.clear();
+                            let mut fix = compose_syntax::FixBuilder::new(
+                                format!(
+                                    "require `{}: concrete {}`",
+                                    actual.display_with_symbols(symbols),
+                                    interface.display_with_symbols(symbols)
+                                ),
+                                *span,
+                            );
+                            fix.insert_before(span, "concrete ");
+                            diagnostic.fixes.push(fix.build());
+                        }
+                    }
+                    diagnostic
                 }
             })
             .collect();
@@ -227,6 +269,7 @@ pub(crate) struct SourceClass {
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
+    ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
     implementation_members: BTreeMap<(usize, String), SymbolId>,
     pub(crate) interface_requirements: std::collections::HashMap<
         compose_typeinfo::TypeName,
@@ -386,16 +429,25 @@ impl Checker<'_> {
             let subject = self.annotation_with_self(bound.subject(), generics, self_ty);
             for (interface, concrete) in bound.requirements() {
                 match self.annotation_with_self(interface, generics, self_ty) {
-                    DeclaredType::App(name, args) if self.interfaces.contains(&name) => result
-                        .push((
+                    DeclaredType::App(name, args) if self.interfaces.contains(&name) => {
+                        let applied = DeclaredType::App(name, args);
+                        if !concrete {
+                            self.ordinary_bound_sites.push((
+                                subject.clone(),
+                                applied.clone(),
+                                interface.span(),
+                            ));
+                        }
+                        result.push((
                             subject.clone(),
-                            DeclaredType::App(name, args),
+                            applied,
                             if concrete {
                                 compose_typeinfo::EvidenceMode::Concrete
                             } else {
                                 compose_typeinfo::EvidenceMode::Dynamic
                             },
-                        )),
+                        ));
+                    }
                     _ => {
                         self.error(interface.span(), "bound must name an interface");
                     }
@@ -1431,6 +1483,7 @@ fn check_sources(
         None => resolver.resolve(),
     };
     let mut checker = Checker {
+        ordinary_bound_sites: Vec::new(),
         implementation_members: Default::default(),
         interface_requirements: Default::default(),
         operator_dispatch: BTreeMap::new(),
@@ -1761,6 +1814,7 @@ fn check_sources(
         .filter(|warning| policy.allows(warning))
         .collect();
     Ok(FileCheckResult {
+        ordinary_bound_sites: checker.ordinary_bound_sites,
         implementation_members: checker.implementation_members,
         prelude_interfaces: checker.library_interfaces,
         declared_members: checker.library_members,

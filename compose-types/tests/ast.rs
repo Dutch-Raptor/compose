@@ -82,7 +82,9 @@ fn applied_interfaces_and_concrete_evidence_are_checked_symbolically() {
         report
             .source_diagnostics()
             .iter()
-            .any(|d| d.message.contains("guarantees only its dynamic members")),
+            .any(|d| d.labels.iter().any(|label| label
+                .message
+                .contains("guarantees only its dynamic members"))),
         "{:?}",
         report.source_diagnostics()
     );
@@ -974,7 +976,10 @@ fn concrete_evidence_belongs_to_one_applied_bound() {
         report
             .source_diagnostics()
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("only its dynamic members")),
+            .any(|diagnostic| diagnostic
+                .labels
+                .iter()
+                .any(|label| label.message.contains("only its dynamic members"))),
         "{:?}",
         report.source_diagnostics()
     );
@@ -995,6 +1000,48 @@ fn missing_concrete_marker_has_a_precise_self_location_and_working_fix() {
         patch.apply(&mut repaired);
     }
     assert_valid(&repaired);
+}
+
+#[test]
+fn concrete_bound_fix_strengthens_only_the_matching_applied_interface() {
+    for source in [
+        "fn convert<T,U>(value:T)->U where U: From<T> { U::from(value) }",
+        "fn convert<T,U>(value:T)->U where U: Display + From<T> + concrete From<String> { <U as From<T>>::from(value) }",
+        "interface From<T> { concrete fn from(value:T)->Self; } interface Factory<T> { concrete fn make(value:T)->Self; } impl<T,U> From<T> for Vec<U> where U: Factory<T> { concrete fn from(value:T)->Self { [U::make(value)] } }",
+    ] {
+        let report = check(source);
+        let diagnostics = report.source_diagnostics();
+        let diagnostic = diagnostics
+            .iter()
+            .find(|d| d.message.contains("with an ordinary bound"))
+            .unwrap_or_else(|| panic!("ordinary-bound error for {source}: {diagnostics:?}"));
+        assert_eq!(diagnostic.fixes.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostic.fixes[0].patches.len(), 1);
+        let mut repaired = source.to_owned();
+        diagnostic.fixes[0].patches[0].apply(&mut repaired);
+        assert_eq!(
+            repaired.matches("concrete ").count(),
+            source.matches("concrete ").count() + 1
+        );
+        assert_valid(&repaired);
+    }
+}
+
+#[test]
+fn absent_or_erased_concrete_evidence_does_not_offer_a_bound_fix() {
+    for source in [
+        "interface Factory { concrete fn make()->Self; } fn make<T>()->T { <T as Factory>::make() }",
+        "interface Factory { fn view(self); concrete fn copy(self)->Self; } fn copy(value:Factory) { value.copy(); }",
+    ] {
+        let report = check(source);
+        assert!(!report.is_valid());
+        assert!(
+            report
+                .source_diagnostics()
+                .iter()
+                .all(|d| d.fixes.is_empty())
+        );
+    }
 }
 
 #[test]
