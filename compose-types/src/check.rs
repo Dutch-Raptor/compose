@@ -118,6 +118,7 @@ pub(crate) struct SourceClass {
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
+    pub(crate) method_owners: BTreeMap<SymbolId, DeclaredType>,
     implementation_sources: BTreeMap<Span, usize>,
     member_public: BTreeMap<SymbolId, bool>,
     pub(crate) interface_prototypes: BTreeMap<SymbolId, SyntaxNode>,
@@ -461,7 +462,7 @@ impl Checker<'_> {
         self.annotation_with_self(annotation, generics, None)
     }
 
-    fn annotation_with_self(
+    pub(crate) fn annotation_with_self(
         &mut self,
         annotation: AstType<'_>,
         generics: &BTreeSet<SymbolId>,
@@ -1008,6 +1009,7 @@ impl Checker<'_> {
         let Some(symbol) = self.symbol(name.span()) else {
             return;
         };
+        self.method_owners.insert(symbol, owner.clone());
         let mut type_parameters = impl_parameters.to_vec();
         for ty in item.type_args().items() {
             match ty.form() {
@@ -1255,6 +1257,7 @@ fn check_sources(
         None => resolver.resolve(),
     };
     let mut checker = Checker {
+        method_owners: BTreeMap::new(),
         implementation_sources: BTreeMap::new(),
         member_public: BTreeMap::new(),
         interface_prototypes: BTreeMap::new(),

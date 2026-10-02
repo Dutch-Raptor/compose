@@ -203,6 +203,18 @@ fn primary_expr(p: &mut Parser, ctx: ExprContext) {
     trace_fn!("parse_primary_expr");
     let m = p.marker();
     match p.current() {
+        SyntaxKind::Lt => {
+            p.eat();
+            crate::parser::ty::parse_type(p);
+            p.expect(SyntaxKind::AsKW);
+            crate::parser::ty::parse_type(p);
+            p.expect(SyntaxKind::Gt);
+            p.wrap(m, SyntaxKind::QualifiedType);
+        }
+        SyntaxKind::Ident if applied_type_qualifier(p) => {
+            crate::parser::ty::parse_type(p);
+            p.wrap(m, SyntaxKind::QualifiedType);
+        }
         // `_ = something`
         SyntaxKind::MatchKW => match_expr(p),
         SyntaxKind::Underscore if !ctx.is_atomic() && p.peek() == SyntaxKind::Eq => {
@@ -252,6 +264,33 @@ fn primary_expr(p: &mut Parser, ctx: ExprContext) {
             )),
         ),
     }
+}
+
+fn applied_type_qualifier(p: &Parser) -> bool {
+    let mut scanner = p.scanner();
+    let mut depth = 0usize;
+    let mut seen = false;
+    for _ in 0..256 {
+        let Ok(Some(node)) = scanner.next() else {
+            return false;
+        };
+        match node.kind() {
+            SyntaxKind::Lt => {
+                depth += 1;
+                seen = true;
+            }
+            SyntaxKind::Gt if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    return scanner.at(SyntaxKind::ColonColon);
+                }
+            }
+            SyntaxKind::Ident | SyntaxKind::ColonColon if !seen => {}
+            _ if !seen => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

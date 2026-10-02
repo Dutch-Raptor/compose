@@ -180,6 +180,35 @@ impl<'a> Vm<'a> for Machine<'a> {
             }
         }
         match &func.kind {
+            FuncKind::Forwarding { interface, member } => {
+                let Some(argument) = args.items.make_mut().first_mut() else {
+                    compose_library::bail!(
+                        args.span,
+                        "dynamic interface member requires a receiver"
+                    );
+                };
+                let Value::Interface(value) = &argument.value.value else {
+                    compose_library::bail!(
+                        argument.span,
+                        "dynamic forwarding requires an interface value"
+                    );
+                };
+                if value.ty.application() != Some(interface) {
+                    compose_library::bail!(
+                        argument.span,
+                        "receiver does not package the selected applied interface"
+                    );
+                }
+                let Some(binding) = value.ty.scope().get(member) else {
+                    compose_library::bail!(
+                        argument.span,
+                        "member is unavailable on this interface value"
+                    );
+                };
+                let callee = binding.read().clone().cast::<Func>().at(argument.span)?;
+                argument.value.value = value.value.clone();
+                callee.call(self, args)
+            }
             FuncKind::Native(native) => self.with_frame(|vm| {
                 vm.temp_root_scope(|vm| {
                     vm.frames.top.type_parameters = func.type_arguments.clone();

@@ -10,7 +10,7 @@ use crate::ast::{
     Array, AstNode, Binary, ForLoop, Ident, IndexAccess, Int, IsExpression, Lambda, Parenthesized,
     WhileLoop,
 };
-use crate::ast::{Bool, CodeBlock, FieldAccess, FuncCall, PathAccess, Str};
+use crate::ast::{Bool, CodeBlock, FieldAccess, FuncCall, PathAccess, QualifiedType, Str};
 use crate::kind::SyntaxKind;
 
 /// An expression. The base of Compose. Any "statement" is an expression.
@@ -36,6 +36,7 @@ pub enum Expr<'a> {
     FuncCall(FuncCall<'a>),
     FieldAccess(FieldAccess<'a>),
     PathAccess(PathAccess<'a>),
+    QualifiedType(QualifiedType<'a>),
     Parenthesized(Parenthesized<'a>),
     Conditional(Conditional<'a>),
     WhileLoop(WhileLoop<'a>),
@@ -64,6 +65,9 @@ impl<'a> AstNode<'a> for Expr<'a> {
             SyntaxKind::FuncCall => Some(Self::FuncCall(FuncCall::from_untyped(node)?)),
             SyntaxKind::FieldAccess => Some(Self::FieldAccess(FieldAccess::from_untyped(node)?)),
             SyntaxKind::PathAccess => Some(Self::PathAccess(PathAccess::from_untyped(node)?)),
+            SyntaxKind::QualifiedType => {
+                Some(Self::QualifiedType(QualifiedType::from_untyped(node)?))
+            }
             SyntaxKind::Parenthesized => {
                 Some(Self::Parenthesized(Parenthesized::from_untyped(node)?))
             }
@@ -97,6 +101,7 @@ impl<'a> AstNode<'a> for Expr<'a> {
             Self::FuncCall(func_call) => func_call.to_untyped(),
             Self::FieldAccess(field_access) => field_access.to_untyped(),
             Self::PathAccess(path_access) => path_access.to_untyped(),
+            Self::QualifiedType(ty) => ty.to_untyped(),
             Self::Parenthesized(parenthesized) => parenthesized.to_untyped(),
             Self::Conditional(conditional) => conditional.to_untyped(),
             Self::WhileLoop(while_loop) => while_loop.to_untyped(),

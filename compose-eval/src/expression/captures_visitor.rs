@@ -184,6 +184,7 @@ impl<'a> CapturesVisitor<'a> {
                 }
             }
             Expr::PathAccess(path) => self.visit_expr(path.target()),
+            Expr::QualifiedType(_) => {}
             Expr::Parenthesized(paren) => self.visit_expr(paren.expr()),
             Expr::Conditional(cond) => {
                 self.internal.enter_flow();

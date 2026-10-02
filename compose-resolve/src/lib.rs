@@ -688,6 +688,12 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 self.resolve_expression(call.callee());
             }
             Expr::FieldAccess(access) => self.resolve_expression(access.target()),
+            Expr::QualifiedType(qualified) => {
+                self.resolve_type_annotation(qualified.target());
+                if let Some(interface) = qualified.interface() {
+                    self.resolve_type_annotation(interface);
+                }
+            }
             Expr::PathAccess(path) => {
                 if !self.resolve_namespace_root(path.target()) {
                     self.resolve_expression(path.target());

@@ -50,6 +50,7 @@ impl fmt::Display for Func {
         match &self.kind {
             FuncKind::Native(native) => write!(f, "{}", native.0.name),
             FuncKind::Closure(closure) => closure.fmt(f),
+            FuncKind::Forwarding { member, .. } => write!(f, "{member}"),
         }
     }
 }
@@ -63,12 +64,18 @@ impl Trace for Func {
             FuncKind::Closure(closure) => {
                 closure.captured.visit_refs(f);
             }
+            FuncKind::Forwarding { .. } => {}
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FuncKind {
+    /// A qualified dynamic member obtains its witness from its first argument.
+    Forwarding {
+        interface: compose_typeinfo::semantic::DeclaredType,
+        member: String,
+    },
     Native(Static<NativeFuncData>),
     Closure(Box<Closure>),
 }
@@ -82,6 +89,7 @@ impl Func {
         match &self.kind {
             FuncKind::Native(native) => Some(&native.0.scope),
             FuncKind::Closure(_) => None,
+            FuncKind::Forwarding { .. } => None,
         }
     }
 
@@ -89,6 +97,7 @@ impl Func {
         match &self.kind {
             FuncKind::Native(native) => Some(native.0.name),
             FuncKind::Closure(closure) => closure.name.as_ref().map(|name| name.value.as_str()),
+            FuncKind::Forwarding { member, .. } => Some(member),
         }
     }
 
@@ -126,6 +135,7 @@ impl Func {
                 FuncType::Associated => true,
             },
             FuncKind::Closure(closure) => closure.func_type == FuncType::Associated,
+            FuncKind::Forwarding { .. } => false,
         }
     }
 }

@@ -232,6 +232,41 @@ fn explicitly_registered_rust_from_supplies_source_into_evidence() {
 }
 
 #[test]
+fn qualified_conversion_forms_share_the_same_checked_witness() {
+    let source = r#"
+        class Label { number:Int }
+        impl From<Int> for Label { concrete fn from(value:Int) -> Self { Label {number:value} } }
+        let a:Label = From<Int>::from(1);
+        let b = <Label as From<Int>>::from(2);
+        let c = Into<Label>::into(3);
+        println(a.number,b.number,c.number);
+        let erased:Into<Label> = 4;
+        let d = Into<Label>::into(erased);
+        println(d.number);
+    "#;
+    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
+    eval_code(source)
+        .assert_no_errors()
+        .assert_stdout("1 2 3\n4\n");
+}
+
+#[test]
+fn concrete_method_local_generics_are_alpha_renamed_for_execution() {
+    let source = r#"
+        class Label { number:Int }
+        impl From<Int> for Label { concrete fn from(value:Int) -> Self { Label {number:value} } }
+        interface Maker { concrete fn make<T>(self) -> T where T: concrete From<Int>; }
+        impl Maker for Label { concrete fn make<U>(self) -> U where U: concrete From<Int> { U::from(11) } }
+        let result:Label = Label {number:0}.make();
+        println(result.number);
+    "#;
+    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
+    eval_code(source).assert_no_errors().assert_stdout("11\n");
+}
+
+#[test]
 fn applied_interface_dispatch_preserves_arguments_through_erasure() {
     let source = r#"
         interface Compare<T> { fn eq(self, other:T) -> Bool; }

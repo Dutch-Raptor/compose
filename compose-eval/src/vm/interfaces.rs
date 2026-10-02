@@ -31,6 +31,7 @@ pub(crate) struct CheckedInterfaces {
     pub symbols: HashMap<Span, SymbolId>,
     pub expressions: HashMap<Span, T>,
     pub instantiations: HashMap<Span, BTreeMap<SymbolId, T>>,
+    pub callable_parameters: HashMap<Span, Vec<SymbolId>>,
     pub evidence: HashMap<Span, Vec<Evidence>>,
     pub method_owners: HashMap<Span, T>,
 }
@@ -152,7 +153,23 @@ impl Machine<'_> {
                 }
             }
         }
+        for (expr, symbol) in &report.members {
+            if let (Some(span), Some(signature)) = (
+                report.expression_ids.get_span(*expr),
+                report.signatures.get(symbol),
+            ) {
+                checked
+                    .callable_parameters
+                    .insert(span, signature.type_parameters.clone());
+            }
+        }
         for (name, registered) in self.engine.world.library().type_info.types() {
+            if matches!(
+                registered.definition().kind,
+                compose_typeinfo::DefinitionKind::Interface
+            ) {
+                self.interface_specs.insert(registered.definition().identity.to_string(),registered.definition().methods.iter().filter(|method| method.receiver != compose_typeinfo::Receiver::Associated && !method.signature.bounds.iter().any(|(_,interface,mode)| *mode == EvidenceMode::Concrete && matches!(interface,T::App(identity,_) if identity == &registered.definition().identity))).map(|m| m.name.clone()).collect());
+            }
             if let Some(binding) = self.engine.world.library().global.scope().get(name) {
                 if let Value::Type(ty) = binding.read() {
                     checked
@@ -212,6 +229,7 @@ impl Machine<'_> {
             .evidence
             .get(&span)?
             .iter()
+            .rev()
             .find(|e| matches!(&e.interface, T::App(name,_) if name.to_string() == *selected))
             .cloned()
     }
@@ -308,6 +326,12 @@ impl Machine<'_> {
                 "checked implementation evidence could not be instantiated for {target}: {interface}"
             );
         };
+        if index == usize::MAX {
+            return Ok(Value::Func(Func::from(FuncKind::Forwarding {
+                interface,
+                member: name.into(),
+            })));
+        }
         let T::App(identity, _) = &interface else {
             bail!(span, "invalid checked interface application");
         };
@@ -365,6 +389,34 @@ impl Machine<'_> {
                         .iter()
                         .map(|(id, ty)| (*id, self.substitute_type(ty))),
                 );
+                if let (Some(parameters), Some(method)) = (
+                    self.checked_interfaces.callable_parameters.get(&span),
+                    closure.node.cast::<compose_syntax::ast::FnItem>(),
+                ) {
+                    use compose_syntax::ast::AstNode;
+                    let interface_parameters =
+                        self.checked_interfaces.interface_parameters.get(identity);
+                    let self_parameter = self.checked_interfaces.interface_self.get(identity);
+                    let locals: Vec<_> = parameters
+                        .iter()
+                        .filter(|id| {
+                            Some(*id) != self_parameter
+                                && interface_parameters.is_none_or(|p| !p.contains(id))
+                        })
+                        .filter_map(|id| arguments.get(id))
+                        .collect();
+                    for (parameter, argument) in method.type_args().items().zip(locals) {
+                        if let Some(id) = self
+                            .checked_interfaces
+                            .symbols
+                            .get(&parameter.ident().span())
+                        {
+                            closure
+                                .type_arguments
+                                .insert(*id, self.substitute_type(argument));
+                        }
+                    }
+                }
             }
         }
         Ok(value)

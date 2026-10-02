@@ -318,6 +318,12 @@ impl Eval for Expr<'_> {
             Expr::MatchExpression(m) => m.eval(vm),
             Expr::IsExpression(i) => i.eval(vm),
             Expr::ClassLiteral(class) => class.eval(vm),
+            Expr::QualifiedType(qualified) => {
+                compose_library::bail!(
+                    qualified.span(),
+                    "type qualification requires a checked member selection"
+                )
+            }
         }?
         .spanned(span);
 

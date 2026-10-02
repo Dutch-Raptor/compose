@@ -65,6 +65,7 @@ pub const ASSIGN_OP: SyntaxSet = syntax_set![
 ];
 
 pub const ATOMIC_EXPR: SyntaxSet = syntax_set![
+    Lt,
     Ident,
     LeftBrace,
     LeftBracket,

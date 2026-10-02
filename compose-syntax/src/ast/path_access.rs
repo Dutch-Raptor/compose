@@ -1,6 +1,16 @@
 use crate::ast::macros::node;
 use crate::ast::{Expr, Ident};
 
+node! { struct QualifiedType }
+impl<'a> QualifiedType<'a> {
+    pub fn target(self) -> crate::ast::ty::Type<'a> {
+        self.0.cast_first()
+    }
+    pub fn interface(self) -> Option<crate::ast::ty::Type<'a>> {
+        self.0.children().filter_map(|node| node.cast()).nth(1)
+    }
+}
+
 node! {
     struct PathAccess
 }
