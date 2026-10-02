@@ -173,7 +173,8 @@ impl FileCheckResult {
                         {
                             let symbols = Some(&self.resolution.symbol_table);
                             diagnostic.message = format!(
-                                "cannot satisfy concrete {} with an ordinary bound",
+                                "this operation requires `{}: concrete {}`",
+                                actual.display_with_symbols(symbols),
                                 interface.display_with_symbols(symbols)
                             )
                             .into();
@@ -184,6 +185,8 @@ impl FileCheckResult {
                                 "this bound guarantees only its dynamic members",
                             ));
                             diagnostic.hints.clear();
+                            diagnostic.notes.push("an ordinary interface bound provides access only to dynamic members. Add `concrete` to also access concrete members.".into());
+                            diagnostic.code = Some(&compose_error_codes::E0401_CONCRETE_BOUND_REQUIRED);
                             let mut fix = compose_syntax::FixBuilder::new(
                                 format!(
                                     "require `{}: concrete {}`",

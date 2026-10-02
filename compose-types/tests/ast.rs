@@ -1013,9 +1013,21 @@ fn concrete_bound_fix_strengthens_only_the_matching_applied_interface() {
         let diagnostics = report.source_diagnostics();
         let diagnostic = diagnostics
             .iter()
-            .find(|d| d.message.contains("with an ordinary bound"))
+            .find(|d| d.code == Some(&compose_error_codes::E0401_CONCRETE_BOUND_REQUIRED))
             .unwrap_or_else(|| panic!("ordinary-bound error for {source}: {diagnostics:?}"));
         assert_eq!(diagnostic.fixes.len(), 1, "{diagnostics:?}");
+        assert!(
+            diagnostic
+                .notes
+                .iter()
+                .any(|note| note.contains("Add `concrete` to also access concrete members"))
+        );
+        assert!(
+            compose_error_codes::lookup("E0401")
+                .unwrap()
+                .description
+                .contains("static dispatch")
+        );
         assert_eq!(diagnostic.fixes[0].patches.len(), 1);
         let mut repaired = source.to_owned();
         diagnostic.fixes[0].patches[0].apply(&mut repaired);
@@ -1042,6 +1054,26 @@ fn absent_or_erased_concrete_evidence_does_not_offer_a_bound_fix() {
                 .all(|d| d.fixes.is_empty())
         );
     }
+}
+
+#[test]
+fn concrete_bound_error_explanation_examples_match_the_static_checker() {
+    // E0401 checks generic bodies without executing them. The documentation's
+    // evaluator-based doctests cannot check the failing declaration by itself.
+    let explanation = compose_error_codes::lookup("E0401").unwrap().description;
+    let mut examples = 0;
+    for block in explanation.split("```") {
+        if let Some(source) = block.strip_prefix("cmps\n") {
+            let diagnostics = check(source).source_diagnostics();
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert_eq!(diagnostics[0].code, compose_error_codes::lookup("E0401"));
+            examples += 1;
+        } else if let Some(source) = block.strip_prefix("compose\n") {
+            assert_valid(source);
+            examples += 1;
+        }
+    }
+    assert_eq!(examples, 3);
 }
 
 #[test]

@@ -58,6 +58,13 @@ fn concrete_bound_code_action_inserts_the_qualifier_and_clears_the_error() {
     };
     let diagnostics = published.params["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "E0401");
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Add `concrete` to also access concrete members")
+    );
     let actions = request(
         &client,
         2,
