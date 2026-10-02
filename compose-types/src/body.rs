@@ -824,9 +824,17 @@ impl<'a, 'b> Body<'a, 'b> {
                         return;
                     };
                     let access = self.obligations[id].access;
+                    self.file.members.insert(self.file.id(access),*symbol);
                     self.file
                         .check_member_access(*symbol, self.obligations[id].member);
-                    let Ty::Fn(parameters, result) = self.builtin(*symbol, access) else {
+                    let preset = self.file.library_members.iter().find(|member| member.symbol == *symbol).and_then(|member| match &member.owner {
+                        crate::DeclaredType::App(identity,parameters) if self.file.interfaces.contains(identity) => self.solver.known_interface(&head,identity).and_then(|interface| match interface {
+                            Ty::App(_,arguments) => Some(parameters.iter().zip(arguments).filter_map(|(parameter,argument)| match parameter { crate::DeclaredType::Param(id) => Some((*id,argument)), _ => None }).collect()),
+                            _ => None,
+                        }),
+                        _ => None,
+                    }).unwrap_or_default();
+                    let Ty::Fn(parameters, result) = self.file.signatures[symbol].instantiate_with(&mut self.solver,&self.file.origin(access,OriginKind::Definition),preset) else {
                         unreachable!("method signature")
                     };
                     let mut parameters = parameters.into_iter();

@@ -396,6 +396,24 @@ impl TypeResolver {
             })
     }
 
+    pub(crate) fn known_interface(&self, actual: &Ty, identity: &compose_typeinfo::TypeName) -> Option<Ty> {
+        let actual = self.normalized(actual);
+        if matches!(&actual,Ty::App(name,_) if name == identity) { return Some(actual); }
+        let mut applications: Vec<_> = self.bounds.iter().filter(|(subject,interface,_)| self.normalized(subject) == actual && matches!(interface,Ty::App(name,_) if name == identity)).map(|(_,interface,_)| self.normalized(interface)).collect();
+        for implementation in &self.implementations {
+            if !matches!(&implementation.interface,crate::DeclaredType::App(name,_) if name == identity) { continue; }
+            let mut substitutions = BTreeMap::new();
+            if !self.matches_template(&implementation.target,&actual,&mut substitutions) { continue; }
+            let mut constrained = true;
+            compose_typeinfo::coherence::parameters(&implementation.interface,&mut |id| { if !substitutions.contains_key(&id) { constrained = false; } });
+            if !constrained { continue; }
+            let interface: Ty = implementation.interface.map_leaves(&mut |void| match *void {},&mut |_| unreachable!("checked declaration"));
+            applications.push(compose_typeinfo::coherence::substitute(&interface,&substitutions));
+        }
+        applications.dedup();
+        (applications.len() == 1).then(|| applications.remove(0))
+    }
+
     /// Return the expected existential type while retaining the concrete producer.
     pub(crate) fn existential(&mut self, expected: &Ty, actual: &Ty, origin: Origin) -> Option<Ty> {
         let Ty::App(interface, args) = self.head(expected) else {

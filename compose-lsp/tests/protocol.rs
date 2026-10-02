@@ -133,20 +133,28 @@ fn checked_in_modules_example_is_valid_in_the_lsp() {
         format!("file://{path_text}")
     };
     let mut client = Client::new();
-    let diagnostics = client.open(&uri, &std::fs::read_to_string(path).unwrap());
+    let text = std::fs::read_to_string(path).unwrap();
+    // Find tokens so harmless edits to the runnable example do not move test cursors.
+    let token = |needle: &str, offset: usize| {
+        let prefix = &text[..text.find(needle).unwrap()+offset];
+        let line = prefix.bytes().filter(|byte| *byte == b'\n').count() as u32;
+        let character = prefix.rsplit('\n').next().unwrap().encode_utf16().count() as u32;
+        at(&uri,line,character)
+    };
+    let diagnostics = client.open(&uri, &text);
     assert_eq!(diagnostics["diagnostics"], json!([]), "{diagnostics}");
-    let alias = client.request("textDocument/definition", at(&uri, 8, 17));
+    let alias = client.request("textDocument/definition", token("Count {",0));
     assert_eq!(alias["uri"], uri);
-    assert_eq!(alias["range"]["start"], json!({"line": 4, "character": 24}));
-    let original = client.request("textDocument/definition", at(&uri, 4, 14));
+    assert_eq!(alias["range"]["start"], token("as Count",3)["position"]);
+    let original = client.request("textDocument/definition", token("counter::Counter",9));
     assert_eq!(original["uri"], uri.replace("main.cmps", "counter.cmps"));
-    for (line, character, suffix) in [
-        (0, 5, "counter.cmps"),
-        (1, 5, "messages/mod.cmps"),
-        (4, 5, "counter.cmps"),
-        (10, 13, "counter.cmps"),
+    for (needle, offset, suffix) in [
+        ("mod counter",4,"counter.cmps"),
+        ("mod messages",4,"messages/mod.cmps"),
+        ("use counter",4,"counter.cmps"),
+        ("counter::detail",0,"counter.cmps"),
     ] {
-        let module = client.request("textDocument/definition", at(&uri, line, character));
+        let module = client.request("textDocument/definition", token(needle,offset));
         assert_eq!(module["uri"], uri.replace("main.cmps", suffix));
         assert_eq!(module["range"]["start"], json!({"line": 0, "character": 0}));
         assert_eq!(module["range"]["end"], json!({"line": 0, "character": 0}));

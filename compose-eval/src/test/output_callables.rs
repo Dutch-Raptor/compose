@@ -305,3 +305,21 @@ fn equality_uses_directional_applied_contract_and_negates_the_same_method() {
         .assert_no_errors()
         .assert_stdout("true false false\ntrue true false true\ntrue\n");
 }
+
+#[test]
+fn bounded_interface_defaults_retain_the_applied_generic_evidence() {
+    let source = r#"
+        interface Builder<T> where T: concrete From<Int> { fn make(self) -> T { T::from(12) } }
+        class Container<T> { value:T }
+        impl<T> Builder<T> for Container<T> where T: concrete From<Int> {}
+        fn build<T,U>(container:U) -> T where T: concrete From<Int>, U: Builder<T> { container.make() }
+        let container = Container {value:0};
+        let number:Int = build(container);
+        println(number);
+        let erased:Builder<Int> = container;
+        println(erased.make());
+    "#;
+    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    assert!(checked.is_valid(),"{:?}",checked.source_diagnostics());
+    eval_code(source).assert_no_errors().assert_stdout("12\n12\n");
+}

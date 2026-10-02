@@ -936,3 +936,13 @@ fn language_core_survives_a_replacement_standard_library() {
     world.source = Source::new(world.source.id(), "let equal = 1.into();".into());
     assert!(!check_file(&world).unwrap().is_valid());
 }
+
+#[test]
+fn conditional_implementation_cycles_are_not_finite_proofs() {
+    let source = "interface A { concrete fn value() -> Int; } interface B {} class Label{} impl A for Label where Label: concrete B { concrete fn value() -> Int { 1 } } impl B for Label where Label: concrete A {} let value = <Label as A>::value();";
+    let report = check(source);
+    assert!(report.source_diagnostics().iter().any(|diagnostic| diagnostic.message.contains("cycl")),"{:?}",report.source_diagnostics());
+    let source = "interface A<T> { concrete fn value() -> Int; } impl<T> A<T> for Int where Int: concrete A<Vec<T>> { concrete fn value() -> Int { 1 } } let value = <Int as A<Int>>::value();";
+    let report = check(source);
+    assert!(report.source_diagnostics().iter().any(|diagnostic| diagnostic.message.contains("exhaust")),"{:?}",report.source_diagnostics());
+}
