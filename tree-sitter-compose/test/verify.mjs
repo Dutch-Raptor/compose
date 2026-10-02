@@ -38,6 +38,7 @@ for (const [capture, text] of [
   ['keyword', 'extension'], ['keyword', 'interface'], ['keyword', 'impl'],
   ['keyword', 'self'], ['comment', '/* fn hidden() */'],
   ['keyword', 'mod'], ['keyword', 'use'], ['keyword', 'where'],
+  ['keyword', 'concrete'], ['function', 'make'], ['type', 'Builder'],
   ['variable.parameter', 'suffix'], ['variable.parameter', 'callback'],
   ['function', 'display'], ['type', 'Record'],
   ['type.builtin', '!'], ['type.builtin', '()'],

@@ -573,11 +573,15 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
         {
           "type": "type_parameters",
+          "named": true
+        },
+        {
+          "type": "where_clause",
           "named": true
         }
       ]
@@ -1281,6 +1285,10 @@
   },
   {
     "type": "class",
+    "named": false
+  },
+  {
+    "type": "concrete",
     "named": false
   },
   {

@@ -40,6 +40,7 @@ module.exports = grammar({
       'interface',
       field('name', $.identifier),
       optional($.type_parameters),
+      optional($.where_clause),
       field('body', $.braces),
     )),
     impl_block: $ => prec(2, seq(
@@ -59,6 +60,7 @@ module.exports = grammar({
     function_declaration: $ => prec(2, seq($._function_header, ';')),
     _function_header: $ => prec(2, seq(
       optional('pub'),
+      optional('concrete'),
       'fn',
       field('name', $.identifier),
       optional($.type_parameters),
@@ -100,8 +102,8 @@ module.exports = grammar({
     _path_segment: $ => choice($.identifier, alias('root', $.identifier), alias('self', $.identifier), alias('super', $.identifier)),
     where_clause: $ => seq('where', $.where_bound, repeat(seq(',', $.where_bound)), optional(',')),
     where_bound: $ => seq(
-      field('target', $.type), ':', field('constraint', $.type),
-      repeat(seq('+', field('constraint', $.type))),
+      field('target', $.type), ':', optional('concrete'), field('constraint', $.type),
+      repeat(seq('+', optional('concrete'), field('constraint', $.type))),
     ),
     type_parameters: $ => seq('<', $.identifier, repeat(seq(',', $.identifier)), optional(','), '>'),
     type_arguments: $ => seq('<', $.type, repeat(seq(',', $.type)), optional(','), '>'),
@@ -130,7 +132,7 @@ module.exports = grammar({
       'as', 'break', 'class', 'continue', 'else', 'enum', 'extension', 'for',
       'if', 'impl', 'import', 'in', 'interface', 'let', 'loop', 'match', 'mut',
       'ref', 'pub', 'return', 'self', 'root', 'super', 'while', 'is', 'fn',
-      'mod', 'use', 'where', '_', '?', ',', ';', ':', '::', '.',
+      'mod', 'use', 'where', 'concrete', '_', '?', ',', ';', ':', '::', '.',
     ),
     parentheses: $ => seq('(', repeat($._item), ')'),
     brackets: $ => seq('[', repeat($._item), ']'),

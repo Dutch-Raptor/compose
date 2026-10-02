@@ -223,6 +223,18 @@
             ]
           },
           {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "where_clause"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          },
+          {
             "type": "FIELD",
             "name": "body",
             "content": {
@@ -366,6 +378,18 @@
               {
                 "type": "STRING",
                 "value": "pub"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "STRING",
+                "value": "concrete"
               },
               {
                 "type": "BLANK"
@@ -1028,6 +1052,18 @@
           "value": ":"
         },
         {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "concrete"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
           "type": "FIELD",
           "name": "constraint",
           "content": {
@@ -1043,6 +1079,18 @@
               {
                 "type": "STRING",
                 "value": "+"
+              },
+              {
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "concrete"
+                  },
+                  {
+                    "type": "BLANK"
+                  }
+                ]
               },
               {
                 "type": "FIELD",
@@ -1547,6 +1595,10 @@
         {
           "type": "STRING",
           "value": "where"
+        },
+        {
+          "type": "STRING",
+          "value": "concrete"
         },
         {
           "type": "STRING",

@@ -29,7 +29,7 @@
 ["as" "break" "class" "continue" "else" "enum" "extension" "for"
  "if" "impl" "import" "in" "interface" "let" "loop" "match" "mut"
  "ref" "pub" "return" "self" "root" "super" "while" "is" "fn"
- "mod" "use" "where"] @keyword
+ "mod" "use" "where" "concrete"] @keyword
 (operator) @operator
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket
 ["," ";" ":" "::" "."] @punctuation.delimiter

@@ -99,7 +99,8 @@ editor structure survives incomplete code. After grammar edits, run `tree-sitter
 and `node editors/zed/prepare.mjs` from the repository root.
 
 Structured syntax includes modules and nested/aliased `use` trees, function and
-interface signatures, defaults and variadics, qualified types, `where` bounds,
+generic interface signatures and declaration bounds, `concrete fn` members,
+defaults and variadics, qualified types, per-bound `concrete` in `where` clauses,
 `Fn` callable types, unit `()`, and never `!`. Unfinished imports tolerate missing
 closing braces and semicolons so following declarations remain navigable; the
 compiler still reports those syntax errors. The verification script covers corpus

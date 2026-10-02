@@ -22,3 +22,8 @@ fn emit<T>(...values: Display, suffix: String = "!") -> () where T: Display + Ot
 fn accept(callback: Fn(mut Int, ...Display, suffix?: String) -> !) -> ! { panic("stop"); }
 fn qualified() -> root::models::Record {}
 interface Contract { fn display(self) -> String; }
+interface Builder<T> where T: concrete From<Int> {
+    concrete fn make(value: T) -> Self;
+    fn display(self) -> String { "builder" }
+}
+fn convert<T>(value: T) where T: Display + concrete Into<String> {}

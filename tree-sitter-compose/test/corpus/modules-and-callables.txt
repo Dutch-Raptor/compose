@@ -337,3 +337,172 @@ fn later() {}
     (identifier)
     (parameter_list)
     (braces)))
+
+================================================================================
+Mixed generic interfaces and per-bound concrete evidence
+================================================================================
+interface Builder<T> where T: concrete From<Int> {
+    concrete fn make(value: T) -> Self;
+    concrete fn same(self, other: Self) -> Bool { true }
+    fn display(self) -> String { "builder" }
+}
+impl<T, U> Into<U> for T where U: concrete From<T> {
+    fn into(self) -> U { U::from(self) }
+}
+fn convert<T>(value: T) where T: Display + concrete Into<String>, T: concrete From<Int> + Other {
+    From<Int>::from(1);
+    <Label as From<Int>>::from(2);
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (interface_declaration
+    (identifier)
+    (type_parameters
+      (identifier))
+    (where_clause
+      (where_bound
+        (type
+          (type_path
+            (identifier)))
+        (type
+          (type_path
+            (identifier))
+          (type_arguments
+            (type
+              (type_path
+                (identifier)))))))
+    (braces
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (type_path
+                (identifier)))))
+        (type
+          (type_path
+            (identifier))))
+      (function_definition
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier))
+          (parameter
+            (identifier)
+            (type
+              (type_path
+                (identifier)))))
+        (type
+          (type_path
+            (identifier)))
+        (braces
+          (boolean)))
+      (function_definition
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)))
+        (type
+          (type_path
+            (identifier)))
+        (braces
+          (string
+            (string_content))))))
+  (impl_block
+    (type_parameters
+      (identifier)
+      (identifier))
+    (type
+      (type_path
+        (identifier))
+      (type_arguments
+        (type
+          (type_path
+            (identifier)))))
+    (type
+      (type_path
+        (identifier)))
+    (where_clause
+      (where_bound
+        (type
+          (type_path
+            (identifier)))
+        (type
+          (type_path
+            (identifier))
+          (type_arguments
+            (type
+              (type_path
+                (identifier)))))))
+    (braces
+      (function_definition
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)))
+        (type
+          (type_path
+            (identifier)))
+        (braces
+          (identifier)
+          (identifier)
+          (parentheses)))))
+  (function_definition
+    (identifier)
+    (type_parameters
+      (identifier))
+    (parameter_list
+      (parameter
+        (identifier)
+        (type
+          (type_path
+            (identifier)))))
+    (where_clause
+      (where_bound
+        (type
+          (type_path
+            (identifier)))
+        (type
+          (type_path
+            (identifier)))
+        (type
+          (type_path
+            (identifier))
+          (type_arguments
+            (type
+              (type_path
+                (identifier))))))
+      (where_bound
+        (type
+          (type_path
+            (identifier)))
+        (type
+          (type_path
+            (identifier))
+          (type_arguments
+            (type
+              (type_path
+                (identifier)))))
+        (type
+          (type_path
+            (identifier)))))
+    (braces
+      (identifier)
+      (operator)
+      (identifier)
+      (operator)
+      (identifier)
+      (parentheses
+        (number))
+      (operator)
+      (identifier)
+      (identifier)
+      (operator)
+      (identifier)
+      (operator)
+      (operator)
+      (identifier)
+      (parentheses
+        (number)))))
