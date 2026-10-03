@@ -66,7 +66,11 @@ For an editor setup, see the [local Zed extension](../editors/zed/README.md).
 Package imports use linked analysis and unsaved module buffers. Builtins have no
 source definition. Malformed syntax can temporarily suppress name resolution
 within its enclosing body. Completion currently covers receiver methods;
-formatting and semantic highlighting are not implemented.
+semantic highlighting is not implemented. Whole-document formatting uses the shared
+[Compose formatter](../compose-format/README.md), reads unsaved buffer contents,
+and returns UTF-16 text edits without writing files. Syntax errors or invalid
+formatter configuration/directives reject the request; type errors do not prevent
+formatting. Project width settings apply; indentation is always four spaces.
 
 The adapter keeps one in-memory compiler source per document URI. A URI is an
 opaque identity, so unsaved documents work without filesystem reads. The compiler

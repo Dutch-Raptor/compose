@@ -5,6 +5,7 @@ edition.workspace = true
 description = "Language server for the Compose programming language"
 
 [dependencies]
+compose-format.workspace = true
 compose-typeinfo.workspace = true
 compose-library.workspace = true
 compose-project.workspace = true

@@ -9,6 +9,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
+compose-format.workspace = true
 compose-library = { workspace = true }
 compose-eval = { workspace = true }
 compose-syntax = { workspace = true }

@@ -17,6 +17,7 @@ mod check;
 mod error;
 mod explain;
 mod file;
+mod format;
 mod repl;
 mod world;
 
@@ -35,6 +36,8 @@ struct Args {
 
 #[derive(Debug, clap::Subcommand)]
 enum Command {
+    /// Format Compose source without resolving modules or checking types.
+    Fmt(format::Args),
     Repl(ReplArgs),
     File(FileArgs),
     Explain(ExplainArgs),
@@ -94,6 +97,7 @@ fn run() -> Result<(), CliError> {
     ENABLE_TRACE.store(args.trace, std::sync::atomic::Ordering::Relaxed);
 
     match args.command {
+        Command::Fmt(args) => format::run(args)?,
         Command::Repl(args) => repl::repl(args)?,
         Command::File(args) => file::file(args)?,
         Command::Explain(args) => explain::explain_command(args)?,

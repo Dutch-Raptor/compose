@@ -4,6 +4,9 @@ This extension recognizes `.cmps` files and starts `compose-lsp`. It provides
 diagnostics, quick fixes, hover types, go to definition, and find references through
 the language server. The companion Tree-sitter grammar adds syntax highlighting,
 bracket matching, and indentation.
+Whole-document formatting is provided by the LSP using the shared
+[formatter](../../compose-format/README.md). Use Zed's Format Document action;
+format-on-save can use the same document-formatting capability.
 
 For package files, diagnostics and navigation use the linked module tree rooted
 at the package's `main.cmps` or a conventional example entry point. Opening the

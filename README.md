@@ -31,6 +31,8 @@ For more thorough documentation about the language, embedding the language in yo
 See [Compose for Zed](editors/zed/README.md) for syntax highlighting, live
 diagnostics, quick fixes, hover types, definitions, and references in `.cmps` files.
 The [Compose language server](compose-lsp/README.md) also works with other LSP clients.
+Whole-document formatting uses the same engine as `compose fmt`; see the
+[formatter guide](compose-format/README.md) for CLI usage and configuration.
 
 If you want to try out Compose, the easiest way is to use the CLI.
 

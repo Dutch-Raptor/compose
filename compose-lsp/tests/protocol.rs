@@ -45,6 +45,10 @@ impl Client {
             }}),
         );
         assert_eq!(initialized["capabilities"]["positionEncoding"], "utf-16");
+        assert_eq!(
+            initialized["capabilities"]["documentFormattingProvider"],
+            true
+        );
         assert_eq!(initialized["capabilities"]["textDocumentSync"]["change"], 2);
         assert_eq!(
             initialized["capabilities"]["renameProvider"]["prepareProvider"],
@@ -130,6 +134,122 @@ impl Client {
 
 fn at(uri: &str, line: u32, character: u32) -> Value {
     json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}})
+}
+
+fn formatting(uri: &str) -> Value {
+    // The standard Compose style intentionally overrides editor indentation.
+    json!({"textDocument": {"uri": uri}, "options": {"tabSize": 8, "insertSpaces": false}})
+}
+
+#[test]
+fn formatting_uses_unsaved_unicode_crlf_buffers_and_is_a_noop_after_application() {
+    let project = RenameProject::new();
+    project.write("main.cmps", "fn main() {}\n");
+    let uri = project.uri("main.cmps");
+    let mut client = Client::new();
+    let source = "fn main(){\r\nlet café=\"😀\";absent();}";
+    let diagnostics = client.open(&uri, source);
+    assert!(
+        !diagnostics["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .is_empty()
+    );
+    let edits = client.request("textDocument/formatting", formatting(&uri));
+    assert_eq!(edits.as_array().expect("edits").len(), 1);
+    assert_eq!(
+        edits[0]["range"]["start"],
+        json!({"line": 0, "character": 0})
+    );
+    assert_eq!(
+        edits[0]["range"]["end"],
+        json!({"line": 1, "character": source.split('\n').nth(1).expect("last line").encode_utf16().count()})
+    );
+    let output = edits[0]["newText"].as_str().expect("formatted text");
+    assert_eq!(
+        output,
+        "fn main() {\r\n    let café = \"😀\";\r\n    absent();\r\n}\r\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.0.join("main.cmps")).expect("disk"),
+        "fn main() {}\n"
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": output}]}),
+    );
+    client.diagnostics();
+    assert_eq!(
+        client.request("textDocument/formatting", formatting(&uri)),
+        json!([])
+    );
+    client.close();
+}
+
+#[test]
+fn formatting_reads_package_width_and_matches_shared_engine() {
+    let project = RenameProject::new();
+    project.write("compose.toml", "[format]\nmax_width = 30\n");
+    let uri = project.uri("main.cmps");
+    let mut client = Client::new();
+    let source = "fn main(){emit(first_value,second_value,suffix:\"done\");}";
+    client.open(&uri, source);
+    let edits = client.request("textDocument/formatting", formatting(&uri));
+    assert_eq!(
+        edits[0]["newText"],
+        compose_format::format(source, compose_format::Options { max_width: 30 })
+            .expect("shared formatter")
+    );
+    assert!(
+        edits[0]["newText"]
+            .as_str()
+            .expect("output")
+            .contains("emit(\n")
+    );
+    project.write("compose.toml", "[format]\nmax_width = 100\n");
+    let edits = client.request("textDocument/formatting", formatting(&uri));
+    assert_eq!(
+        edits[0]["newText"],
+        compose_format::format(source, compose_format::Options::default()).expect("default width")
+    );
+    project.write("compose.toml", "[format]\nmax_width = 0\n");
+    assert_eq!(
+        client
+            .response("textDocument/formatting", formatting(&uri))
+            .error
+            .expect("configuration error")
+            .code,
+        -32803
+    );
+    client.close();
+}
+
+#[test]
+fn formatting_rejects_bad_syntax_and_directives_but_supports_virtual_documents() {
+    let mut client = Client::new();
+    for (uri, source) in [
+        ("untitled:broken", "fn broken( {"),
+        ("untitled:directive", "// fmt: on\nlet x=1;"),
+    ] {
+        client.open(uri, source);
+        let response = client.response("textDocument/formatting", formatting(uri));
+        assert_eq!(response.error.expect("formatting rejection").code, -32803);
+        assert!(response.result.is_none());
+    }
+    client.open("untitled:valid", "let x=1;");
+    assert_eq!(
+        client.request("textDocument/formatting", formatting("untitled:valid"))[0]["newText"],
+        "let x = 1;\n"
+    );
+    assert_eq!(
+        client
+            .response("textDocument/formatting", json!({}))
+            .error
+            .expect("invalid parameters")
+            .code,
+        -32602
+    );
+    client.close();
 }
 
 struct RenameProject(std::path::PathBuf);
@@ -733,13 +853,13 @@ fn checked_in_modules_example_is_valid_in_the_lsp() {
     let alias = client.request("textDocument/definition", token("Count {", 0));
     assert_eq!(alias["uri"], uri);
     assert_eq!(alias["range"]["start"], token("as Count", 3)["position"]);
-    let original = client.request("textDocument/definition", token("counter::Counter", 9));
-    assert_eq!(original["uri"], uri.replace("main.cmps", "counter.cmps"));
+    let original = client.request("textDocument/definition", token("counting::Counter", 10));
+    assert_eq!(original["uri"], uri.replace("main.cmps", "counting.cmps"));
     for (needle, offset, suffix) in [
-        ("mod counter", 4, "counter.cmps"),
-        ("mod messages", 4, "messages/mod.cmps"),
-        ("use counter", 4, "counter.cmps"),
-        ("counter::detail", 0, "counter.cmps"),
+        ("mod counting", 4, "counting.cmps"),
+        ("mod messaging", 4, "messaging/mod.cmps"),
+        ("use counting", 4, "counting.cmps"),
+        ("counting::detail", 0, "counting.cmps"),
     ] {
         let module = client.request("textDocument/definition", token(needle, offset));
         assert_eq!(module["uri"], uri.replace("main.cmps", suffix));

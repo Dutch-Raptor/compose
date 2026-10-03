@@ -42,6 +42,7 @@ pub fn run(connection: &Connection) -> Result<()> {
             },
         )),
         definition_provider: Some(OneOf::Left(true)),
+        document_formatting_provider: Some(OneOf::Left(true)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         completion_provider: Some(CompletionOptions {
             trigger_characters: Some(vec![".".into()]),
@@ -188,6 +189,19 @@ impl Server {
 
     fn request(&self, request: Request) -> Response {
         let result = match request.method.as_str() {
+            "textDocument/formatting" => {
+                let params = match parse::<lsp_types::DocumentFormattingParams>(request.params) {
+                    Ok(params) => params,
+                    Err(error) => {
+                        return Response::new_err(
+                            request.id,
+                            ErrorCode::InvalidParams as i32,
+                            error.to_string(),
+                        );
+                    }
+                };
+                self.format_document(&params.text_document.uri)
+            }
             "textDocument/completion" => parse::<CompletionParams>(request.params).map(|params| {
                 let position = params.text_document_position;
                 json!(
@@ -264,10 +278,37 @@ impl Server {
             Ok(value) => Response::new_ok(request.id, value),
             Err(error) => Response::new_err(
                 request.id,
-                ErrorCode::InvalidParams as i32,
+                if request.method == "textDocument/formatting" {
+                    -32803
+                } else {
+                    ErrorCode::InvalidParams as i32
+                },
                 error.to_string(),
             ),
         }
+    }
+
+    fn format_document(&self, uri: &Uri) -> serde_json::Result<Value> {
+        let Some(document) = self.documents.get(uri) else {
+            return Ok(Value::Null);
+        };
+        let options = workspace::file_path(uri).map_or_else(
+            || Ok(compose_format::Options::default()),
+            |path| compose_format::options_for_path(&path),
+        );
+        let formatted = options
+            .and_then(|options| compose_format::format(&document.text, options))
+            .map_err(|error| <serde_json::Error as serde::de::Error>::custom(error.to_string()))?;
+        if formatted == document.text {
+            return Ok(json!([]));
+        }
+        let range = positions::range(&document.text, 0..document.text.len()).ok_or_else(|| {
+            <serde_json::Error as serde::de::Error>::custom("document exceeds LSP position limits")
+        })?;
+        Ok(json!([TextEdit {
+            range,
+            new_text: formatted
+        }]))
     }
 
     fn rename(&self, params: RenameParams) -> serde_json::Result<Value> {

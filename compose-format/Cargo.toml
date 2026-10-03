@@ -1,0 +1,12 @@
+[package]
+name = "compose-format"
+version.workspace = true
+edition.workspace = true
+description = "Shared syntax-preserving Compose formatter"
+
+[dependencies]
+compose-syntax.workspace = true
+toml = "0.8"
+
+[lints]
+workspace = true

@@ -77,7 +77,7 @@ impl Workspace {
 
 /// URI escaping is not filesystem escaping: decode UTF-8 percent escapes but
 /// never form-url-decode `+`. Virtual/unsupported URIs must not trigger disk I/O.
-fn file_path(uri: &Uri) -> Option<PathBuf> {
+pub(crate) fn file_path(uri: &Uri) -> Option<PathBuf> {
     let text = uri.as_str();
     if !text.get(..5)?.eq_ignore_ascii_case("file:") {
         return None;

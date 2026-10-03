@@ -372,9 +372,14 @@ pub fn expr_with_braces(p: &mut Parser) {
     };
 }
 
-fn destructure_map_assignment(_p: &mut Parser) {
+fn destructure_map_assignment(p: &mut Parser) {
     trace_fn!("destructure_map_assignment");
-    unimplemented!("destructure map assignment")
+    let start = p.marker();
+    pattern(p, true, false, &mut HashSet::new());
+    p.expect(SyntaxKind::Eq);
+    code_expression(p);
+    p.wrap(start, SyntaxKind::DestructureAssignment);
+    p[start].convert_to_error("map destructuring assignment is not supported");
 }
 
 fn import(p: &mut Parser) {
