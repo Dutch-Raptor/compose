@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import './indents.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const treeSitter = process.env.TREE_SITTER_CLI ?? 'tree-sitter';

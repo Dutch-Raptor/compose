@@ -1,0 +1,36 @@
+{
+
+}
+fn main() {
+
+}
+fn nested() {
+    if true {
+
+    }
+}
+let group = (
+
+);
+let list = [
+
+];
+fn identity<
+    T
+>(
+    value: T
+) -> T {
+    value
+}
+fn apply(
+    callback: Fn(
+        Int
+    ) -> Int
+) {}
+class Box<T> {}
+fn boxed(value: Box<
+    Int
+>) {}
+use child::{
+    value
+};
