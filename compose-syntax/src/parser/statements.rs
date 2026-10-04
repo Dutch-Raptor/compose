@@ -1,10 +1,14 @@
+//! Executable statement lists and statement-only forms.
+//!
+//! This module owns sequencing and termination rules for function and block
+//! bodies. Static declarations are delegated to `items` even when the language
+//! permits those declarations inside a body.
+
 use crate::fix::FixBuilder;
 use crate::kind::SyntaxKind;
 use crate::parser::Parser;
-use crate::parser::classes::class_decl;
 use crate::parser::expressions::{code_expr_prec, code_expression};
-use crate::parser::funcs::{fn_item, interface_decl};
-use crate::parser::implementations::impl_block;
+use crate::parser::items;
 use crate::parser::ty::parse_type;
 use crate::parser::{ExprContext, pattern};
 use crate::precedence::Precedence;
@@ -55,204 +59,7 @@ pub(super) fn statement(p: &mut Parser) {
     }
 }
 
-pub(super) fn item(p: &mut Parser) {
-    trace_fn!("parse_item");
-    let declaration_kind = if p.at(SyntaxKind::PubKW) {
-        p.peeker()
-            .find(|kind| !kind.is_trivia())
-            .unwrap_or(SyntaxKind::End)
-    } else {
-        p.current()
-    };
-    if declaration_kind == SyntaxKind::ModKW {
-        module_decl(p);
-        return;
-    }
-    if declaration_kind == SyntaxKind::UseKW {
-        use_decl(p);
-        return;
-    }
-    if declaration_kind == SyntaxKind::InterfaceKW {
-        crate::parser::funcs::interface_decl(p);
-        return;
-    }
-
-    if declaration_kind == SyntaxKind::FnKW {
-        fn_item(p);
-        return;
-    }
-
-    if declaration_kind == SyntaxKind::ClassKW {
-        class_decl(p);
-        return;
-    }
-
-    if p.at(SyntaxKind::ImplKW) {
-        impl_block(p);
-        return;
-    }
-
-    statement(p);
-}
-
-fn module_decl(p: &mut Parser) {
-    let m = p.before_doc_comments();
-    p.eat_if(SyntaxKind::PubKW);
-    p.assert(SyntaxKind::ModKW);
-    p.expect(SyntaxKind::Ident);
-    if p.at(SyntaxKind::LeftBrace) {
-        let open = p.marker();
-        p.assert(SyntaxKind::LeftBrace);
-
-        module_contents(p, syntax_set!(RightBrace));
-
-        p.expect_closing_delimiter(open, SyntaxKind::RightBrace);
-
-        p.wrap(open, SyntaxKind::ModuleContents);
-    } else {
-        p.expect(SyntaxKind::Semicolon);
-    }
-    p.wrap(m, SyntaxKind::ModuleDecl);
-}
-
-/// Parse the contents of a module. A module consists of static items
-///
-/// An item is:
-///   - A function declaration
-///   - An interface declaration or implementation
-///   - A class of class implementation
-///   - A use statement.
-///   - A module
-pub fn module_contents(p: &mut Parser, end_set: SyntaxSet) {
-    while !p.end() && !p.at_set(end_set) {
-        if p.eat_if(SyntaxKind::Semicolon) {
-            continue;
-        }
-
-        parse_module_item(p);
-    }
-}
-
-fn parse_module_item(p: &mut Parser) {
-    let declaration_kind = if p.at(SyntaxKind::PubKW) {
-        p.peek()
-    } else {
-        p.current()
-    };
-
-    match declaration_kind {
-        SyntaxKind::ModKW => module_decl(p),
-        SyntaxKind::UseKW => use_decl(p),
-        SyntaxKind::InterfaceKW => interface_decl(p),
-        SyntaxKind::FnKW => fn_item(p),
-        SyntaxKind::ClassKW => class_decl(p),
-        SyntaxKind::ImplKW => impl_block(p),
-        _ => {
-            p.unexpected("a module item", Some(MODULE_ITEMS));
-        }
-    }
-}
-
-fn use_decl(p: &mut Parser) {
-    let m = p.before_doc_comments();
-    p.eat_if(SyntaxKind::PubKW);
-    p.assert(SyntaxKind::UseKW);
-    use_tree(p, 0);
-    p.expect(SyntaxKind::Semicolon);
-    p.wrap(m, SyntaxKind::UseDecl);
-}
-
-fn use_tree(p: &mut Parser, depth: usize) {
-    let m = p.marker();
-    if depth >= 256 {
-        p.insert_error_here("import tree nesting exceeds 256 levels");
-        recover_import(p);
-        p.wrap(m, SyntaxKind::UseTreeLeaf);
-        return;
-    }
-
-    if p.at(SyntaxKind::LeftBrace) {
-        use_tree_group(p, depth + 1);
-        return;
-    }
-
-    if import_group_end(p) {
-        // `expect(Ident)` can mark a keyword token as erroneous. Keep a
-        // following declaration's header intact and put the error in this tree.
-        p.insert_error_here("expected an import name");
-        p.wrap(m, SyntaxKind::UseTreeLeaf);
-        return;
-    }
-
-    if !p.expect(SyntaxKind::Ident) {
-        recover_import(p);
-        p.wrap(m, SyntaxKind::UseTreeLeaf);
-        return;
-    }
-
-    if p.eat_if(SyntaxKind::ColonColon) {
-        use_tree(p, depth + 1);
-        p.wrap(m, SyntaxKind::UseTreePath);
-        return;
-    }
-
-    if p.eat_if(SyntaxKind::AsKW) {
-        if import_group_end(p) {
-            p.insert_error_here("expected an alias after `as`");
-        } else if !p.expect(SyntaxKind::Ident) {
-            recover_import(p);
-        }
-    }
-    p.wrap(m, SyntaxKind::UseTreeLeaf);
-}
-
-// Recovery leaves separators and enclosing delimiters for their owning parser.
-// Item starters also protect declarations after an unfinished import group.
-fn recover_import(p: &mut Parser<'_>) {
-    while !import_group_end(p) && !p.at(SyntaxKind::Comma) {
-        p.eat();
-    }
-}
-
-fn import_group_end(p: &Parser<'_>) -> bool {
-    p.current().is_terminator()
-        || matches!(
-            p.current(),
-            SyntaxKind::FnKW
-                | SyntaxKind::ClassKW
-                | SyntaxKind::ImplKW
-                | SyntaxKind::InterfaceKW
-                | SyntaxKind::ModKW
-                | SyntaxKind::UseKW
-                | SyntaxKind::PubKW
-                | SyntaxKind::LetKW
-        )
-}
-
-/// Parses a group at the supplied tree depth, including its braces.
-fn use_tree_group(p: &mut Parser<'_>, depth: usize) {
-    let m = p.marker();
-    p.assert(SyntaxKind::LeftBrace);
-
-    while !import_group_end(p) {
-        let start = p.current_end();
-
-        use_tree(p, depth);
-
-        if p.current_end() == start && !import_group_end(p) && !p.at(SyntaxKind::Comma) {
-            p.unexpected("expected an explicit import path", None);
-        }
-
-        if !import_group_end(p) && !p.eat_if(SyntaxKind::Comma) {
-            p.insert_error_before("expected a comma between the imported items")
-                .with_label_message("help: insert a comma here");
-        }
-    }
-
-    p.expect_closing_delimiter(m, SyntaxKind::RightBrace);
-    p.wrap(m, SyntaxKind::UseTreeGroup);
-}
-
+/// Parses `continue` without consuming its statement terminator.
 pub fn continue_statement(p: &mut Parser) {
     let m = p.marker();
 
@@ -261,6 +68,7 @@ pub fn continue_statement(p: &mut Parser) {
     p.wrap(m, SyntaxKind::ContinueStatement);
 }
 
+/// Parses `return` and its optional value without consuming its terminator.
 pub fn return_statement(p: &mut Parser) {
     let m = p.marker();
     p.assert(SyntaxKind::ReturnKW);
@@ -272,6 +80,7 @@ pub fn return_statement(p: &mut Parser) {
     p.wrap(m, SyntaxKind::ReturnStatement)
 }
 
+/// Parses `break` and its optional value without consuming its terminator.
 pub fn break_statement(p: &mut Parser) {
     let m = p.marker();
     p.assert(SyntaxKind::BreakKW);
@@ -283,6 +92,10 @@ pub fn break_statement(p: &mut Parser) {
     p.wrap(m, SyntaxKind::BreakStatement)
 }
 
+/// Parses a `let` binding, including its optional type and initializer.
+///
+/// Missing bindings and `=` tokens produce recoverable diagnostics. The parser
+/// leaves statement termination to [`code`].
 pub fn let_binding(p: &mut Parser) {
     trace_fn!("parse_let_binding");
     let m = p.before_doc_comments();
@@ -342,6 +155,11 @@ pub fn let_binding(p: &mut Parser) {
     p.wrap(m, SyntaxKind::LetBinding)
 }
 
+/// Parses executable body contents until `end_set` without consuming the end.
+///
+/// Static items are valid in bodies and are delegated to `items`. Non-self-
+/// terminating statements must end with `;`; a missing terminator produces an
+/// insertion fix while retaining the following source for recovery.
 pub fn code(p: &mut Parser, end_set: SyntaxSet) {
     let mut pos = p.current_end();
     while !p.end() && !p.at_set(end_set) {
@@ -351,7 +169,7 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
 
         trace_fn!("code", "loop pos= {}", pos);
         if p.at_set(MODULE_ITEMS) {
-            parse_module_item(p);
+            items::item(p);
             continue;
         }
 
