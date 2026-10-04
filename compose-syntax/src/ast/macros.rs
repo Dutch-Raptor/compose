@@ -1,3 +1,5 @@
+//! Internal macros for uniform typed-node view implementations.
+
 /// Implements [`AstNode`] for a struct whose name matches a [`SyntaxKind`]
 /// variant.
 ///

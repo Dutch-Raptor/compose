@@ -1,3 +1,5 @@
+//! Parenthesized-expression views.
+
 use crate::ast::Expr;
 use crate::ast::macros::node;
 

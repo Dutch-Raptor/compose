@@ -1,3 +1,5 @@
+//! Assignment-expression views and assignment operator classification.
+
 use crate::ast::Expr;
 use crate::ast::macros::node;
 use crate::kind::SyntaxKind;

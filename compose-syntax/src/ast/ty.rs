@@ -1,3 +1,5 @@
+//! Syntactic type-expression, generic-argument, and where-bound views.
+
 use crate::SyntaxKind;
 use crate::SyntaxNode;
 use crate::ast::Ident;

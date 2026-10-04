@@ -1,3 +1,5 @@
+//! Map-literal and map-entry views.
+
 use crate::SyntaxNode;
 use crate::ast::Expr;
 use crate::ast::macros::node;

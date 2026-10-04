@@ -1,3 +1,5 @@
+//! Inherent and interface implementation-block views.
+
 use crate::ast::FnItem;
 use crate::ast::macros::node;
 use crate::ast::ty::{Type, TypeArgs};

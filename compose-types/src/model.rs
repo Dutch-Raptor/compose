@@ -1,3 +1,5 @@
+//! Public type-checking inputs, outputs, origins, and structured diagnostics.
+
 use crate::{DiagnosticId, TyVarId};
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::Span;

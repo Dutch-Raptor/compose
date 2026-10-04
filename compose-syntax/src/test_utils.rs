@@ -1,3 +1,5 @@
+//! Parsing assertions and tree renderers for syntax tests.
+
 use crate::file::FileId;
 use crate::kind::SyntaxKind;
 use crate::{Lexer, Span, SyntaxError, SyntaxNode};

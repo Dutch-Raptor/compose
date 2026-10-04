@@ -1,3 +1,5 @@
+//! Operator-precedence ordering shared by expression parsing and AST operators.
+
 #[derive(Debug, PartialEq, Clone, PartialOrd, Copy)]
 pub enum Precedence {
     Lowest,

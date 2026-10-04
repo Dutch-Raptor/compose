@@ -1,3 +1,5 @@
+//! Conditional and loop views shared by resolution and type checking.
+
 use crate::SyntaxNode;
 use crate::ast::macros::node;
 use crate::ast::pattern::Pattern;

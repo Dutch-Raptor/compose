@@ -1,3 +1,5 @@
+//! Body-owned diagnostic storage and presentation adaptation.
+
 use crate::storage::{IdStore, SessionId};
 use crate::{DiagnosticId, DiagnosticPayload, OriginKind, Type, TypeDiagnostic};
 use compose_library::SourceDiagnostic;

@@ -1,3 +1,5 @@
+//! Sum view over executable statements and nested static items.
+
 use crate::SyntaxNode;
 use crate::ast::macros::node;
 use crate::ast::module::ModuleImport;

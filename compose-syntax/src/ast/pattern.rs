@@ -1,3 +1,5 @@
+//! Binding, destructuring, and match-pattern views.
+
 use crate::ast::macros::node;
 use crate::ast::{AstNode, Expr, Ident, Named, Underscore, Unit};
 use crate::{Span, SyntaxKind, SyntaxNode};

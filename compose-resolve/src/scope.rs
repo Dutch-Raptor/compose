@@ -1,3 +1,5 @@
+//! Lexical and flow scopes, including lookup and frame-stack invariants.
+
 use crate::ExprId;
 use crate::module::ModuleId;
 use compose_typeinfo::SymbolId;

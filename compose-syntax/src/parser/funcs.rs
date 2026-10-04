@@ -1,3 +1,5 @@
+//! Function, interface-method, parameter, and closure grammar.
+
 use crate::kind::SyntaxKind;
 use crate::parser::Parser;
 use crate::parser::expressions::block;

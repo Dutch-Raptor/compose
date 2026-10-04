@@ -1,3 +1,5 @@
+//! Class declaration, field, and class-literal views.
+
 use crate::SyntaxNode;
 use crate::ast::macros::node;
 use crate::ast::ty::{Type, TypeArgs};

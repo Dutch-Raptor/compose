@@ -1,3 +1,5 @@
+//! Interned source-file identities and their path lookup contract.
+
 use std::collections::HashMap;
 use std::fmt;
 use std::fmt::{Debug, Display, Formatter};

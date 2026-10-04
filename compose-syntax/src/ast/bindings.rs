@@ -1,3 +1,5 @@
+//! `let` binding views, including patterns, annotations, and initializers.
+
 use crate::ast::pattern::Pattern;
 use crate::ast::ty::Type;
 use crate::ast::{AstNode, Expr, Ident, node};

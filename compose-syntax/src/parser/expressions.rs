@@ -1,3 +1,5 @@
+//! Expression grammar, precedence handling, and ambiguous brace disambiguation.
+
 use crate::ast::{AssignOp, BinOp};
 use crate::kind::SyntaxKind;
 use crate::parser::classes::class_literal;

@@ -1,3 +1,5 @@
+//! Compact constant sets of [`SyntaxKind`](crate::SyntaxKind) values.
+
 use crate::kind::SyntaxKind;
 
 #[derive(Default, Copy, Clone)]

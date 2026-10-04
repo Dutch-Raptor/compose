@@ -1,3 +1,8 @@
+//! Recovery-capable recursive-descent parsing and concrete-tree construction.
+//!
+//! Grammar modules operate on [`Parser`], while this module owns token movement,
+//! markers, delimiter recovery, and the public whole-module/body entry points.
+
 mod classes;
 mod control_flow;
 mod expressions;

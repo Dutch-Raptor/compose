@@ -1,3 +1,5 @@
+//! Concrete syntax nodes, recovery errors, labels, and tree navigation.
+
 use crate::ast::AstNode;
 use crate::fix::Fix;
 use crate::kind::SyntaxKind;

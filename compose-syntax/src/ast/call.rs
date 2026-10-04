@@ -1,3 +1,5 @@
+//! Function-call views and positional/named argument access.
+
 use crate::SyntaxNode;
 use crate::ast::macros::node;
 use crate::ast::{AstNode, Expr, Named};

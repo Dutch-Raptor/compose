@@ -1,3 +1,5 @@
+//! Inherent and interface implementation-block grammar.
+
 use crate::kind::SyntaxKind;
 use crate::parser::Parser;
 use crate::parser::funcs::fn_item_in_impl;

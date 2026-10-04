@@ -1,3 +1,5 @@
+//! Lossless tokenization with byte spans into the original source.
+
 use crate::file::FileId;
 use crate::kind::SyntaxKind;
 use crate::node::{SyntaxError, SyntaxNode};

@@ -1,3 +1,5 @@
+//! Sum view over every syntax form accepted in expression position.
+
 use crate::SyntaxNode;
 use crate::ast::ClassLiteral;
 use crate::ast::atomics::Unit;

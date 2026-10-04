@@ -1,3 +1,5 @@
+//! Resolver-owned symbol metadata, canonical aliases, and role-checked views.
+
 use crate::ExprId;
 use crate::module::ModuleId;
 use crate::scope::ScopeSource;

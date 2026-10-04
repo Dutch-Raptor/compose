@@ -1,3 +1,5 @@
+//! Range-expression views and inclusive/exclusive bound classification.
+
 use crate::ast::Expr;
 use crate::ast::macros::node;
 use crate::{SyntaxKind, SyntaxNode};

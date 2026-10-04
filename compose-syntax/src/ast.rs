@@ -1,3 +1,9 @@
+//! Typed, read-only views over the lossless concrete syntax tree.
+//!
+//! Views validate a node's syntactic kind and borrow it without lowering or
+//! discarding trivia. Optional accessors represent recoverable missing syntax;
+//! semantic validity remains the responsibility of downstream analysis.
+
 mod assignment;
 mod atomics;
 mod binary;

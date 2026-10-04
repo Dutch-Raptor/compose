@@ -1,3 +1,5 @@
+//! Executable code-list views and their result-expression contract.
+
 use crate::SyntaxNode;
 use crate::ast::macros::node;
 use crate::ast::{ClassDecl, FnItem, ImplBlock, InterfaceDecl, Statement};

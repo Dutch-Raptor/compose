@@ -1,3 +1,5 @@
+//! User-facing source fixes, including interactive snippet placeholders.
+
 use crate::span::HasSpan;
 use crate::{Patch, PatchEngine, Span};
 use ecow::{EcoString, EcoVec};

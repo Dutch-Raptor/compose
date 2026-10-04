@@ -1,3 +1,5 @@
+//! Half-open UTF-8 byte ranges tied to an interned source file.
+
 use crate::SyntaxNode;
 use crate::file::{FileId, VirtualPath};
 use std::fmt::{Debug, Formatter};

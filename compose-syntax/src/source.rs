@@ -1,3 +1,5 @@
+//! Owned source text paired with its stable file identity and parsed tree.
+
 use crate::ast::ModuleContents;
 use crate::file::FileId;
 use crate::node::LinkedNode;

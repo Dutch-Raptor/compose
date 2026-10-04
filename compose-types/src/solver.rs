@@ -1,3 +1,9 @@
+//! AST-independent equality solving, inference, provenance, and finalization.
+//!
+//! Callers submit semantic operations in source order. Each equality is atomic:
+//! failure rolls back facts learned by that equality while retaining prior facts.
+//! Finalization removes all live inference variables from returned types.
+
 use crate::model::SignatureValidity;
 use crate::storage::{IdStore, OriginId, SessionId};
 use crate::{

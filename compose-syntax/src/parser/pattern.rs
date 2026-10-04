@@ -1,3 +1,5 @@
+//! Binding, destructuring, reassignment, and match-pattern grammar.
+
 use crate::kind::SyntaxKind;
 use crate::parser::Parser;
 use crate::parser::expressions::code_expression;

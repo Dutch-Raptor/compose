@@ -1,3 +1,5 @@
+//! Ordered, non-overlapping source replacements and patch application.
+
 use crate::span::HasSpan;
 use ecow::{EcoString, EcoVec};
 use std::ops::Range;

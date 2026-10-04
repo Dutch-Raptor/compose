@@ -1,3 +1,5 @@
+//! Module contents, declarations, and structured `use` tree views.
+
 use crate::ast::macros::node;
 use crate::ast::{AstNode, ClassDecl, Expr, FnItem, Ident, ImplBlock, InterfaceDecl, Str};
 use crate::{Span, SyntaxKind, SyntaxNode, ast};

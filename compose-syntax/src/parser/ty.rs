@@ -1,3 +1,5 @@
+//! Type annotations, generic arguments, and where-bound grammar.
+
 use crate::SyntaxKind;
 use crate::parser::Parser;
 use compose_error_codes::E0009_ARGS_MISSING_COMMAS;

@@ -1,3 +1,5 @@
+//! Resolver-local module namespaces and their stable identities.
+
 use ecow::EcoString;
 use std::num::NonZeroU64;
 

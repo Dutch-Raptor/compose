@@ -1,3 +1,5 @@
+//! Nominal names whose identity is distinct from their display spelling.
+
 use crate::SymbolId;
 use ecow::EcoString;
 use std::fmt;

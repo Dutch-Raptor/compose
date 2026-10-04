@@ -1,3 +1,5 @@
+//! Extraction of authored documentation attached to declarations.
+
 use ecow::EcoString;
 
 use crate::{

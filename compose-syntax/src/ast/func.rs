@@ -1,3 +1,5 @@
+//! Function, interface, parameter, and closure views.
+
 use crate::ast::pattern::Pattern;
 use crate::ast::ty::{Type, TypeArgs};
 use crate::ast::{AstNode, CodeBlock, Expr, Ident, Statement, node};

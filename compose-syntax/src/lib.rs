@@ -1,5 +1,11 @@
 #![allow(dead_code)]
-//! Lossless lexer, parser, syntax tree, typed AST views, spans, and source edits.
+//! Lossless source representation for the Compose static-analysis pipeline.
+//!
+//! This crate turns UTF-8 source into a recovery-capable concrete syntax tree,
+//! then exposes allocation-free typed AST views, stable file/span identities,
+//! diagnostics, and source edits. Resolution and type checking consume these
+//! trees but live in downstream crates; parsing never assigns semantic identity
+//! or assumes that malformed source prevents later analysis.
 
 /// Typed, read-only views over the lossless syntax tree.
 pub mod ast;

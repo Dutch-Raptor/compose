@@ -1,3 +1,5 @@
+//! Namespace path-access expression views.
+
 use crate::ast::macros::node;
 use crate::ast::{Expr, Ident};
 

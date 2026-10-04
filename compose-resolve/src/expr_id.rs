@@ -1,3 +1,5 @@
+//! Dense identities assigned to syntax expressions for downstream table joins.
+
 use compose_syntax::{Span, SyntaxNode};
 use compose_utils::id::IdStore;
 use indexmap::IndexMap;

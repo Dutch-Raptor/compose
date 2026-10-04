@@ -1,3 +1,5 @@
+//! Leaf literals, identifiers, arrays, and block-expression views.
+
 use crate::SyntaxNode;
 use crate::ast::macros::node;
 use crate::ast::{Expr, FnItem, Statement};

@@ -1,3 +1,5 @@
+//! Unary-expression views and operator classification.
+
 use crate::ast::expr::Expr;
 use crate::ast::macros::node;
 use crate::kind::SyntaxKind;

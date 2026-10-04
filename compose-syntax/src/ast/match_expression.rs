@@ -1,3 +1,5 @@
+//! Match-expression and arm views.
+
 use crate::ast::Expr;
 use crate::ast::Pattern;
 use crate::ast::macros::node;

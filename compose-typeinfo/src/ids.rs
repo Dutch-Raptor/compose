@@ -1,3 +1,5 @@
+//! Role-specific wrappers around stable semantic declaration identities.
+
 use std::num::NonZeroU64;
 
 /// A unique identifier for a resolved source symbol.

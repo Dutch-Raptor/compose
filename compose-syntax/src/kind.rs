@@ -1,3 +1,5 @@
+//! Exhaustive token and concrete-syntax node classification.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// Token and composite-node kinds in the lossless Compose syntax tree.
 ///

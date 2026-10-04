@@ -1,3 +1,5 @@
+//! Binary-expression views and operator semantics exposed to consumers.
+
 use crate::ast::{Expr, node};
 use crate::kind::SyntaxKind;
 use crate::precedence::{Precedence, PrecedenceTrait};

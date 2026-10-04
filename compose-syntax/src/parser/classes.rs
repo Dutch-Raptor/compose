@@ -1,3 +1,5 @@
+//! Class declarations, fields, and class-literal expressions.
+
 use crate::kind::SyntaxKind;
 use crate::parser::Parser;
 use crate::parser::expressions::code_expression;

@@ -1,3 +1,5 @@
+//! Non-consuming token scans used to disambiguate nested grammar forms.
+
 use crate::set::SyntaxSet;
 use crate::{Lexer, SyntaxKind, SyntaxNode};
 use ecow::{EcoString, eco_format};
