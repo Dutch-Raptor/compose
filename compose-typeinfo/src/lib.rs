@@ -1,6 +1,8 @@
 //! Runtime-independent nominal declarations and phase-parameterized type expressions.
 pub mod coherence;
+/// Strongly typed identities shared across compiler phases.
 pub mod ids;
+/// Nominal and source-backed names with explicit identity semantics.
 pub mod intern;
 pub mod registry;
 pub mod semantic;

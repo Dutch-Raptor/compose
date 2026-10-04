@@ -3,6 +3,7 @@ use ecow::EcoString;
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// Namespace-aware spelling of a semantic declaration.
 pub enum Name {
     /// A name introduced by the resolver for user/source code.
     Source(SymbolId),
@@ -11,10 +12,12 @@ pub enum Name {
 }
 
 impl Name {
+    /// Creates a name whose identity comes from a resolved source symbol.
     pub fn source(symbol: SymbolId) -> Self {
         Self::Source(symbol)
     }
 
+    /// Creates a stable library/runtime spelling.
     pub fn std(name: impl Into<EcoString>) -> Self {
         Self::Std(name.into())
     }
@@ -70,10 +73,12 @@ impl InterfaceName {
         Self::std(name)
     }
 
+    /// Creates an interface name backed by a resolved source symbol.
     pub fn source(symbol: SymbolId) -> Self {
         Self(Name::source(symbol))
     }
 
+    /// Creates an interface name owned by the library/runtime namespace.
     pub fn std(name: impl Into<EcoString>) -> Self {
         Self(Name::std(name))
     }

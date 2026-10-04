@@ -14,7 +14,10 @@ thread_local! {
 
 static CALL_ID_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
-/// Run a closure with the current indentation level.
+/// Formats and prints one trace line using the calling thread's indentation.
+///
+/// `f` is called even when tracing is globally disabled; callers that need to
+/// avoid formatting work should check [`ENABLE_TRACE`] first.
 pub fn with_indent<F: FnOnce(usize) -> String>(f: F) {
     INDENT.with(|level| {
         let indent = *level.borrow();
@@ -41,6 +44,10 @@ pub struct TraceFnGuard {
 }
 
 impl TraceFnGuard {
+    /// Logs function entry and returns a guard that logs matching exit on drop.
+    ///
+    /// Whether the guard is active is captured at construction, so changing
+    /// [`ENABLE_TRACE`] later cannot unbalance per-thread indentation.
     pub fn new(name: &'static str, message: Option<&str>) -> Self {
         let enabled = ENABLE_TRACE.load(Ordering::Relaxed);
         let start_time = if enabled { Some(Instant::now()) } else { None };
@@ -102,6 +109,7 @@ macro_rules! trace_fn {
 }
 
 #[macro_export]
+/// Logs a message at the current trace indentation when tracing is enabled.
 macro_rules! trace_log {
     ($($tt:tt)*) => {
             if $crate::ENABLE_TRACE.load(std::sync::atomic::Ordering::Relaxed) {

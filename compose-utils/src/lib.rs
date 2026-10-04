@@ -1,3 +1,6 @@
+//! Small identity, lifetime, and tracing utilities shared across Compose crates.
+
+/// Monotonic typed-ID allocation.
 pub mod id;
 mod trace;
 
@@ -7,6 +10,10 @@ use std::ops::{Deref, DerefMut};
 pub use trace::*;
 
 #[derive(Debug)]
+/// Copyable wrapper whose equality and hash use the address of a static value.
+///
+/// Two equal values at distinct addresses remain distinct. This is appropriate
+/// for interned singleton descriptors, not ordinary value equality.
 pub struct Static<T: 'static>(pub &'static T);
 
 impl<T> Deref for Static<T> {
@@ -39,7 +46,10 @@ impl<T> Hash for Static<T> {
     }
 }
 
-/// Automatically calls a deferred function when the returned handle is dropped.
+/// Returns mutable access to `thing` and calls `deferred` when the handle drops.
+///
+/// The callback runs during normal return and unwinding. Leaking the handle (for
+/// example with `mem::forget`) also leaks the deferred effect.
 pub fn defer<T, F: FnOnce(&mut T)>(thing: &mut T, deferred: F) -> impl DerefMut<Target = T> {
     struct DeferHandle<'a, T, F: FnOnce(&mut T)> {
         thing: &'a mut T,

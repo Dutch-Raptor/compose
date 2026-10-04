@@ -7,6 +7,10 @@ use fxhash::FxHashMap;
 use std::fmt::Display;
 
 #[derive(Debug, Clone)]
+/// Resolver-owned metadata indexed by stable symbol identity.
+///
+/// Specialized keys such as [`FunctionId`] are validated against the stored
+/// [`SymbolKind`] before a view is returned.
 pub struct SymbolTable {
     symbols: FxHashMap<SymbolId, Symbol>,
 }
@@ -136,6 +140,7 @@ impl SymbolKey for FieldId {
 }
 
 impl SymbolTable {
+    /// Creates an empty symbol table.
     pub fn new() -> Self {
         Self {
             symbols: FxHashMap::default(),
@@ -167,6 +172,8 @@ impl SymbolTable {
 
     /// Follow alias bindings while preserving their resolved source identity.
     pub fn canonical(&self, mut id: SymbolId) -> SymbolId {
+        // A valid alias chain is acyclic and therefore shorter than the table.
+        // The bound also makes corrupted/cyclic recovery data terminate safely.
         for _ in 0..self.symbols.len() {
             match self.get(id).and_then(|symbol| symbol.alias_of) {
                 Some(target) => id = target,
@@ -182,21 +189,29 @@ impl SymbolTable {
             .filter(|symbol| K::project(symbol).is_some())
     }
 
+    /// Inserts `symbol` unless its identity is already present.
+    ///
+    /// Returns the canonical stored record. An existing record is never replaced.
     pub fn insert(&mut self, symbol: Symbol) -> &mut Symbol {
         self.symbols.entry(symbol.symbol_id).or_insert(symbol)
     }
 
+    /// Iterates symbol identities and metadata in unspecified hash-table order.
     pub fn iter(&self) -> impl Iterator<Item = (&SymbolId, &Symbol)> {
         self.symbols.iter()
     }
 }
 
 #[derive(Debug, Clone)]
+/// Metadata for one resolved binding or declaration.
 pub struct Symbol {
+    /// Source-visible binding name.
     pub name: EcoString,
     /// Documentation comments attached to this symbol's declaration.
     pub documentation: Option<EcoString>,
+    /// Stable identity used by downstream compiler phases.
     pub symbol_id: SymbolId,
+    /// Module in which this binding is introduced.
     pub module_id: ModuleId,
     /// The expression Id of the expression that declared this symbol
     pub symbol_origin: SymbolOrigin,
@@ -204,6 +219,7 @@ pub struct Symbol {
     pub alias_of: Option<SymbolId>,
     /// Resolver-owned definition destination, independent of declaration syntax.
     pub definition_location: Option<(compose_syntax::FileId, std::ops::Range<usize>)>,
+    /// Classification used for role-checked lookup and diagnostics.
     pub symbol_kind: SymbolKind,
     /// A type symbol may also serve as its interface's `Self` binder.
     type_parameter: bool,
@@ -216,6 +232,7 @@ impl AsRef<Symbol> for Symbol {
 }
 
 impl Symbol {
+    /// Creates local symbol metadata with no alias, documentation, or destination.
     pub fn new(
         name: EcoString,
         symbol_id: SymbolId,
@@ -235,16 +252,19 @@ impl Symbol {
         }
     }
 
+    /// Marks this binding as an alias of `alias_of` and returns it for chaining.
     pub fn alias_of(&mut self, alias_of: SymbolId) -> &mut Self {
         self.alias_of = Some(alias_of);
         self
     }
 
+    /// Replaces the declaration origin and returns this symbol for chaining.
     pub fn with_origin(&mut self, symbol_origin: SymbolOrigin) -> &mut Self {
         self.symbol_origin = symbol_origin;
         self
     }
 
+    /// Reclassifies the symbol and clears any type-parameter role.
     pub fn with_kind(&mut self, symbol_kind: SymbolKind) -> &mut Self {
         self.symbol_kind = symbol_kind;
         self.type_parameter = false;
@@ -258,6 +278,7 @@ impl Symbol {
         self
     }
 
+    /// Replaces declaration documentation and returns this symbol for chaining.
     pub fn with_documentation(&mut self, documentation: Option<EcoString>) -> &mut Self {
         self.documentation = documentation;
         self
@@ -265,21 +286,33 @@ impl Symbol {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// How a binding entered its resolver scope.
 pub enum SymbolOrigin {
+    /// Body-local declaration.
     Local(ExprId),
+    /// Module-static declaration.
     Static(ExprId),
+    /// Closure capture and the binding from which it was captured.
     Capture {
+        /// Expression declaring the capture in the current scope.
         capture_decl: ExprId,
+        /// Symbol captured from the enclosing scope.
         source: SymbolId,
     },
+    /// Function or closure parameter.
     Param(ExprId),
+    /// Binding introduced by flow-sensitive pattern matching.
     Flow(ExprId),
+    /// Explicit import binding.
     Import(ExprId),
+    /// Binding introduced by a glob import.
     Glob(ExprId),
+    /// Compiler-provided binding with no source expression.
     Implicit,
 }
 
 impl SymbolOrigin {
+    /// Returns whether a closure must capture bindings with this origin.
     pub fn should_capture(&self) -> bool {
         matches!(
             self,
@@ -292,13 +325,21 @@ impl SymbolOrigin {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Semantic role assigned to a resolved symbol.
 pub enum SymbolKind {
+    /// Local variable or binding.
     Local,
+    /// Callable parameter.
     Param,
+    /// Function or method declaration.
     Function,
+    /// Class field declaration.
     Field,
+    /// Type, interface, or type-parameter declaration.
     Type,
+    /// Module binding.
     Module,
+    /// Module-static value.
     Static,
 }
 
@@ -317,6 +358,7 @@ impl Display for SymbolKind {
 }
 
 impl SymbolOrigin {
+    /// Returns the source expression that introduced this binding, if any.
     pub fn expr_id(&self) -> Option<ExprId> {
         match self {
             SymbolOrigin::Capture { capture_decl, .. } => Some(*capture_decl),
@@ -332,20 +374,29 @@ impl SymbolOrigin {
 }
 
 #[derive(Debug, Clone)]
+/// One resolved use of a symbol.
 pub struct SymbolUsage {
+    /// Binding referenced by the use.
     pub symbol_id: SymbolId,
+    /// Expression containing the use site.
     pub expr_id: ExprId,
 }
 
 #[derive(Debug, Clone)]
+/// Name that could not be resolved in its lexical/module context.
 pub struct UnresolvedSymbol {
+    /// Source spelling that lookup attempted.
     pub name: EcoString,
+    /// Expression containing the unresolved use.
     pub expr_id: ExprId,
+    /// Scope from which a later recovery attempt should start.
     pub scope: ScopeSource,
+    /// Optional role required by the syntactic context.
     pub expected_kind: Option<SymbolKind>,
 }
 
 impl UnresolvedSymbol {
+    /// Records an unresolved name without constraining its eventual role.
     pub fn new(name: EcoString, expr_id: ExprId, scope_source: ScopeSource) -> Self {
         Self {
             name,
@@ -355,6 +406,7 @@ impl UnresolvedSymbol {
         }
     }
 
+    /// Constrains recovery to a symbol of `expected_kind`.
     pub fn with_expected_kind(&mut self, expected_kind: SymbolKind) -> &mut Self {
         self.expected_kind = Some(expected_kind);
         self

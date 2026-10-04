@@ -61,8 +61,11 @@ impl<V: Eq, E: Eq> Eq for TypeExpr<V, E> {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ParameterMode {
     #[default]
+    /// Consumes exactly one argument at its declared position.
     Positional,
+    /// Consumes zero or more positional arguments.
     Variadic,
+    /// May be omitted and supplied by its declared name.
     OptionalNamed,
 }
 
@@ -73,6 +76,7 @@ pub struct FunctionParameter<T> {
     pub name: Option<String>,
     /// The value type accepted by this parameter.
     pub ty: T,
+    /// Argument-matching behavior used by calls and signature equality.
     pub mode: ParameterMode,
 }
 
@@ -101,6 +105,7 @@ impl<T> FunctionParameter<T> {
         Self::new(None, ty)
     }
 
+    /// Creates a parameter that consumes the remaining positional arguments.
     pub fn variadic(name: Option<String>, ty: T) -> Self {
         Self {
             name,
@@ -109,6 +114,7 @@ impl<T> FunctionParameter<T> {
         }
     }
 
+    /// Creates an optional named parameter.
     pub fn optional(name: String, ty: T) -> Self {
         Self {
             name: Some(name),
@@ -117,6 +123,7 @@ impl<T> FunctionParameter<T> {
         }
     }
 
+    /// Copies this parameter's name and mode while replacing its type.
     pub fn map_type<U>(&self, ty: U) -> FunctionParameter<U> {
         FunctionParameter {
             name: self.name.clone(),
@@ -601,6 +608,9 @@ pub fn partial_eq_identity() -> TypeName {
 }
 
 #[must_use]
+/// Builds the language-core `PartialEq<Rhs>` interface declaration.
+///
+/// Repeated calls preserve the nominal interface and binder identities.
 pub fn partial_eq_definition() -> TypeDefinition {
     static SELF: std::sync::LazyLock<TypeParameterId> =
         std::sync::LazyLock::new(TypeParameterId::fresh);
@@ -685,8 +695,11 @@ pub enum EvidenceMode {
 /// Why finite implementation evidence could not be established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceFailure {
+    /// No implementation applies to the requested relationship.
     Missing,
+    /// Establishing the relationship revisited an active proof goal.
     Cycle,
+    /// The bounded proof search exhausted its remaining depth.
     Exhausted,
 }
 

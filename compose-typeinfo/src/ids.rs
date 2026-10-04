@@ -110,10 +110,15 @@ impl SymbolId {
                 .expect("symbol space exhausted"),
         )
     }
+    /// Wraps a non-zero integer as a source symbol identity.
+    ///
+    /// Returns `None` for zero. Callers are responsible for uniqueness within
+    /// the symbol table that will consume the ID.
     pub fn new(id: u64) -> Option<Self> {
         NonZeroU64::new(id).map(Self)
     }
 
+    /// Returns the numerically following identity, saturating at `u64::MAX`.
     pub fn next(&self) -> Self {
         Self(self.0.saturating_add(1))
     }
