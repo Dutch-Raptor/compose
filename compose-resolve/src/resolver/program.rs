@@ -773,7 +773,12 @@ impl ProgramIndex {
                         .resolve_path(import.home, &components)
                         .expect_err("unresolved import frontier")
                         .to_string();
-                    index.error(import.span, format!("{message}; import/alias/re-export chains must reach a declaration (cycles are not allowed)"));
+                    index.error(
+                        import.span,
+                        format!(
+                            "{message}; import/alias/re-export chains must reach a declaration (cycles are not allowed)"
+                        ),
+                    );
                 }
                 break;
             }

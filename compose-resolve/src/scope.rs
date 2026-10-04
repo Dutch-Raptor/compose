@@ -183,14 +183,6 @@ impl Scopes {
             .expect("No scopes on the stack, this is a compiler bug.")
     }
 
-    fn top_lexical_mut(&mut self) -> &mut Scope {
-        self.stack
-            .iter_mut()
-            .rev()
-            .find(|s| s.kind == ScopeKind::Lexical)
-            .expect("No lexical scope found, this is a compiler bug.")
-    }
-
     fn push_scope(&mut self, scope: Scope) {
         self.stack.push(scope);
     }
