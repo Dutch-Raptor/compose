@@ -10,6 +10,9 @@
 macro_rules! node {
     ($(#[$attr:meta])* struct $name:ident) => {
         // Create the struct as a wrapper around a `SyntaxNode` reference.
+        #[doc = concat!("Typed view of a `SyntaxKind::", stringify!($name), "` node.")]
+        #[doc = ""]
+        #[doc = "The view borrows the lossless node and does not validate child shape beyond its node kind."]
         #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
         #[repr(transparent)]
         $(#[$attr])*

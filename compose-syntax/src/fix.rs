@@ -13,6 +13,7 @@ pub struct Snippet {
 }
 
 #[derive(Debug, Clone, PartialEq, Hash, Eq)]
+/// One editable region in a [`Snippet`].
 pub struct SnippetPlaceholder {
     /// Positive tab order. Repeated values are linked editing positions.
     pub tab_stop: NonZeroU32,
@@ -21,6 +22,7 @@ pub struct SnippetPlaceholder {
 }
 
 impl Snippet {
+    /// Appends literal, non-placeholder text.
     pub fn push_text(&mut self, text: &str) {
         self.text.push_str(text);
     }
@@ -43,10 +45,12 @@ impl Snippet {
         });
     }
 
+    /// Returns the plain text inserted by this snippet.
     pub fn text(&self) -> &str {
         &self.text
     }
 
+    /// Returns placeholder ranges in insertion order.
     pub fn placeholders(&self) -> &[SnippetPlaceholder] {
         &self.placeholders
     }
@@ -82,22 +86,31 @@ impl Snippet {
 }
 
 #[derive(Debug, Clone, PartialEq, Hash, Eq)]
+/// Associates an interactive snippet with its equivalent plain patch.
 pub struct FixSnippet {
     /// Index of the plain patch replaced by this interactive snippet.
     pub patch: usize,
+    /// Interactive snippet sent only to clients that support snippet edits.
     pub snippet: Snippet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Failure to attach an interactive snippet to a fix.
 pub enum SnippetFixError {
+    /// The insertion target has no concrete source range.
     SpanWithoutRange,
+    /// The fix already contains its one permitted interactive edit.
     AlreadyPresent,
 }
 
 #[derive(Debug, Clone, PartialEq, Hash, Eq)]
+/// User-facing source correction with one or more atomic text patches.
 pub struct Fix {
+    /// Description shown to the user.
     pub message: EcoString,
+    /// Plain-text edits applicable by every client.
     pub patches: EcoVec<Patch>,
+    /// Where the fix is presented in diagnostic output.
     pub display: FixDisplay,
     /// The span of the "pre-patched" source the fix is about
     pub span: Span,
@@ -107,14 +120,18 @@ pub struct Fix {
 }
 
 #[derive(Debug, Clone, PartialEq, Hash, Eq)]
+/// Placement of a fix in rendered diagnostics.
 pub enum FixDisplay {
+    /// Attach the fix beside a source span.
     Inline {
         /// The span to attach the label to
         span: Span,
     },
+    /// Render the fix after the diagnostic body.
     Footer,
 }
 
+/// Incrementally constructs a [`Fix`] and its coordinated patches.
 pub struct FixBuilder {
     engine: PatchEngine,
     message: EcoString,
@@ -126,6 +143,7 @@ pub struct FixBuilder {
 impl FixBuilder {}
 
 impl<'src> FixBuilder {
+    /// Starts a footer fix concerning `span`.
     pub fn new(message: impl Into<EcoString>, span: Span) -> Self {
         FixBuilder {
             engine: PatchEngine::new(),
@@ -136,21 +154,27 @@ impl<'src> FixBuilder {
         }
     }
 
+    /// Selects where the fix is rendered.
     pub fn display(&mut self, display: FixDisplay) -> &mut FixBuilder {
         self.display = display;
         self
     }
 
+    /// Adds a plain insertion at the start of `node`.
     pub fn insert_before(&mut self, node: &impl HasSpan, text: &str) -> &mut FixBuilder {
         _ = self.engine.insert_before(node, text);
         self
     }
 
+    /// Adds a plain insertion at the end of `node`.
     pub fn insert_after(&mut self, node: &impl HasSpan, text: &str) -> &mut FixBuilder {
         _ = self.engine.insert_after(node, text);
         self
     }
 
+    /// Adds the fix's sole interactive insertion after `node`.
+    ///
+    /// The same plain text is retained as a normal patch for unsupported clients.
     pub fn insert_snippet_after(
         &mut self,
         node: &impl HasSpan,
@@ -173,21 +197,25 @@ impl<'src> FixBuilder {
         Ok(self)
     }
 
+    /// Adds a plain replacement covering `node`.
     pub fn replace_node(&mut self, node: &impl HasSpan, text: &str) -> &mut FixBuilder {
         _ = self.engine.replace_node(node, text);
         self
     }
 
+    /// Adds a deletion covering `node`.
     pub fn delete_node(&mut self, node: &impl HasSpan) -> &mut FixBuilder {
         _ = self.engine.delete_node(node);
         self
     }
 
+    /// Adds an already constructed patch.
     pub fn add_patch(&mut self, patch: Patch) -> &mut FixBuilder {
         self.engine.add_patch(patch);
         self
     }
 
+    /// Snapshots the current builder state as an immutable fix.
     pub fn build(&self) -> Fix {
         Fix {
             message: self.message.clone(),

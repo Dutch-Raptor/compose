@@ -39,10 +39,12 @@ impl VirtualPath {
         Self(path)
     }
 
+    /// Returns a user-facing path spelling.
     pub fn display(&self) -> String {
         self.0.display().to_string()
     }
 
+    /// Borrows the underlying path buffer.
     pub fn as_path(&self) -> &PathBuf {
         &self.0
     }
@@ -61,6 +63,7 @@ impl Debug for VirtualPath {
 pub struct FileId(NonZeroU16);
 
 impl FileId {
+    /// Interns `path`, reusing the identity of an equal path.
     #[track_caller]
     pub fn new(path: impl Into<VirtualPath>) -> Self {
         // Check if the file is already in the interner.
@@ -107,10 +110,12 @@ impl FileId {
     }
 
     #[track_caller]
+    /// Returns the interned path.
     pub fn path(&self) -> &'static VirtualPath {
         self.try_path().expect("file id not interned")
     }
 
+    /// Returns the registered path, or `None` for an unknown ID/poisoned interner.
     pub fn try_path(&self) -> Option<&'static VirtualPath> {
         // Contention does not mean the identifier is absent. Diagnostics may
         // resolve paths while another thread interns a source file.

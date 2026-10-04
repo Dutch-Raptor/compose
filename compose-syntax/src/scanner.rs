@@ -3,16 +3,24 @@ use crate::{Lexer, SyntaxKind, SyntaxNode};
 use ecow::{EcoString, eco_format};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Opening or closing grouping delimiter tracked by [`Scanner`].
 pub enum Delimiter {
+    /// `(` token.
     LeftParen,
+    /// `)` token.
     RightParen,
+    /// `{` token.
     LeftBrace,
+    /// `}` token.
     RightBrace,
+    /// `[` token.
     LeftBracket,
+    /// `]` token.
     RightBracket,
 }
 
 impl Delimiter {
+    /// Returns whether this is an opening delimiter.
     pub fn is_opening(self) -> bool {
         match self {
             Delimiter::LeftParen | Delimiter::LeftBrace | Delimiter::LeftBracket => true,
@@ -20,6 +28,7 @@ impl Delimiter {
         }
     }
 
+    /// Returns whether this is a closing delimiter.
     pub fn is_closing(self) -> bool {
         match self {
             Delimiter::RightParen | Delimiter::RightBrace | Delimiter::RightBracket => true,
@@ -27,6 +36,7 @@ impl Delimiter {
         }
     }
 
+    /// Returns the corresponding opening or closing delimiter.
     pub fn matching(self) -> Delimiter {
         match self {
             Delimiter::LeftParen => Delimiter::RightParen,
@@ -38,6 +48,7 @@ impl Delimiter {
         }
     }
 
+    /// Converts a delimiter token kind, returning `None` for other kinds.
     pub fn from_kind(kind: SyntaxKind) -> Option<Self> {
         match kind {
             SyntaxKind::LeftParen => Some(Delimiter::LeftParen),
@@ -52,11 +63,13 @@ impl Delimiter {
 }
 
 #[derive(Debug, Clone)]
+/// Trivia-skipping token scanner that maintains delimiter nesting.
 pub struct Scanner<'a> {
     lexer: Lexer<'a>,
     delimiters: Vec<Delimiter>,
 }
 
+/// Predicate decision used by [`Scanner::scan_until`].
 pub enum ScanResult {
     /// The current token is a match
     Match,
@@ -67,12 +80,14 @@ pub enum ScanResult {
 }
 
 impl ScanResult {
+    /// Converts true to [`Self::Match`] and false to [`Self::Continue`].
     pub fn from_bool(b: bool) -> Self {
         if b { Self::Match } else { Self::Continue }
     }
 }
 
 impl<'a> Scanner<'a> {
+    /// Wraps a lexer with an initially empty delimiter stack.
     pub fn new(lexer: Lexer<'a>) -> Self {
         Self {
             lexer,
@@ -80,10 +95,12 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// Returns unmatched opening delimiters from outermost to innermost.
     pub fn delimiters(&self) -> &[Delimiter] {
         &self.delimiters
     }
 
+    /// Returns the current delimiter nesting depth.
     pub fn delim_depth(&self) -> usize {
         self.delimiters.len()
     }
@@ -94,16 +111,19 @@ impl<'a> Scanner<'a> {
         self
     }
 
+    /// Seeds the scanner with an already consumed opening delimiter.
     pub fn with_entered_delim(mut self, delim: Delimiter) -> Self {
         debug_assert!(delim.is_opening(), "can only enter an opening delim");
         self.enter(delim);
         self
     }
 
+    /// Records a consumed opening delimiter.
     pub fn enter(&mut self, delimiter: Delimiter) {
         self.delimiters.push(delimiter);
     }
 
+    /// Consumes a matching closing delimiter from the nesting stack.
     pub fn exit(&mut self, delimiter: Delimiter) -> Result<(), EcoString> {
         if self.delimiters.last() != Some(&delimiter.matching()) {
             return Err(eco_format!(
@@ -116,6 +136,7 @@ impl<'a> Scanner<'a> {
         Ok(())
     }
 
+    /// Peeks whether the next raw lexer token has `syntax_kind`.
     pub fn at(&self, syntax_kind: SyntaxKind) -> bool {
         let (kind, _) = self.lexer.clone().next();
         kind == syntax_kind
@@ -160,7 +181,11 @@ impl<'a> Scanner<'a> {
         })
     }
 
-    /// find the corresponding closing delim
+    /// Scans through the current group and returns its corresponding closer.
+    ///
+    /// # Panics
+    ///
+    /// Debug builds panic when no opening delimiter has been entered.
     pub fn matching_closing_delim(&mut self) -> Result<Option<SyntaxNode>, EcoString> {
         let current_level = self.delimiters.len();
         debug_assert!(current_level > 0, "open a delimiter before calling this");
@@ -168,7 +193,9 @@ impl<'a> Scanner<'a> {
         self.scan_until(|delim_stack, _| ScanResult::from_bool(delim_stack.len() == exit_level))
     }
 
-    /// Scans until the predicate yields true. Returns the yielded node if any
+    /// Scans non-trivia tokens until `predicate` matches or requests a stop.
+    ///
+    /// The predicate observes the delimiter stack after processing each token.
     pub fn scan_until(
         &mut self,
         predicate: impl Fn(&[Delimiter], &SyntaxNode) -> ScanResult,
@@ -183,6 +210,7 @@ impl<'a> Scanner<'a> {
         Ok(None)
     }
 
+    /// Returns the next non-trivia token while validating delimiter balance.
     pub fn next(&mut self) -> Result<Option<SyntaxNode>, EcoString> {
         let (mut kind, mut node) = self.lexer.next();
         loop {

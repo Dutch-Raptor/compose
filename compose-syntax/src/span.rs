@@ -5,7 +5,7 @@ use std::num::{NonZeroU16, NonZeroU64};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-/// Defines a range in a source file.
+/// Compact file-and-byte-range location, or a detached sentinel.
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Span(NonZeroU64);
 
@@ -87,10 +87,12 @@ impl Span {
         }
     }
 
+    /// Returns whether this span has no source location.
     pub const fn is_detached(self) -> bool {
         self.0.get() == Self::DETACHED
     }
 
+    /// Returns the owning file identity, if attached.
     pub const fn id(self) -> Option<FileId> {
         match NonZeroU16::new((self.0.get() >> Self::FILE_ID_SHIFT) as u16) {
             None => None,
@@ -98,6 +100,7 @@ impl Span {
         }
     }
 
+    /// Returns the half-open UTF-8 byte range, if attached.
     pub fn range(self) -> Option<Range<usize>> {
         if self.is_detached() {
             return None;
@@ -111,10 +114,13 @@ impl Span {
         Some(start..end)
     }
 
+    /// Returns the byte length of an attached span.
     pub fn len(self) -> Option<usize> {
         self.range().map(|r| r.len())
     }
 
+    /// Returns the smallest same-file span covering both inputs.
+    /// Detached inputs defer to the attached input.
     pub fn join(left: Span, right: Span) -> Span {
         if left.id() != right.id() {
             return left.or(right);
@@ -131,6 +137,7 @@ impl Span {
         Span::new(id, start..end)
     }
 
+    /// Resolves a path beside this span's source file.
     pub fn resolve_path(self, relative_path: impl AsRef<Path>) -> Option<VirtualPath> {
         let id = self.id()?;
         let base = id.path().0.clone().parent()?.to_path_buf();
@@ -148,6 +155,7 @@ impl Span {
         Some(VirtualPath::new(path))
     }
 
+    /// Returns this span when attached, otherwise `other`.
     pub fn or(self, other: Span) -> Span {
         if self.is_detached() {
             return other;
@@ -155,6 +163,7 @@ impl Span {
         self
     }
 
+    /// Returns a one-byte span beginning at this span's end.
     pub fn after(self) -> Self {
         if self.is_detached() {
             return self;
@@ -194,7 +203,9 @@ impl Debug for Span {
     }
 }
 
+/// Value that exposes a source span.
 pub trait HasSpan {
+    /// Returns the value's source span.
     fn span(&self) -> Span;
 }
 

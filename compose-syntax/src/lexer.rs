@@ -7,6 +7,7 @@ use std::ops::Range;
 use unscanny::Scanner;
 
 #[derive(Debug, Clone)]
+/// Stateful lossless lexer for one source file.
 pub struct Lexer<'s> {
     /// Scanner: Contains the source text and a cursor in the source text
     s: Scanner<'s>,
@@ -16,6 +17,7 @@ pub struct Lexer<'s> {
 }
 
 impl<'s> Lexer<'s> {
+    /// Creates a lexer positioned before the first byte of `text`.
     pub fn new(text: &'s str, file_id: FileId) -> Self {
         Self {
             s: Scanner::new(text),
@@ -54,6 +56,7 @@ impl<'s> Lexer<'s> {
 
 /// Whether a character is interpreted as a newline
 #[inline]
+/// Returns whether Compose treats `character` as a line separator.
 pub fn is_newline(character: char) -> bool {
     matches!(
         character,
@@ -79,6 +82,9 @@ impl Lexer<'_> {
 
 impl Lexer<'_> {
     #[allow(clippy::should_implement_trait)]
+    /// Consumes and returns the next token kind and lossless node.
+    ///
+    /// End of input is represented by `SyntaxKind::End`, not `None`.
     pub fn next(&mut self) -> (SyntaxKind, SyntaxNode) {
         debug_assert!(self.error.is_none());
 

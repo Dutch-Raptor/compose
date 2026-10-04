@@ -46,6 +46,7 @@ impl SyntaxNode {
 
 // Converting from and to typed AST nodes.
 impl SyntaxNode {
+    /// Returns whether this node can be viewed as `T`.
     pub fn is<'a, T: AstNode<'a>>(&'a self) -> bool {
         self.cast::<T>().is_some()
     }
@@ -55,10 +56,12 @@ impl SyntaxNode {
         T::from_untyped(self)
     }
 
+    /// Casts the first direct child whose kind is accepted by `T`.
     pub fn try_cast_first<'a, T: AstNode<'a>>(&'a self) -> Option<T> {
         self.children().find_map(Self::cast)
     }
 
+    /// Casts the last direct child whose kind is accepted by `T`.
     pub fn try_cast_last<'a, T: AstNode<'a>>(&'a self) -> Option<T> {
         self.children().rev().find_map(Self::cast)
     }
@@ -73,6 +76,7 @@ impl SyntaxNode {
 }
 
 impl SyntaxNode {
+    /// Returns this leaf/inner/error node's syntax kind.
     pub fn kind(&self) -> SyntaxKind {
         match &self.0 {
             Repr::Leaf(l) => l.kind,
@@ -81,6 +85,7 @@ impl SyntaxNode {
         }
     }
 
+    /// Returns stored text for leaves and error nodes, or an empty string for inner nodes.
     pub fn text(&self) -> &EcoString {
         static EMPTY: EcoString = EcoString::new();
         match &self.0 {
@@ -112,6 +117,7 @@ impl SyntaxNode {
         str
     }
 
+    /// Iterates direct children; leaves and error nodes yield none.
     pub fn children(&self) -> std::slice::Iter<'_, SyntaxNode> {
         match &self.0 {
             Repr::Leaf(_) | Repr::Error(_) => [].iter(),
@@ -119,6 +125,7 @@ impl SyntaxNode {
         }
     }
 
+    /// Clones and returns all direct children.
     pub fn to_children(&self) -> Vec<SyntaxNode> {
         match &self.0 {
             Repr::Leaf(_) | Repr::Error(_) => vec![],
@@ -163,6 +170,7 @@ impl SyntaxNode {
         trace_log!("expected {}, found {:?}", &expected, kind);
     }
 
+    /// Returns the byte span covered by this node.
     pub fn span(&self) -> Span {
         match &self.0 {
             Repr::Leaf(l) => l.span,
@@ -180,6 +188,7 @@ impl SyntaxNode {
             Repr::Error(e) => e.error.severity == SyntaxErrorSeverity::Error,
         }
     }
+    /// Collects error-severity diagnostics in this subtree.
     pub fn errors(&self) -> Vec<SyntaxError> {
         if !self.erroneous() {
             return vec![];
@@ -195,6 +204,7 @@ impl SyntaxNode {
         }
     }
 
+    /// Collects warning-severity diagnostics in this subtree.
     pub fn warnings(&self) -> Vec<SyntaxError> {
         match &self.0 {
             Repr::Error(node) => {
@@ -209,6 +219,9 @@ impl SyntaxNode {
         }
     }
 
+    /// Returns mutable diagnostic data when this is an error node.
+    ///
+    /// Copy-on-write cloning preserves other shared tree snapshots.
     pub fn error_mut(&mut self) -> Option<&mut SyntaxError> {
         match &mut self.0 {
             Repr::Error(e) => Some(&mut Arc::make_mut(e).error),
@@ -426,27 +439,38 @@ pub struct SyntaxError {
     pub label_message: Option<EcoString>,
     /// Related labels that provide additional information.
     pub labels: EcoVec<Label>,
+    /// Registered diagnostic code, when this condition has one.
     pub code: Option<&'static ErrorCode>,
 
+    /// Machine-applicable or suggested source fixes.
     pub fixes: EcoVec<Fix>,
 
+    /// Whether this diagnostic blocks later analysis.
     pub severity: SyntaxErrorSeverity,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
+/// Severity assigned to a syntax diagnostic.
 pub enum SyntaxErrorSeverity {
+    /// Invalid syntax that prevents ordinary downstream analysis.
     Error,
+    /// Recoverable syntax accepted with a non-fatal warning.
     Warning,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
+/// Additional diagnostic annotation attached to a source span.
 pub struct Label {
+    /// Source range annotated by the label.
     pub span: Span,
+    /// Explanation displayed beside the range.
     pub message: EcoString,
+    /// Visual/semantic prominence of the label.
     pub ty: LabelType,
 }
 
 impl Label {
+    /// Creates the primary label identifying the diagnostic's subject.
     pub fn primary(span: Span, message: impl Into<EcoString>) -> Label {
         Label {
             span,
@@ -455,6 +479,7 @@ impl Label {
         }
     }
 
+    /// Creates a supporting secondary label.
     pub fn secondary(span: Span, message: impl Into<EcoString>) -> Label {
         Label {
             span,
@@ -465,47 +490,58 @@ impl Label {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
+/// Prominence of a diagnostic label.
 pub enum LabelType {
+    /// Main source location responsible for the diagnostic.
     Primary,
+    /// Supporting source context.
     Secondary,
 }
 
 impl SyntaxError {
+    /// Replaces the headline message and returns this diagnostic for chaining.
     pub fn with_message(&mut self, message: impl Into<EcoString>) -> &mut Self {
         self.message = message.into();
         self
     }
 
+    /// Appends an explanatory note and returns this diagnostic for chaining.
     pub fn with_note(&mut self, note: impl Into<EcoString>) -> &mut Self {
         self.notes.push(note.into());
         self
     }
 
+    /// Appends remediation guidance and returns this diagnostic for chaining.
     pub fn with_hint(&mut self, hint: impl Into<EcoString>) -> &mut Self {
         self.hints.push(hint.into());
         self
     }
 
+    /// Sets the inline message for the primary span.
     pub fn with_label_message(&mut self, message: impl Into<EcoString>) -> &mut Self {
         self.label_message = Some(message.into());
         self
     }
 
+    /// Appends a related source label.
     pub fn with_label(&mut self, label: Label) -> &mut Self {
         self.labels.push(label);
         self
     }
 
+    /// Assigns a registered diagnostic code.
     pub fn with_code(&mut self, code: &'static ErrorCode) -> &mut Self {
         self.code = Some(code);
         self
     }
 
+    /// Changes whether this diagnostic is an error or warning.
     pub fn with_severity(&mut self, severity: SyntaxErrorSeverity) -> &mut Self {
         self.severity = severity;
         self
     }
 
+    /// Appends a proposed source fix.
     pub fn with_fix(&mut self, fix: Fix) -> &mut Self {
         self.fixes.push(fix);
         self
@@ -529,6 +565,9 @@ impl SyntaxError {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
+/// Syntax node paired with parent and byte-offset navigation context.
+///
+/// The links are built on demand and never mutate the underlying lossless tree.
 pub struct LinkedNode<'a> {
     node: &'a SyntaxNode,
     parent: Option<Arc<LinkedNode<'a>>>,
@@ -539,6 +578,7 @@ pub struct LinkedNode<'a> {
 }
 
 impl<'a> LinkedNode<'a> {
+    /// Creates a root link for `node`.
     pub fn new(node: &'a SyntaxNode) -> Self {
         Self {
             node,
@@ -563,14 +603,17 @@ impl<'a> LinkedNode<'a> {
         self.byte_offset
     }
 
+    /// Returns the underlying node's source span.
     pub fn span(&self) -> Span {
         self.node.span()
     }
 
+    /// Returns the node's byte range computed from traversal offsets.
     pub fn range(&self) -> Range<usize> {
         self.byte_offset..(self.byte_offset + self.node.len())
     }
 
+    /// Finds the first descendant whose stored span exactly equals `span`.
     pub fn find(&self, span: Span) -> Option<LinkedNode<'a>> {
         let self_span = self.span();
         if self_span == span {
@@ -602,6 +645,7 @@ impl<'a> LinkedNode<'a> {
 }
 
 impl<'a> LinkedNode<'a> {
+    /// Iterates direct children with parent links and absolute byte offsets.
     pub fn children(&self) -> LinkedChildren<'a> {
         LinkedChildren {
             parent: Arc::new(self.clone()),
@@ -611,10 +655,12 @@ impl<'a> LinkedNode<'a> {
         }
     }
 
+    /// Returns the linked parent, or `None` at the traversal root.
     pub fn parent(&self) -> Option<&LinkedNode<'a>> {
         self.parent.as_deref()
     }
 
+    /// Returns the nearest ancestor with exactly `kind`.
     pub fn closest_parent(&self, kind: SyntaxKind) -> Option<&LinkedNode<'a>> {
         let mut node = self;
         while let Some(parent) = node.parent() {
@@ -626,6 +672,7 @@ impl<'a> LinkedNode<'a> {
         None
     }
 
+    /// Returns the nearest ancestor whose kind belongs to `kind_set`.
     pub fn closest_parent_any_of(&self, kind_set: SyntaxSet) -> Option<&LinkedNode<'a>> {
         let mut node = self;
         while let Some(parent) = node.parent() {
@@ -637,6 +684,7 @@ impl<'a> LinkedNode<'a> {
         None
     }
 
+    /// Returns the nearest ancestor castable to typed AST view `T`.
     pub fn closest_parent_as<T: AstNode<'a>>(&self) -> Option<T> {
         let mut node = self;
         while let Some(parent) = node.parent() {
@@ -649,10 +697,12 @@ impl<'a> LinkedNode<'a> {
         None
     }
 
+    /// Returns the first direct child with `kind`.
     pub fn first_child_of_kind(&self, kind: SyntaxKind) -> Option<LinkedNode<'a>> {
         self.children().find(|child| child.node().kind() == kind)
     }
 
+    /// Returns the last direct child with `kind`.
     pub fn last_child_of_kind(&self, kind: SyntaxKind) -> Option<LinkedNode<'a>> {
         self.children()
             .rev()

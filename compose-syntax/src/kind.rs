@@ -1,4 +1,8 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Token and composite-node kinds in the lossless Compose syntax tree.
+///
+/// Keyword/token variants name their concrete lexeme; composite variants name
+/// the grammar production represented by an inner node.
 pub enum SyntaxKind {
     Amp,
     AmpAmp,

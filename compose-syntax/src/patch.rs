@@ -4,17 +4,21 @@ use std::ops::Range;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Hash, Eq)]
+/// Byte-oriented edit against one source snapshot.
 pub enum Patch {
+    /// Inserts text at a UTF-8 byte boundary.
     Insert {
         // byte index to insert at within the source
         at: usize,
         text: EcoString,
     },
+    /// Replaces a half-open byte range.
     Replace {
         // byte range to replace within the source
         range: Range<usize>,
         text: EcoString,
     },
+    /// Deletes a half-open byte range.
     Delete {
         // byte range to delete within the source
         range: Range<usize>,
@@ -22,6 +26,11 @@ pub enum Patch {
 }
 
 impl Patch {
+    /// Applies this patch directly to `source`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when positions are out of bounds or not UTF-8 boundaries.
     pub fn apply(&self, source: &mut String) {
         match self {
             Patch::Insert { at, text } => source.insert_str(*at, text),
@@ -96,6 +105,7 @@ impl Patch {
     }
 }
 
+/// Ordered collection of patches with conflict validation and safe application.
 pub struct PatchEngine {
     patches: Vec<Patch>,
 }
@@ -103,25 +113,38 @@ pub struct PatchEngine {
 impl PatchEngine {}
 
 #[derive(Debug, Clone)]
+/// Reason a patch collection cannot be constructed or applied.
 pub enum PatchError {
+    /// A node edit targeted a detached span.
     SpanWithoutRange,
+    /// Shifting an edit would produce a negative byte position.
     OutOfBounds,
-    Conflict { a: Arc<Patch>, b: Arc<Patch> },
+    /// Two edits overlap incompatibly.
+    Conflict {
+        /// First conflicting edit.
+        a: Arc<Patch>,
+        /// Second conflicting edit.
+        b: Arc<Patch>,
+    },
 }
 
 impl PatchEngine {
+    /// Creates an empty patch collection.
     pub fn new() -> Self {
         Self { patches: vec![] }
     }
 
+    /// Appends one patch; conflicts are checked during application.
     pub fn add_patch(&mut self, patch: Patch) {
         self.patches.push(patch);
     }
 
+    /// Appends multiple patches; conflicts are checked during application.
     pub fn add_patches(&mut self, patches: impl IntoIterator<Item = Patch>) {
         self.patches.extend(patches);
     }
 
+    /// Queues an insertion at a node's start.
     pub fn insert_before(
         &mut self,
         node: &impl HasSpan,
@@ -136,6 +159,7 @@ impl PatchEngine {
         Ok(())
     }
 
+    /// Queues an insertion at a node's end.
     pub fn insert_after(
         &mut self,
         node: &impl HasSpan,
@@ -150,6 +174,7 @@ impl PatchEngine {
         Ok(())
     }
 
+    /// Queues replacement of a node's full span.
     pub fn replace_node(
         &mut self,
         node: &impl HasSpan,
@@ -164,6 +189,7 @@ impl PatchEngine {
         Ok(())
     }
 
+    /// Queues deletion of a node's full span.
     pub fn delete_node(&mut self, node: &impl HasSpan) -> Result<(), PatchError> {
         self.add_patch(Patch::Delete {
             range: node.span().range().ok_or(PatchError::SpanWithoutRange)?,
@@ -186,10 +212,15 @@ impl PatchEngine {
         Ok(())
     }
 
+    /// Applies every non-conflicting patch to a complete source string.
     pub fn apply_all(self, source: &str) -> Result<String, PatchError> {
         self.apply_all_with_offset(source, 0)
     }
 
+    /// Applies patches wholly contained in a source snippet.
+    ///
+    /// Patch coordinates are absolute to the original source; `base_offset`
+    /// identifies the snippet's starting byte. Patches outside it are ignored.
     pub fn apply_all_with_offset(
         mut self,
         snippet: &str,

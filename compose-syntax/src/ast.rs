@@ -21,6 +21,7 @@ mod path_access;
 mod pattern;
 mod range;
 mod statement;
+/// Typed views for type annotations and type expressions.
 pub mod ty;
 mod unary;
 
@@ -53,17 +54,27 @@ pub use range::*;
 pub use statement::*;
 pub use unary::*;
 
+/// Lossless typed view over a [`SyntaxNode`] of one expected kind.
+///
+/// Implementations borrow the underlying tree; conversions never allocate or
+/// discard trivia. Accessors may return placeholder nodes where parser recovery
+/// intentionally preserves a typed shape.
 pub trait AstNode<'a>: Sized {
+    /// Casts `node` when its [`SyntaxKind`](crate::SyntaxKind) matches this view.
     fn from_untyped(node: &'a SyntaxNode) -> Option<Self>;
+    /// Returns the borrowed untyped node backing this view.
     fn to_untyped(&self) -> &'a SyntaxNode;
+    /// Returns the complete source span of this typed node.
     fn span(&self) -> Span {
         self.to_untyped().span()
     }
 
+    /// Reconstructs the node's lossless source text.
     fn to_text(&self) -> EcoString {
         self.to_untyped().to_text()
     }
 
+    /// Recasts the same underlying node as another typed view.
     fn cast<T: AstNode<'a>>(&self) -> Option<T> {
         self.to_untyped().cast()
     }

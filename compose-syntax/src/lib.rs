@@ -1,4 +1,7 @@
 #![allow(dead_code)]
+//! Lossless lexer, parser, syntax tree, typed AST views, spans, and source edits.
+
+/// Typed, read-only views over the lossless syntax tree.
 pub mod ast;
 mod file;
 mod fix;
@@ -12,6 +15,7 @@ mod scanner;
 mod set;
 mod source;
 mod span;
+/// Assertion and inspection helpers for syntax-focused tests.
 pub mod test_utils;
 
 pub use file::FileId;

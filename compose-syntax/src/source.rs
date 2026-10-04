@@ -6,7 +6,7 @@ use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// A Compose source file.
+/// Immutable parsed Compose module source.
 ///
 /// Uses reference counting, so it is quite inexpensive to clone
 #[derive(Clone, Debug)]
@@ -22,14 +22,17 @@ struct Repr {
 }
 
 impl Source {
+    /// Parses module source loaded from `path`.
     pub fn from_file(path: impl Into<PathBuf>, text: String) -> Self {
         Self::new(FileId::new(path), text)
     }
 
+    /// Parses module source under a synthetic display `name`.
     pub fn from_string(name: &str, text: impl Into<String>) -> Self {
         Self::new(FileId::fake(name), text.into())
     }
 
+    /// Parses module source with an existing file identity.
     pub fn new(file_id: FileId, text: String) -> Self {
         let line_starts = line_starts(&text, 0).collect();
         let root_node = parse(&text, file_id);
@@ -41,14 +44,17 @@ impl Source {
         }))
     }
 
+    /// Returns this snapshot's file identity.
     pub fn id(&self) -> FileId {
         self.0.id
     }
 
+    /// Returns the authored source text.
     pub fn text(&self) -> &str {
         &self.0.text
     }
 
+    /// Returns text covered by a same-file, UTF-8-aligned span.
     pub fn span_text(&self, span: Span) -> Option<&str> {
         if self.0.id != span.id()? {
             return None;
@@ -57,6 +63,7 @@ impl Source {
         self.0.text.get(span.range()?)
     }
 
+    /// Returns the typed module-root view.
     pub fn module(&self) -> ModuleContents<'_> {
         self.0
             .root_node
@@ -64,10 +71,12 @@ impl Source {
             .expect("parsed source file should finish into a module contents")
     }
 
+    /// Returns the lossless syntax-tree root.
     pub fn root_node(&self) -> &SyntaxNode {
         &self.0.root_node
     }
 
+    /// Returns byte offsets at which source lines begin.
     pub fn line_starts(&self) -> &[usize] {
         &self.0.line_starts
     }
@@ -78,15 +87,18 @@ impl Source {
         *self = Self::new(self.id(), new_text);
     }
 
+    /// Returns non-fatal syntax diagnostics in this snapshot.
     pub fn warnings(&self) -> Vec<SyntaxError> {
         self.0.root_node.warnings()
     }
 
+    /// Finds the node whose stored span exactly equals `span`.
     pub fn find(&self, span: Span) -> Option<LinkedNode<'_>> {
         LinkedNode::new(&self.0.root_node).find(span)
     }
 }
 
+/// Iterates byte offsets at which lines begin, adding `offset` after line one.
 pub fn line_starts(source: &str, offset: usize) -> impl '_ + Iterator<Item = usize> {
     iter::once(0).chain(source.match_indices('\n').map(move |(i, _)| i + 1 + offset))
 }

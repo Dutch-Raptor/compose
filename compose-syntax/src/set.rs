@@ -1,6 +1,7 @@
 use crate::kind::SyntaxKind;
 
 #[derive(Default, Copy, Clone)]
+/// Compact, const-constructible set of [`SyntaxKind`] values.
 pub struct SyntaxSet([u64; BANKS]);
 
 type Bank = u64;
@@ -9,10 +10,12 @@ const BANK_SIZE: usize = 64;
 const BITS: Bank = BANK_SIZE as Bank * 4 - 1;
 
 impl SyntaxSet {
+    /// Creates an empty set.
     pub const fn new() -> Self {
         Self([0; BANKS])
     }
 
+    /// Returns this set with `kind` included.
     pub const fn add(mut self, kind: SyntaxKind) -> Self {
         let (bank, bit) = Self::loc(kind);
 
@@ -27,6 +30,7 @@ impl SyntaxSet {
         (bank, bit)
     }
 
+    /// Returns the union of this set and `other`.
     pub const fn union(mut self, other: Self) -> Self {
         let mut i = 0;
         while i < BANKS {
@@ -36,6 +40,7 @@ impl SyntaxSet {
         self
     }
 
+    /// Returns whether `kind` belongs to the set.
     pub const fn contains(self, kind: SyntaxKind) -> bool {
         let (bank, bit) = Self::loc(kind);
         (self.0[bank as usize] & bit) != 0
