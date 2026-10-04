@@ -2,6 +2,17 @@
 
 ## Language
 
+**Body snippet**:
+A test or documentation fragment interpreted in a function-body context. Its item
+declarations are local to that body and follow ordinary local-item rules.
+_Avoid_: Script, implicit module, top-level executable code
+
+**Module source**:
+Compose source interpreted in module scope, containing static items rather than
+executable statements. Tests and documentation use this context explicitly when
+demonstrating module behavior.
+_Avoid_: Body snippet, script
+
 **Language core**:
 The primitives and interfaces defined by Compose itself for its language semantics.
 Libraries extend the available types and implement core interfaces.
