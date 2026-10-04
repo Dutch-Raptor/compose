@@ -1,5 +1,5 @@
 use crate::ast::macros::node;
-use crate::ast::{AstNode, Expr, Ident, Str};
+use crate::ast::{AstNode, ClassDecl, Expr, FnItem, Ident, ImplBlock, InterfaceDecl, Str};
 use crate::{Span, SyntaxKind, SyntaxNode, ast};
 use ecow::EcoString;
 
@@ -11,6 +11,29 @@ node! { struct UseDecl }
 node! { struct UseTreeGroup }
 node! { struct UseTreeLeaf }
 node! { struct UseTreePath }
+
+node! { struct ModuleContents }
+
+impl<'a> ModuleContents<'a> {
+    pub fn imports(self) -> impl DoubleEndedIterator<Item = UseDecl<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+    pub fn functions(self) -> impl DoubleEndedIterator<Item = FnItem<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+
+    pub fn classes(self) -> impl DoubleEndedIterator<Item = ClassDecl<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+
+    pub fn interfaces(self) -> impl DoubleEndedIterator<Item = InterfaceDecl<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+
+    pub fn implementations(self) -> impl DoubleEndedIterator<Item = ImplBlock<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+}
 
 /// A leaf in a grouped import, retaining real source spans for resolution.
 #[derive(Clone, Debug)]
@@ -178,7 +201,7 @@ impl<'a> ModuleDecl<'a> {
     }
 
     /// `None` denotes an external module declaration.
-    pub fn body(self) -> Option<ast::CodeBlock<'a>> {
+    pub fn body(self) -> Option<ModuleContents<'a>> {
         self.0.try_cast_first()
     }
 }

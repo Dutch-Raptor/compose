@@ -121,7 +121,7 @@ pub enum SyntaxKind {
     Type,
     FunctionTypeParameter,
     WhiteSpace,
-    FnKw,
+    FnKW,
     TypeArgs,
     FnItem,
     ClassKW,
@@ -145,6 +145,7 @@ pub enum SyntaxKind {
     UseTreeGroup,
     UseTreeLeaf,
     UseTreePath,
+    ModuleContents,
 }
 
 impl SyntaxKind {
@@ -289,7 +290,7 @@ impl SyntaxKind {
             SyntaxKind::MatchExpression => "match expression",
             SyntaxKind::TypedPattern => "type binding pattern",
             SyntaxKind::WhiteSpace => "whitespace",
-            SyntaxKind::FnKw => "fn",
+            SyntaxKind::FnKW => "fn",
             SyntaxKind::TypeArgs => "type params",
             SyntaxKind::FnItem => "function",
             SyntaxKind::ClassKW => "class",
@@ -313,6 +314,7 @@ impl SyntaxKind {
             SyntaxKind::UseTreeGroup => "import group",
             SyntaxKind::UseTreeLeaf => "import item",
             SyntaxKind::UseTreePath => "import path",
+            SyntaxKind::ModuleContents => "module contents",
         }
     }
 
@@ -374,7 +376,7 @@ impl SyntaxKind {
                 | Self::WhileKW
                 | Self::PubKW
                 | Self::MatchKW
-                | Self::FnKw
+                | Self::FnKW
                 | Self::ClassKW
                 | Self::ImplKW
                 | Self::WhereKW

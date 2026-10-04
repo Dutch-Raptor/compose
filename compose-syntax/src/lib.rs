@@ -25,7 +25,7 @@ pub use node::LabelType;
 pub use node::SyntaxError;
 pub use node::SyntaxErrorSeverity;
 pub use node::SyntaxNode;
-pub use parser::parse;
+pub use parser::{parse, parse_body};
 pub use patch::{Patch, PatchEngine};
 pub use source::Source;
 pub use span::Span;

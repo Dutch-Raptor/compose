@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+compose-test-support.workspace = true
 compose-typeinfo = {workspace = true}
 compose-error-codes = {workspace = true}
 compose-syntax = {workspace = true}

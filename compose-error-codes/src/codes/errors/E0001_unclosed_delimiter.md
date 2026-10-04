@@ -8,10 +8,10 @@ Unclosed delimiters can happen in several ways: forgetting a closing character, 
 
 #### Example 1: Missing closing parenthesis
 
-```compose error(E0001)
+```compose stage(parse) error(E0001)
 # let unclosed_paren = 2;
 {unclosed_paren == 2;
-let other_statement;
+let other_statement = ();
 ```
 
 ```output error(E0001)
@@ -25,16 +25,16 @@ The opening `(` is never closed before the next statement begins.
 ```compose
 # let unclosed_paren = 2;
 (unclosed_paren == 2);
-let other_statement;
+let other_statement = ();
 ```
 
 ---
 
 #### Example 2: Unexpected closing delimiter
 
-```compose error(E0001)
+```compose stage(parse) error(E0001)
 {
-    let f = { a, b => a == b };
+    let f = { a: Int, b: Int => a == b };
 )
 ```
 
@@ -48,7 +48,7 @@ A block opened with `{` was never closed with `}`. Instead, an unrelated `)` was
 
 ```compose
 {
-    let f = { a, b => a == b };
+    let f = { a: Int, b: Int => a == b };
 }
 ```
 
@@ -56,7 +56,7 @@ A block opened with `{` was never closed with `}`. Instead, an unrelated `)` was
 
 #### Example 3: Reaching the end of the file without closing
 
-```compose error(E0001)
+```compose stage(parse) error(E0001)
 { unclosed_to_eof
 ```
 

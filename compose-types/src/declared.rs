@@ -1,6 +1,6 @@
 //! Portable declarations contain no body-owned inference variables.
 use crate::{DiagnosticId, Origin, Ty, TypeResolver};
-use compose_resolve::SymbolId;
+use compose_typeinfo::TypeParameterId;
 use std::collections::BTreeMap;
 
 /// A portable source type; invalid annotations retain their original diagnostic.
@@ -16,7 +16,7 @@ pub(crate) trait LowerDeclared {
         &self,
         solver: &mut TypeResolver,
         origin: &Origin,
-        substitutions: &BTreeMap<SymbolId, Ty>,
+        substitutions: &BTreeMap<TypeParameterId, Ty>,
     ) -> Ty;
 }
 
@@ -25,7 +25,7 @@ impl LowerDeclared for DeclaredType {
         &self,
         solver: &mut TypeResolver,
         origin: &Origin,
-        substitutions: &BTreeMap<SymbolId, Ty>,
+        substitutions: &BTreeMap<TypeParameterId, Ty>,
     ) -> Ty {
         match self {
             Self::Int => Ty::Int,
@@ -64,7 +64,7 @@ pub(crate) trait InstantiateDeclaration {
         &self,
         solver: &mut TypeResolver,
         origin: &Origin,
-        substitutions: BTreeMap<SymbolId, Ty>,
+        substitutions: BTreeMap<TypeParameterId, Ty>,
     ) -> Ty;
 }
 
@@ -77,7 +77,7 @@ impl InstantiateDeclaration for DeclaredSignature {
         &self,
         solver: &mut TypeResolver,
         origin: &Origin,
-        mut substitutions: BTreeMap<SymbolId, Ty>,
+        mut substitutions: BTreeMap<TypeParameterId, Ty>,
     ) -> Ty {
         for id in &self.type_parameters {
             substitutions

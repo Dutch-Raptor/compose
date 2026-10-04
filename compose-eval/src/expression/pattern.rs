@@ -576,124 +576,39 @@ fn wrong_number_of_elements(
 
 #[cfg(test)]
 mod tests {
-    use crate::test::{assert_eval, eval_code};
-    use compose_error_codes::{
-        E0301_ARRAY_DESTRUCTURING_WRONG_NUMBER_OF_ELEMENTS, E0302_MAP_DESTRUCTURING_UNCOVERED_KEYS,
-        E0303_MAP_DESTRUCTURING_MISSING_KEY_IN_VALUE,
-    };
-
+    use crate::test::{Stage, analyse_code};
     #[test]
-    fn simple_map_destructuring() {
-        assert_eval(
-            r#"
-            let { a, b } = { a: 1, b: 2 };
-            assert::eq(a, 1);
-            assert::eq(b, 2);
-        "#,
-        );
+    fn map_literals_are_rejected_before_destructuring_execution() {
+        for source in [
+            "let {a,b} = {a:1,b:2};",
+            "let {a:x,b:y} = {a:1,b:2};",
+            "let {a: {x:z}} = {a: {x:1}};",
+            "let {a,..rest} = {a:1,b:2};",
+            "let {a} = {b:1};",
+        ] {
+            let result = analyse_code(source, Stage::Parse);
+            assert_eq!(result.reached, Stage::Parse);
+            assert!(!result.errors().is_empty());
+            assert!(result.world.stdout().is_empty());
+        }
     }
-
     #[test]
-    fn simple_array_destructuring() {
-        assert_eval(
-            r#"
-            let [a, b] = [1, 2];
-            assert::eq(a, 1);
-            assert::eq(b, 2);
-        "#,
-        );
-    }
-
-    #[test]
-    fn named_map_destructuring() {
-        assert_eval(
-            r#"
-            let { a: x, b: y } = { a: 1, b: 2 };
-            assert::eq(x, 1);
-            assert::eq(y, 2);
-        "#,
-        );
-    }
-
-    #[test]
-    fn nested_named_map_destructuring() {
-        assert_eval(
-            r#"
-            let { a: { x: z } } = { a: { x: 1 } };
-            assert::eq(z, 1);
-        "#,
-        );
-    }
-
-    #[test]
-    fn spread_map_destructuring() {
-        assert_eval(
-            r#"
-            let { a, ..rest } = { a: 1, b: 2 };
-            assert::eq(a, 1);
-            assert::eq(rest.get("b"), 2);
-        "#,
-        );
-    }
-
-    #[test]
-    fn spread_array_destructuring() {
-        assert_eval(
-            r#"
-            let [a, ..rest] = [1, 2];
-            assert::eq(a, 1);
-            assert::eq(rest, [2]);
-        "#,
-        );
-    }
-
-    #[test]
-    fn literal_pattern() {
-        assert_eval(
-            r#"
-            assert([1, 2] is [1, _]);
-        "#,
-        );
-    }
-
-    #[test]
-    fn map_error_with_unmapped_keys() {
-        eval_code(
-            r#"
-            let { a } = { a: 1, c: 2 };
-        "#,
-        )
-        .assert_errors(&[&E0302_MAP_DESTRUCTURING_UNCOVERED_KEYS]);
-    }
-
-    #[test]
-    fn map_error_with_nonexistent_key() {
-        // TODO: Add error code for nonexistent key
-        eval_code(
-            r#"
-            let { a } = { b: 1 };
-        "#,
-        )
-        .assert_errors(&[&E0303_MAP_DESTRUCTURING_MISSING_KEY_IN_VALUE]);
-    }
-
-    #[test]
-    fn array_error_with_uncovered_elements() {
-        eval_code(
-            r#"
-            let [a] = [1, 2];
-        "#,
-        )
-        .assert_errors(&[&E0301_ARRAY_DESTRUCTURING_WRONG_NUMBER_OF_ELEMENTS]);
-    }
-
-    #[test]
-    fn array_error_with_overcovered_elements() {
-        eval_code(
-            r#"
-            let [a, b] = [1];
-        "#,
-        )
-        .assert_errors(&[&E0301_ARRAY_DESTRUCTURING_WRONG_NUMBER_OF_ELEMENTS]);
+    fn array_destructuring_is_rejected_by_static_checking() {
+        for source in [
+            "let [a,b] = [1,2];",
+            "let [a,..rest] = [1,2];",
+            "let [a] = [1,2];",
+            "let [a,b] = [1];",
+            "assert([1,2] is [1,_]);",
+        ] {
+            let result = analyse_code(source, Stage::Check);
+            assert_eq!(result.reached, Stage::Check);
+            assert!(
+                result
+                    .errors()
+                    .iter()
+                    .any(|d| d.message.contains("supported"))
+            );
+        }
     }
 }

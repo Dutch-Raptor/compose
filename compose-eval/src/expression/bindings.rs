@@ -12,7 +12,12 @@ impl Eval for ast::Ident<'_> {
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated> {
         let span = self.span();
         if let Some(symbol) = vm.checked_interfaces.symbols.get(&span) {
-            if let Some(application) = vm.frames.top.type_parameters.get(symbol) {
+            if let Some(application) = vm
+                .frames
+                .top
+                .type_parameters
+                .get(&compose_typeinfo::TypeParameterId::from_symbol(*symbol))
+            {
                 if let Some(ty) = vm.runtime_type(application) {
                     return Ok(Evaluated::new(compose_library::Value::Type(ty), false));
                 }
@@ -79,174 +84,52 @@ impl<'a> Eval for ast::LetBinding<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::Machine;
-    use crate::test::{TestWorld, assert_eval, assert_eval_with_vm, eval_code_with_vm};
-    use compose_error_codes::{E0004_MUTATE_IMMUTABLE_VARIABLE, W0001_USED_UNINITIALIZED_VARIABLE};
+    use crate::test::{Stage, analyse_code, assert_eval_value};
     use compose_library::Value;
-    use compose_library::foundations::scope::BindingKind;
-    use compose_library::foundations::types::UnitValue;
-
     #[test]
     fn test_let_binding() {
-        let world = TestWorld::new();
-        let mut vm = Machine::new(&world);
-        eval_code_with_vm(&mut vm, &world, "let a = 3")
-            .value
-            .expect("failed to evaluate");
-
-        let binding = vm.get("a").unwrap();
-
-        assert_eq!(binding.read(), &Value::Int(3));
-        assert_eq!(
-            binding.kind(),
-            BindingKind::Immutable { first_assign: None }
-        );
+        assert_eq!(assert_eval_value("let a = 3; a", "Int"), Value::Int(3));
     }
-
     #[test]
     fn test_let_mut_binding() {
-        let world = TestWorld::new();
-        let mut vm = Machine::new(&world);
-        assert_eval_with_vm(&mut vm, &world, "let mut a = 3");
-
-        let binding = vm.get("a").unwrap();
-
-        assert_eq!(binding.read(), &Value::Int(3));
-        assert_eq!(binding.kind(), BindingKind::Mutable);
+        assert_eq!(
+            assert_eval_value("let mut a = 3; a = 4; a", "Int"),
+            Value::Int(4)
+        );
     }
-
-    #[test]
-    fn test_let_binding_without_value() {
-        let world = TestWorld::new();
-        let mut vm = Machine::new(&world);
-        assert_eval_with_vm(&mut vm, &world, "let a");
-
-        let binding = vm.get("a").unwrap();
-
-        assert_eq!(binding.read(), &Value::unit());
-        assert_eq!(binding.kind(), BindingKind::Uninitialized);
-    }
-
-    #[test]
-    fn test_let_mut_binding_without_value() {
-        let world = TestWorld::new();
-        let mut vm = Machine::new(&world);
-        assert_eval_with_vm(&mut vm, &world, "let mut a");
-
-        let binding = vm.get("a").unwrap();
-        assert_eq!(binding.read(), &Value::unit());
-        assert_eq!(binding.kind(), BindingKind::UninitializedMutable);
-    }
-
     #[test]
     fn test_read_ident() {
-        let world = TestWorld::new();
-        let mut vm = Machine::new(&world);
-        // define the variable
-        assert_eval_with_vm(&mut vm, &world, "let a = 3");
-        // read the variable
-        let result = assert_eval_with_vm(&mut vm, &world, "a");
-        assert_eq!(result, Value::Int(3));
+        assert_eq!(assert_eval_value("let a = 3; a", "Int"), Value::Int(3));
     }
-
-    #[test]
-    fn test_read_uninitialised_variable() {
-        let world = TestWorld::new();
-        let mut vm = Machine::new(&world);
-        // set up the variable
-        assert_eval_with_vm(&mut vm, &world, "let a");
-        // reading emits warning
-        let result = eval_code_with_vm(&mut vm, &world, "a")
-            .assert_warnings(&[&W0001_USED_UNINITIALIZED_VARIABLE])
-            .assert_no_errors()
-            .get_value();
-
-        assert_eq!(result, Value::unit());
-    }
-
     #[test]
     fn integration() {
-        let result = assert_eval(
-            r#"
-            let a = 3;
-            let b = 4;
-            let c = a + b;
-            c * 2;
-        "#,
+        assert_eq!(
+            assert_eval_value("let a = 3; let b = 4; let c = a + b; c * 2", "Int"),
+            Value::Int(14)
         );
-
-        assert_eq!(result, Value::Int(14));
     }
-
-    #[test]
-    fn assign_mut() {
-        let world = TestWorld::new();
-        let mut vm = Machine::new(&world);
-        assert_eval_with_vm(&mut vm, &world, "let mut a = 3");
-
-        let binding = vm.get("a").unwrap();
-        assert_eq!(binding.kind(), BindingKind::Mutable);
-
-        assert_eval_with_vm(&mut vm, &world, "a = 4");
-        let result = assert_eval_with_vm(&mut vm, &world, "a");
-        assert_eq!(result, Value::Int(4));
-
-        // should still be mutable
-        let binding = vm.get("a").unwrap();
-        assert_eq!(binding.kind(), BindingKind::Mutable);
-    }
-
-    #[test]
-    fn assign_mut_uninitialised() {
-        let world = TestWorld::new();
-        let mut vm = Machine::new(&world);
-        assert_eval_with_vm(&mut vm, &world, "let mut a");
-
-        let binding = vm.get("a").unwrap();
-        assert_eq!(binding.kind(), BindingKind::UninitializedMutable);
-        assert_eq!(binding.read(), &Value::Unit(UnitValue));
-
-        assert_eval_with_vm(&mut vm, &world, "a = 4");
-        let result = assert_eval_with_vm(&mut vm, &world, "a");
-        assert_eq!(result, Value::Int(4));
-
-        // should now be mutable
-        let binding = vm.get("a").unwrap();
-        assert_eq!(binding.kind(), BindingKind::Mutable);
-    }
-
-    #[test]
-    fn assign_uninitialised() {
-        let world = TestWorld::new();
-        let mut vm = Machine::new(&world);
-        assert_eval_with_vm(&mut vm, &world, "let a");
-
-        let binding = vm.get("a").unwrap();
-        assert_eq!(binding.kind(), BindingKind::Uninitialized);
-        assert_eq!(binding.read(), &Value::unit());
-
-        assert_eval_with_vm(&mut vm, &world, "a = 4");
-        let result = assert_eval_with_vm(&mut vm, &world, "a");
-        assert_eq!(result, Value::Int(4));
-
-        // should now be immutable
-        let binding = vm.get("a").unwrap();
-        assert!(matches!(binding.kind(), BindingKind::Immutable { .. }));
-    }
-
     #[test]
     fn assign_immut_error() {
-        let world = TestWorld::new();
-        let mut vm = Machine::new(&world);
-        assert_eval_with_vm(&mut vm, &world, "let a = 3");
-        let binding = vm.get("a").unwrap();
-        assert_eq!(
-            binding.kind(),
-            BindingKind::Immutable { first_assign: None }
-        );
-        assert_eq!(binding.read(), &Value::Int(3));
-
-        eval_code_with_vm(&mut vm, &world, "a = 4")
-            .assert_errors(&[&E0004_MUTATE_IMMUTABLE_VARIABLE]);
+        analyse_code("let a = 3; a = 4;", Stage::Check)
+            .assert_errors(&[&compose_error_codes::E0004_MUTATE_IMMUTABLE_VARIABLE]);
+    }
+    #[test]
+    fn uninitialised_bindings_are_rejected_before_execution() {
+        for source in [
+            "let a;",
+            "let mut a;",
+            "let a:Int; a;",
+            "let mut a:Int; a = 4;",
+        ] {
+            let result = analyse_code(source, Stage::Check);
+            assert_eq!(result.reached, Stage::Check);
+            assert!(
+                result
+                    .errors()
+                    .iter()
+                    .any(|d| d.message.contains("uninitialized"))
+            );
+            assert!(result.world.stdout().is_empty());
+        }
     }
 }

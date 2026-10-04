@@ -151,7 +151,12 @@ pub use assert_ast;
 
 pub fn test_parse(code: &str) -> SyntaxNode {
     let file_id = FileId::new("main.comp");
-    crate::parse(code, file_id)
+    crate::parse_body(code, file_id)
+}
+
+/// Parse module source explicitly, including its module-scope restrictions.
+pub fn test_parse_module(code: &str) -> SyntaxNode {
+    crate::parse(code, test_file_id())
 }
 
 #[track_caller]

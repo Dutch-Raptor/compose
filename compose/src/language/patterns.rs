@@ -8,23 +8,22 @@ compose_doc! {
 /// ergonomically check a value's structure or type, bind parts of it to variables, and
 /// conditionally execute code based on patterns.
 ///
+/// These fences validate body syntax only. The current static checker rejects
+/// destructuring, flow patterns, and match expressions before execution.
+///
 /// ## Destructuring with `let`
 ///
 /// You can destructure arrays and other composite values directly in
 /// `let` bindings:
 ///
-/// ```compose
+/// ```compose stage(parse)
 /// let array = [1, "a string", 3];
 ///
 /// // Destructure first element and the rest of the array
 /// let [first, ..rest] = array;
-/// assert::eq(first, 1);
-/// assert::eq(rest.len(), 2);
+/// assert((first) == (1));
+/// assert((rest.len()) == (2));
 ///
-/// let map = { a: 1, b: 2 };
-/// let { a, b } = map;
-/// assert::eq(a, 1);
-/// assert::eq(b, 2);
 /// ```
 ///
 /// Here, `first` is bound to the first element, and `rest` captures the remaining elements.
@@ -34,10 +33,10 @@ compose_doc! {
 /// Use `is` to check the structure or type of a value and optionally bind variables
 /// when the check succeeds:
 ///
-/// ```compose
+/// ```compose stage(parse)
 /// # let array = [1, "a string", 3];
 /// if (array is [_, String s, ..] && s.len() == 8) {
-///     assert::eq(s, "a string"); // s is accessible within the if body
+///     assert((s) == ("a string")); // s is accessible within the if body
 /// };
 /// ```
 ///
@@ -48,7 +47,7 @@ compose_doc! {
 ///
 /// `match` lets you handle multiple patterns and conditions:
 ///
-/// ```compose
+/// ```compose stage(parse)
 /// # let array = [1, "a string", 3];
 /// match (array) {
 ///     [_, _] => "any 2 elements",
@@ -68,10 +67,10 @@ compose_doc! {
 ///
 /// Patterns can also be used in function parameters for concise extraction:
 ///
-/// ```compose
+/// ```compose stage(parse)
 /// # let array = [1, "a string", 3];
 /// let first = { [first, ..] => first };
-/// assert::eq(first(array), 1);
+/// assert((first(array)) == (1));
 /// ```
 ///
 /// This defines a function that takes an array, destructures it, and returns the

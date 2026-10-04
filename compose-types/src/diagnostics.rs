@@ -346,7 +346,7 @@ fn annotation_snippet(
                 let declared_name = unknown
                     .parameter
                     .and_then(|id| symbols?.get(id))
-                    .map(|symbol| symbol.name.as_str());
+                    .map(|symbol| symbol.metadata().name.as_str());
                 let fallback_name;
                 let name = if let Some(name) = declared_name {
                     name
@@ -387,7 +387,7 @@ fn annotation_snippet(
                 snippet.push_text(") -> ");
                 write(result, cause, symbols, snippet, holes)?;
             }
-            Type::Param(id) => snippet.push_text(&symbols?.get(*id)?.name),
+            Type::Param(id) => snippet.push_text(&symbols?.get(id)?.metadata().name),
             _ => snippet.push_text(&ty.to_string()),
         }
         Some(())

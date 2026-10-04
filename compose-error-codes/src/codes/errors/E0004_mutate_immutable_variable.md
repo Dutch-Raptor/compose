@@ -8,7 +8,7 @@ Variables declared with `let` are **immutable by default**.
 
 ### Example of erroneous code
 
-```compose error(E0004)
+```compose stage(check) error(E0004)
 let b = 4;
 b = 5;
 ```
@@ -19,9 +19,8 @@ b = 5;
 
 Or
 
-```compose error(E0004)
-let a;
-a = 2;
+```compose stage(check) error(E0004)
+let a = 2;
 a = 3;
 ```
 

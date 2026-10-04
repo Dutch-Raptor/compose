@@ -3,31 +3,14 @@ use super::*;
 #[test]
 fn milestone_example_runs_as_documented() {
     let source = include_str!("../../../examples/output_callables.cmps");
-    let world = TestWorld::from_str(source);
-    let snapshot = world.entrypoint_src();
-    let graph = compose_project::ModuleGraph {
-        modules: vec![compose_project::ModuleNode {
-            parent: None,
-            name: "root".into(),
-            public: true,
-            body: snapshot.root_node().span(),
-            source: snapshot,
-            revision: 0,
-            directory: Default::default(),
-            children: vec![],
-        }],
-        diagnostics: vec![],
-        lookup_paths: Default::default(),
-        source_revision: 0,
-    };
-    let Warned { value, warnings } = crate::eval_program(&graph, &mut Machine::new(&world));
-    TestResult {
-        value,
-        warnings,
-        world,
-    }
-    .assert_no_errors()
-    .assert_stdout("42 items true\n[1, two] done\nhello\n");
+    let world = TestWorld::builder()
+        .entrypoint("main.cmps", module(source))
+        .build()
+        .unwrap();
+    let result = eval_fixture(world);
+    assert_eq!(result.reached, Stage::Run);
+    assert_eq!(result.errors()[0].message, "Panic: I give up");
+    result.assert_stdout("42 items true\n[1, two] done\nhello\n");
 }
 
 #[test]
@@ -115,7 +98,7 @@ fn panic_aborts_and_assert_message_is_eager() {
 #[test]
 fn source_callable_results_respect_value_discard() {
     assert_eval(
-        "fn no_value() -> () { 4; } assert::eq(no_value(), ()); let discard = { => 4; }; assert::eq(discard(), ()); fn branch() -> () { if (true) { 4; } else { 5; } } assert::eq(branch(), ());",
+        "fn no_value() -> () { 4; } assert((no_value()) == (())); let discard = { => 4; }; assert((discard()) == (())); fn branch() -> () { if (true) { 4; } else { 5; } } assert((branch()) == (()));",
     );
     assert_eval(
         "fn even(n: Int) -> Bool { if (n == 0) { true } else { odd(n - 1) } } fn odd(n: Int) -> Bool { if (n == 0) { false } else { even(n - 1) } } assert(even(10));",
@@ -154,7 +137,7 @@ fn associated_self_results_do_not_prevent_interface_values() {
         let value: Named = Label::make();
         println(value.name());
     "#;
-    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    let checked = compose_types::check_file(&TestWorld::from_body(source)).unwrap();
     assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
     eval_code(source)
         .assert_no_errors()
@@ -184,7 +167,7 @@ fn applied_conversions_and_mixed_defaults_use_checked_type_arguments() {
         let named:Named = label;
         println(named.ready());
     "#;
-    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    let checked = compose_types::check_file(&TestWorld::from_body(source)).unwrap();
     assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
     eval_code(source)
         .assert_no_errors()
@@ -206,7 +189,7 @@ fn standard_prelude_conversions_preserve_reference_identity() {
         let other = Label::from(5);
         println(other.number);
     "#;
-    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    let checked = compose_types::check_file(&TestWorld::from_body(source)).unwrap();
     assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
     eval_code(source)
         .assert_no_errors()
@@ -215,20 +198,19 @@ fn standard_prelude_conversions_preserve_reference_identity() {
 
 #[test]
 fn explicitly_registered_rust_from_supplies_source_into_evidence() {
-    let mut world = TestWorld::new();
-    world
-        .library
+    let mut library = compose_library::Library::default();
+    library
         .register_from_cloned::<bool, i64>("compose_library")
         .unwrap();
-    let mut vm = Machine::new(&world);
-    eval_code_with_vm(
-        &mut vm,
-        &world,
-        "let value:Int = true.into(); println(value);",
-    )
-    .assert_no_errors()
-    .assert_stdout("1\n");
-    assert!(compose_types::check_file(&world).unwrap().is_valid());
+    let world = TestWorld::builder()
+        .entrypoint(
+            "main.comp",
+            body("let value:Int = true.into(); println(value);"),
+        )
+        .library(library)
+        .build()
+        .unwrap();
+    eval_fixture(world).assert_no_errors().assert_stdout("1\n");
 }
 
 #[test]
@@ -244,7 +226,7 @@ fn qualified_conversion_forms_share_the_same_checked_witness() {
         let d = Into<Label>::into(erased);
         println(d.number);
     "#;
-    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    let checked = compose_types::check_file(&TestWorld::from_body(source)).unwrap();
     assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
     eval_code(source)
         .assert_no_errors()
@@ -261,7 +243,7 @@ fn concrete_method_local_generics_are_alpha_renamed_for_execution() {
         let result:Label = Label {number:0}.make();
         println(result.number);
     "#;
-    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    let checked = compose_types::check_file(&TestWorld::from_body(source)).unwrap();
     assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
     eval_code(source).assert_no_errors().assert_stdout("11\n");
 }
@@ -280,7 +262,7 @@ fn applied_interface_dispatch_preserves_arguments_through_erasure() {
         let strings:Compare<String> = label;
         println(numbers.eq(1),strings.eq("text"));
     "#;
-    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    let checked = compose_types::check_file(&TestWorld::from_body(source)).unwrap();
     assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
     eval_code(source)
         .assert_no_errors()
@@ -299,7 +281,7 @@ fn equality_uses_directional_applied_contract_and_negates_the_same_method() {
         let erased:PartialEq<Int> = label;
         println(erased == 4);
     "#;
-    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    let checked = compose_types::check_file(&TestWorld::from_body(source)).unwrap();
     assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
     eval_code(source)
         .assert_no_errors()
@@ -319,7 +301,7 @@ fn bounded_interface_defaults_retain_the_applied_generic_evidence() {
         let erased:Builder<Int> = container;
         println(erased.make());
     "#;
-    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    let checked = compose_types::check_file(&TestWorld::from_body(source)).unwrap();
     assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
     eval_code(source)
         .assert_no_errors()
@@ -329,7 +311,7 @@ fn bounded_interface_defaults_retain_the_applied_generic_evidence() {
 #[test]
 fn identity_conversion_preserves_first_class_functions() {
     let source = "let original:Fn(Int)->Int = {x=>x+1}; let copied:Fn(Int)->Int = original.into(); println(original(4),copied(4));";
-    let checked = compose_types::check_file(&TestWorld::from_str(source)).unwrap();
+    let checked = compose_types::check_file(&TestWorld::from_body(source)).unwrap();
     assert!(checked.is_valid(), "{:?}", checked.source_diagnostics());
     eval_code(source).assert_no_errors().assert_stdout("5 5\n");
 }

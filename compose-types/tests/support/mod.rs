@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 pub(crate) struct Fixture {
     source: Source,
+    world: compose_test_support::TestWorld,
     library: Library,
     markers: BTreeMap<String, Origin>,
 }
@@ -51,10 +52,49 @@ impl Fixture {
             remaining = after;
         }
         text.push_str(remaining);
+        let world = compose_test_support::TestWorld::builder()
+            .entrypoint("diagnostics.cmps", compose_test_support::body(&text))
+            .build()
+            .expect("fixture");
+        // Use the shared fixture identity for both direct unit origins and source tests.
+        let new_file = world.entrypoint_src().id();
+        for origin in markers.values_mut() {
+            origin.span = Span::fake(new_file, origin.span.range().expect("marker range"));
+        }
         Self {
-            source: Source::new(file, text),
+            source: Source::new(new_file, text),
+            world,
             library: Library::default(),
             markers,
+        }
+    }
+
+    pub(crate) fn check(&self) -> CheckedFixture {
+        self.check_with_contract(compose_test_support::AnalysisContract::ordinary(
+            compose_test_support::Stage::Check,
+        ))
+    }
+    pub(crate) fn check_with_contract(
+        &self,
+        contract: compose_test_support::AnalysisContract,
+    ) -> CheckedFixture {
+        let checked =
+            compose_types::fixture::check_fixture(&self.world, &contract).expect("fixture source");
+        assert_eq!(
+            checked.reached(),
+            compose_test_support::Stage::Check,
+            "{:?}",
+            checked.frontend.stages
+        );
+        let report = checked.report.expect("reached checking");
+        let diagnostics = report
+            .source_diagnostics()
+            .into_iter()
+            .map(|d| self.world.map_diagnostic(d))
+            .collect();
+        CheckedFixture {
+            report,
+            diagnostics,
         }
     }
 
@@ -128,5 +168,21 @@ impl World for Fixture {
         _: &mut dyn FnMut(&mut dyn std::io::Read) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+pub(crate) struct CheckedFixture {
+    report: compose_types::FileCheckResult,
+    diagnostics: Vec<SourceDiagnostic>,
+}
+impl CheckedFixture {
+    pub(crate) fn source_diagnostics(&self) -> Vec<SourceDiagnostic> {
+        self.diagnostics.clone()
+    }
+}
+impl std::ops::Deref for CheckedFixture {
+    type Target = compose_types::FileCheckResult;
+    fn deref(&self) -> &Self::Target {
+        &self.report
     }
 }

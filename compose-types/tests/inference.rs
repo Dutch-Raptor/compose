@@ -11,6 +11,14 @@ fn symbol(n: u64) -> compose_resolve::SymbolId {
     compose_resolve::SymbolId::new(n).expect("fixture symbol")
 }
 
+fn function(n: u64) -> compose_typeinfo::FunctionId {
+    compose_typeinfo::FunctionId::from_symbol(symbol(n))
+}
+
+fn parameter(n: u64) -> compose_typeinfo::TypeParameterId {
+    compose_typeinfo::TypeParameterId::from_symbol(symbol(n))
+}
+
 fn origin(n: u64) -> Origin {
     static FILE: std::sync::OnceLock<FileId> = std::sync::OnceLock::new();
     let file = *FILE.get_or_init(|| FileId::fake("inference.cmps"));
@@ -161,8 +169,12 @@ fn generic_references_are_fresh_but_a_bound_constructor_is_monomorphic() {
     use compose_types::{Argument, Signature};
     let mut body = TypeResolver::new();
     body.declare(
-        symbol(1),
-        Signature::new(vec![symbol(10)], vec![], vector_type(Ty::Param(symbol(10)))),
+        function(1),
+        Signature::new(
+            vec![parameter(10)],
+            vec![],
+            vector_type(Ty::Param(parameter(10))),
+        ),
     );
     let make = body.reference(symbol(1), &origin(1));
     body.bind_symbol(symbol(2), make.clone());
@@ -199,8 +211,8 @@ fn generic_references_are_fresh_but_a_bound_constructor_is_monomorphic() {
 #[test]
 fn unused_generic_bodies_are_checked_with_rigid_parameters() {
     use compose_types::Signature;
-    let t = Ty::Param(symbol(20));
-    let signature = Signature::new(vec![symbol(20)], vec![], vector_type(t.clone()));
+    let t = Ty::Param(parameter(20));
+    let signature = Signature::new(vec![parameter(20)], vec![], vector_type(t.clone()));
     let mut good = TypeResolver::for_function(&signature);
     let element = good.fresh(origin(1));
     good.record_expression(ExprId::new(1), vector_type(element.clone()));
@@ -212,9 +224,9 @@ fn unused_generic_bodies_are_checked_with_rigid_parameters() {
     assert!(result.is_valid());
     assert_eq!(
         result.expression_types[&ExprId::new(1)],
-        vector_type(Type::Param(symbol(20)))
+        vector_type(Type::Param(parameter(20)))
     );
-    let mut bad = TypeResolver::for_function(&Signature::new(vec![symbol(20)], vec![], t));
+    let mut bad = TypeResolver::for_function(&Signature::new(vec![parameter(20)], vec![], t));
     assert_eq!(
         bad.check_return(&Ty::Int, origin(3)),
         compose_types::Outcome::Conflicting
@@ -229,13 +241,13 @@ fn an_error_dependency_does_not_freeze_a_generic_result() {
     let bad = body.call(&Ty::Int, &[], &origin(1));
     body.bind_symbol(symbol(1), bad.clone());
     body.declare(
-        symbol(2),
+        function(2),
         Signature::new(
-            vec![symbol(10)],
+            vec![parameter(10)],
             vec![compose_typeinfo::FunctionParameter::positional(Ty::Param(
-                symbol(10),
+                parameter(10),
             ))],
-            Ty::Param(symbol(10)),
+            Ty::Param(parameter(10)),
         ),
     );
     let identity = body.reference(symbol(2), &origin(2));
@@ -493,8 +505,12 @@ fn constructor_return_inference_and_cross_branch_inference_fill_blanks() {
     let mut body =
         TypeResolver::for_function(&Signature::new(vec![], vec![], vector_type(Ty::Int)));
     body.declare(
-        symbol(1),
-        Signature::new(vec![symbol(10)], vec![], vector_type(Ty::Param(symbol(10)))),
+        function(1),
+        Signature::new(
+            vec![parameter(10)],
+            vec![],
+            vector_type(Ty::Param(parameter(10))),
+        ),
     );
     let constructor = body.reference(symbol(1), &origin(1));
     let vector = body.call(&constructor, &[], &origin(2));
@@ -556,13 +572,13 @@ fn unresolved_error_dependencies_propagate_without_annotation_cascades() {
     let mut body = TypeResolver::new();
     let unknown = body.call(&Ty::Int, &[], &origin(1));
     body.declare(
-        symbol(1),
+        function(1),
         Signature::new(
-            vec![symbol(2)],
+            vec![parameter(2)],
             vec![compose_typeinfo::FunctionParameter::positional(Ty::Param(
-                symbol(2),
+                parameter(2),
             ))],
-            vector_type(Ty::Param(symbol(2))),
+            vector_type(Ty::Param(parameter(2))),
         ),
     );
     let wrap = body.reference(symbol(1), &origin(2));
@@ -596,7 +612,11 @@ fn direct_recursive_types_and_distinct_abstract_parameters_are_rejected() {
         compose_types::Outcome::Conflicting
     );
     body.equal(&value, &Ty::Int, origin(3));
-    body.equal(&Ty::Param(symbol(1)), &Ty::Param(symbol(2)), origin(4));
+    body.equal(
+        &Ty::Param(parameter(1)),
+        &Ty::Param(parameter(2)),
+        origin(4),
+    );
     let result = body.finish();
     assert_eq!(result.diagnostics.len(), 2);
     assert_eq!(
@@ -606,8 +626,8 @@ fn direct_recursive_types_and_distinct_abstract_parameters_are_rejected() {
     assert_eq!(
         result.diagnostics.as_slice()[1].payload,
         compose_types::DiagnosticPayload::Mismatch {
-            expected: Type::Param(symbol(1)),
-            actual: Type::Param(symbol(2)),
+            expected: Type::Param(parameter(1)),
+            actual: Type::Param(parameter(2)),
         }
     );
 }
@@ -657,7 +677,7 @@ fn signatures_cannot_depend_on_body_inference() {
     let mut body = TypeResolver::new();
     let variable = body.fresh(origin(1));
     body.declare(
-        symbol(1),
+        function(1),
         compose_types::Signature::new(vec![], vec![], vector_type(variable)),
     );
 }
@@ -719,11 +739,11 @@ fn rejected_function_value_leaves_its_hole_unresolved_at_the_definition() {
 #[test]
 fn a_generic_apply_body_checks_without_concrete_usages() {
     use compose_types::{Argument, Signature};
-    let t = Ty::Param(symbol(1));
-    let u = Ty::Param(symbol(2));
+    let t = Ty::Param(parameter(1));
+    let u = Ty::Param(parameter(2));
     let function = Ty::function(vec![t.clone()], u.clone());
     let signature = Signature::new(
-        vec![symbol(1), symbol(2)],
+        vec![parameter(1), parameter(2)],
         vec![
             compose_typeinfo::FunctionParameter::positional(function.clone()),
             compose_typeinfo::FunctionParameter::positional(t.clone()),
@@ -737,7 +757,7 @@ fn a_generic_apply_body_checks_without_concrete_usages() {
     assert!(result.is_valid());
     assert_eq!(
         result.expression_types[&ExprId::new(2)],
-        Type::Param(symbol(2))
+        Type::Param(parameter(2))
     );
 }
 

@@ -169,7 +169,7 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
     };
     let declarations = generics
         .iter()
-        .map(|g| quote! { let #g = ::compose_typeinfo::SymbolId::fresh(); });
+        .map(|g| quote! { let #g = ::compose_typeinfo::TypeParameterId::fresh(); });
     let binders = generics.iter().map(|g| {
         let name = g.to_string();
         quote! { ::compose_typeinfo::GenericParameter { id:#g, name:#name.into() } }

@@ -72,7 +72,7 @@ fn package_formats_disconnected_sources_and_skips_exclusions() {
     let fixture = Fixture::new();
     fixture.write("compose.toml", "");
     fixture.write("main.cmps", "fn main(){absent();}");
-    fixture.write("unused/file.cmps", "let x=1;");
+    fixture.write("unused/file.cmps", "fn main(){let x=1;}");
     for path in [
         "nested/compose.toml",
         "nested/a.cmps",
@@ -87,14 +87,17 @@ fn package_formats_disconnected_sources_and_skips_exclusions() {
             if path.ends_with("toml") {
                 ""
             } else {
-                "let untouched=2;"
+                "fn main(){let untouched=2;}"
             },
         );
     }
     let output = fixture.run(&[]);
     success(&output);
     assert!(output.stdout.is_empty());
-    assert_eq!(fixture.read("unused/file.cmps"), "let x = 1;\n");
+    assert_eq!(
+        fixture.read("unused/file.cmps"),
+        "fn main() {\n    let x = 1;\n}\n"
+    );
     assert!(fixture.read("main.cmps").contains("    absent();\n"));
     for path in [
         "nested/a.cmps",
@@ -104,20 +107,23 @@ fn package_formats_disconnected_sources_and_skips_exclusions() {
         "dist/a.cmps",
         "generated/a.cmps",
     ] {
-        assert_eq!(fixture.read(path), "let untouched=2;", "{path}");
+        assert_eq!(fixture.read(path), "fn main(){let untouched=2;}", "{path}");
     }
     success(&fixture.run(&["target/a.cmps"]));
-    assert_eq!(fixture.read("target/a.cmps"), "let untouched = 2;\n");
+    assert_eq!(
+        fixture.read("target/a.cmps"),
+        "fn main() {\n    let untouched = 2;\n}\n"
+    );
 }
 
 #[test]
 fn check_mode_never_writes_and_noop_preserves_timestamp() {
     let fixture = Fixture::new();
-    fixture.write("input.cmps", "let x=1;");
+    fixture.write("input.cmps", "fn main(){let x=1;}");
     let output = fixture.run(&["input.cmps", "--check"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("input.cmps"));
-    assert_eq!(fixture.read("input.cmps"), "let x=1;");
+    assert_eq!(fixture.read("input.cmps"), "fn main(){let x=1;}");
     success(&fixture.run(&["input.cmps"]));
     let before = std::fs::metadata(fixture.0.join("input.cmps"))
         .expect("metadata")
@@ -140,13 +146,19 @@ fn check_mode_never_writes_and_noop_preserves_timestamp() {
 fn failures_leave_bad_files_unchanged_and_continue_valid_files() {
     let fixture = Fixture::new();
     fixture.write("bad.cmps", "fn broken( {");
-    fixture.write("directive.cmps", "// fmt: on\nlet x=1;");
-    fixture.write("good.cmps", "let x=1;");
+    fixture.write("directive.cmps", "// fmt: on\nfn main(){let x=1;}");
+    fixture.write("good.cmps", "fn main(){let x=1;}");
     let output = fixture.run(&["bad.cmps", "directive.cmps", "good.cmps", "missing.cmps"]);
     assert!(!output.status.success());
     assert_eq!(fixture.read("bad.cmps"), "fn broken( {");
-    assert_eq!(fixture.read("directive.cmps"), "// fmt: on\nlet x=1;");
-    assert_eq!(fixture.read("good.cmps"), "let x = 1;\n");
+    assert_eq!(
+        fixture.read("directive.cmps"),
+        "// fmt: on\nfn main(){let x=1;}"
+    );
+    assert_eq!(
+        fixture.read("good.cmps"),
+        "fn main() {\n    let x = 1;\n}\n"
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     for error in ["syntax errors", "unopened region", "does not exist"] {
         assert!(stderr.contains(error), "{stderr}");
@@ -157,16 +169,16 @@ fn failures_leave_bad_files_unchanged_and_continue_valid_files() {
 fn configuration_precedence_and_stdin_do_not_touch_disk() {
     let fixture = Fixture::new();
     fixture.write("compose.toml", "[format]\nmax_width = 30\n");
-    let input = "emit(first_value,second_value,suffix:\"done\");";
+    let input = "fn main(){emit(first_value,second_value,suffix:\"done\");}";
     let output = fixture.stdin(&["--stdin", "--stdin-filepath", "unsaved/new.cmps"], input);
     success(&output);
-    assert!(String::from_utf8_lossy(&output.stdout).starts_with("emit(\n"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("emit(\n"));
     assert!(!fixture.0.join("unsaved/new.cmps").exists());
     let output = fixture.stdin(&["--stdin", "--max-width", "100"], input);
     success(&output);
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "emit(first_value, second_value, suffix: \"done\");\n"
+        "fn main() {\n    emit(first_value, second_value, suffix: \"done\");\n}\n"
     );
     assert!(
         !fixture
@@ -189,10 +201,13 @@ fn configuration_precedence_and_stdin_do_not_touch_disk() {
 #[test]
 fn standalone_inputs_work_but_bare_command_requires_a_package() {
     let fixture = Fixture::new();
-    fixture.write("sub/a.cmps", "let a=1;");
+    fixture.write("sub/a.cmps", "fn main(){let a=1;}");
     assert!(!fixture.run(&[]).status.success());
     success(&fixture.run(&["sub", "sub/a.cmps"]));
-    assert_eq!(fixture.read("sub/a.cmps"), "let a = 1;\n");
+    assert_eq!(
+        fixture.read("sub/a.cmps"),
+        "fn main() {\n    let a = 1;\n}\n"
+    );
     fixture.write("compose.toml", "[format]\nmax_width = \"bad\"");
     let output = fixture.run(&["sub/a.cmps"]);
     assert!(!output.status.success());
@@ -205,10 +220,10 @@ fn directory_symlinks_are_not_followed() {
     let fixture = Fixture::new();
     let outside = Fixture::new();
     fixture.write("compose.toml", "");
-    outside.write("a.cmps", "let x=1;");
+    outside.write("a.cmps", "fn main(){let x=1;}");
     std::os::unix::fs::symlink(&outside.0, fixture.0.join("linked")).expect("symlink");
     success(&fixture.run(&[]));
-    assert_eq!(outside.read("a.cmps"), "let x=1;");
+    assert_eq!(outside.read("a.cmps"), "fn main(){let x=1;}");
 }
 
 #[cfg(windows)]
@@ -217,7 +232,7 @@ fn directory_junctions_are_not_followed() {
     let fixture = Fixture::new();
     let outside = Fixture::new();
     fixture.write("compose.toml", "");
-    outside.write("a.cmps", "let x=1;");
+    outside.write("a.cmps", "fn main(){let x=1;}");
     let link = fixture.0.join("linked");
     let output = Command::new("cmd")
         .args(["/c", "mklink", "/J"])
@@ -227,7 +242,7 @@ fn directory_junctions_are_not_followed() {
         .expect("create junction");
     success(&output);
     success(&fixture.run(&[]));
-    assert_eq!(outside.read("a.cmps"), "let x=1;");
+    assert_eq!(outside.read("a.cmps"), "fn main(){let x=1;}");
     // Remove only the link before the fixture removes its own directory.
     std::fs::remove_dir(link).expect("remove junction");
 }

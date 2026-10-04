@@ -7,6 +7,7 @@ use crate::parser::pattern::{match_expr, pattern};
 use crate::parser::{ExprContext, funcs, statements};
 use crate::parser::{Marker, Parser};
 use crate::precedence::{Precedence, PrecedenceTrait};
+use crate::scanner::Delimiter;
 use crate::set::{SyntaxSet, UNARY_OP, syntax_set};
 use crate::{Label, ast, set};
 use compose_error_codes::{
@@ -297,8 +298,6 @@ fn applied_type_qualifier(p: &Parser) -> bool {
 pub enum ExprWithBraces {
     Block,
     Lambda,
-    MapLiteral,
-    DestructuringAssignment,
 }
 
 /// Parses an expression surrounded by braces.
@@ -318,58 +317,23 @@ pub fn expr_with_braces(p: &mut Parser) {
     trace_fn!("expr_with_braces");
     debug_assert!(p.at(SyntaxKind::LeftBrace));
 
-    let m = p.marker();
-
-    let mut scanner = p.scanner();
-    scanner
-        .next()
-        .expect("we know the next token is an opening brace"); // enter opening `{`
-    let starting_delim_depth = scanner.delim_depth();
-
-    let mut contains_colon = false;
-
-    let expr_kind = loop {
-        let delim_depth = scanner.delim_depth();
-        let node = match scanner.next() {
-            Ok(Some(node)) => node,
-            Ok(None) if contains_colon => break ExprWithBraces::MapLiteral,
-            Ok(None) => break ExprWithBraces::Block,
-            Err(_) => break ExprWithBraces::Block,
-        };
-        if delim_depth > starting_delim_depth {
-            // within a nested delim, no need to check
-            continue;
-        }
-        if delim_depth < starting_delim_depth {
-            // left the current delim somehow without finding a closing delim
-            p.recover_until_node(&node);
-            p.expect_closing_delimiter(m, SyntaxKind::RightBrace);
-            break ExprWithBraces::Block;
-        }
-
-        match node.kind() {
-            SyntaxKind::Arrow => break ExprWithBraces::Lambda,
-            SyntaxKind::Colon => {
-                contains_colon = true;
-                continue;
-            }
-            // { ... } = expr is unambiguously a destructuring assignment because lambdas and blocks are
-            // not allowed as the lhs of an assignment
-            SyntaxKind::RightBrace if scanner.at(SyntaxKind::Eq) => {
-                break ExprWithBraces::DestructuringAssignment;
-            }
-            SyntaxKind::RightBrace if contains_colon => break ExprWithBraces::MapLiteral,
-            SyntaxKind::RightBrace => break ExprWithBraces::Block,
-            _ => continue,
-        };
-    };
+    let expr_kind = expr_with_braces_kind(p);
 
     match expr_kind {
         ExprWithBraces::Block => block(p),
-        ExprWithBraces::MapLiteral => map(p),
         ExprWithBraces::Lambda => lambda(p),
-        ExprWithBraces::DestructuringAssignment => destructure_map_assignment(p),
     };
+}
+
+pub fn expr_with_braces_kind(p: &mut Parser<'_>) -> ExprWithBraces {
+    match p
+        .scanner()
+        .with_assert_consumed_delimiter(Delimiter::LeftBrace) // enter the left brace we are at.
+        .find_in_matching_delims(SyntaxKind::Arrow)
+    {
+        Ok(Some(_)) => ExprWithBraces::Lambda,
+        _ => ExprWithBraces::Block,
+    }
 }
 
 fn destructure_map_assignment(p: &mut Parser) {
@@ -1228,154 +1192,15 @@ mod tests {
     }
 
     #[test]
-    fn parse_map_literal() {
-        assert_parse_tree!(
-            "{a: 1, b: 2}",
-            MapLiteral [
-                LeftBrace("{")
-                MapEntry [
-                    Ident("a")
-                    Colon(":")
-                    Int("1")
-                ]
-                Comma(",")
-                MapEntry [
-                    Ident("b")
-                    Colon(":")
-                    Int("2")
-                ]
-                RightBrace("}")
-            ]
-        )
+    fn unsupported_map_forms_are_rejected_by_body_grammar() {
+        for text in ["{a:1,b:2}", "{a:,b}", "{\"a\":1}"] {
+            assert!(!test_parse(text).errors().is_empty(), "{text}");
+        }
     }
-
     #[test]
-    fn parse_map_literal_with_trailing_comma() {
-        assert_parse_tree!(
-            "{a: 1, b: 2,}",
-            MapLiteral [
-                LeftBrace("{")
-                MapEntry [ ... ]
-                Comma(",")
-                MapEntry [ ... ]
-                Comma(",")
-                RightBrace("}")
-
-            ]
-        )
-    }
-
-    #[test]
-    fn parse_map_literal_string_keys() {
-        assert_parse_tree!(
-            r#"{"a": 1, "b": 2,}"#,
-            MapLiteral [
-                LeftBrace("{")
-                MapEntry [
-                    Str("\"a\"")
-                    Colon(":")
-                    Int("1")
-                ]
-                Comma(",")
-                MapEntry [
-                    Str("\"b\"")
-                    Colon(":")
-                    Int("2")
-                ]
-                Comma(",")
-                RightBrace("}")
-            ]
-        )
-    }
-
-    #[test]
-    fn parse_map_literal_shorthand() {
-        assert_parse_tree!(
-            "{a:, b}",
-            MapLiteral [
-                LeftBrace("{")
-                MapEntry [
-                    Ident("a")
-                    Colon(":")
-                ]
-                Comma(",")
-                MapEntry [
-                    Ident("b")
-                ]
-                RightBrace("}")
-            ]
-        )
-    }
-
-    #[test]
-    fn parse_expr_with_braces() {
-        assert_parse_tree!(
-            "{ x = { x: }, y = { y: { 2 }} => { println(x, { y }) } }()",
-            FuncCall [
-                Lambda [
-                    LeftBrace("{")
-                    Params [
-                        Param [
-                            Named [
-                                Ident("x")
-                                Eq("=")
-                                MapLiteral [
-                                    LeftBrace("{")
-                                    MapEntry [
-                                        Ident("x")
-                                        Colon(":")
-                                    ]
-                                    RightBrace("}")
-                                ]
-                            ]
-                        ]
-                        Comma(",")
-                        Param [
-                            Named [
-                                Ident("y")
-                                Eq("=")
-                                MapLiteral [
-                                    LeftBrace("{")
-                                    MapEntry [
-                                        Ident ("y")
-                                        Colon (":")
-                                        CodeBlock [
-                                            LeftBrace ("{")
-                                            Int ("2")
-                                            RightBrace ("}")
-                                        ]
-                                    ]
-                                    RightBrace ("}")
-                                ]
-                            ]
-                        ]
-                    ]
-                    Arrow ("=>")
-                    CodeBlock [
-                        LeftBrace ("{")
-                        FuncCall [
-                            Ident ("println")
-                            Args [
-                                LeftParen ("(")
-                                Ident ("x")
-                                Comma (",")
-                                CodeBlock [
-                                    LeftBrace ("{")
-                                    Ident ("y")
-                                    RightBrace ("}")
-                                ]
-                                RightParen (")")
-                            ]
-                        ]
-                        RightBrace ("}")
-                    ]
-                    RightBrace ("}")
-                ]
-                Args [
-                    LeftParen("(")
-                    RightParen(")")
-                ]
-            ]
-        )
+    fn nested_default_blocks_do_not_hide_lambda_arrow() {
+        let tree = test_parse("{ x = { 1 }, y = { 2 } => { println(x, { y }); } }()");
+        assert!(tree.errors().is_empty(), "{tree:#?}");
+        assert!(tree.children().any(|n| n.kind() == SyntaxKind::FuncCall));
     }
 }

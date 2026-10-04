@@ -7,7 +7,9 @@ use compose_library::foundations::types::func::FuncKind;
 use compose_library::foundations::types::{Func, Type};
 use compose_syntax::Span;
 use compose_typeinfo::semantic::DeclaredType as T;
-use compose_typeinfo::{EvidenceMode, InterfaceImplementation, SymbolId, TypeName};
+use compose_typeinfo::{
+    EvidenceMode, InterfaceImplementation, SymbolId, TypeName, TypeParameterId,
+};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug)]
@@ -20,8 +22,8 @@ pub(crate) struct Evidence {
 
 #[derive(Default, Debug)]
 pub(crate) struct CheckedInterfaces {
-    pub interface_self: HashMap<TypeName, SymbolId>,
-    pub interface_parameters: HashMap<TypeName, Vec<SymbolId>>,
+    pub interface_self: HashMap<TypeName, TypeParameterId>,
+    pub interface_parameters: HashMap<TypeName, Vec<TypeParameterId>>,
     pub implementations: Vec<InterfaceImplementation>,
     pub sources: BTreeMap<Span, usize>,
     pub scopes: HashMap<usize, Scope>,
@@ -30,8 +32,8 @@ pub(crate) struct CheckedInterfaces {
     pub declarations: HashMap<Span, T>,
     pub symbols: HashMap<Span, SymbolId>,
     pub expressions: HashMap<Span, T>,
-    pub instantiations: HashMap<Span, BTreeMap<SymbolId, T>>,
-    pub callable_parameters: HashMap<Span, Vec<SymbolId>>,
+    pub instantiations: HashMap<Span, BTreeMap<TypeParameterId, T>>,
+    pub callable_parameters: HashMap<Span, Vec<TypeParameterId>>,
     pub evidence: HashMap<Span, Vec<Evidence>>,
     pub method_owners: HashMap<Span, T>,
 }
@@ -154,13 +156,17 @@ impl Machine<'_> {
             }
         }
         for (expr, symbol) in &report.members {
-            if let (Some(span), Some(signature)) = (
+            if let (Some(span), Some(function)) = (
                 report.expression_ids.get_span(*expr),
-                report.signatures.get(symbol),
+                report
+                    .resolution
+                    .symbol_table
+                    .function_id(*symbol)
+                    .and_then(|id| report.function(id)),
             ) {
                 checked
                     .callable_parameters
-                    .insert(span, signature.type_parameters.clone());
+                    .insert(span, function.signature.type_parameters.clone());
             }
         }
         for (name, registered) in self.engine.world.library().type_info.types() {
@@ -234,7 +240,7 @@ impl Machine<'_> {
             .cloned()
     }
 
-    fn matches(template: &T, actual: &T, substitutions: &mut BTreeMap<SymbolId, T>) -> bool {
+    fn matches(template: &T, actual: &T, substitutions: &mut BTreeMap<TypeParameterId, T>) -> bool {
         match (template, actual) {
             (T::Param(id), _) => match substitutions.get(id) {
                 Some(t) => t == actual,
@@ -267,7 +273,7 @@ impl Machine<'_> {
         interface: &T,
         mode: EvidenceMode,
         active: &mut Vec<(T, T, EvidenceMode)>,
-    ) -> Option<(usize, BTreeMap<SymbolId, T>)> {
+    ) -> Option<(usize, BTreeMap<TypeParameterId, T>)> {
         if mode == EvidenceMode::Dynamic && target == interface {
             return Some((usize::MAX, BTreeMap::new()));
         }
@@ -411,9 +417,10 @@ impl Machine<'_> {
                             .symbols
                             .get(&parameter.ident().span())
                         {
-                            closure
-                                .type_arguments
-                                .insert(*id, self.substitute_type(argument));
+                            closure.type_arguments.insert(
+                                TypeParameterId::from_symbol(*id),
+                                self.substitute_type(argument),
+                            );
                         }
                     }
                 }

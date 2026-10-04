@@ -10,6 +10,7 @@ mod ty;
 use crate::file::FileId;
 use crate::kind::SyntaxKind;
 use crate::node::SyntaxNode;
+use crate::parser::statements::module_contents;
 use crate::scanner::Scanner;
 use crate::set::{SyntaxSet, syntax_set};
 use crate::{Lexer, Span, SyntaxError};
@@ -77,49 +78,27 @@ impl ExprContext {
     }
 }
 
-/// Parses one or more statements from the given input text, producing a concrete syntax tree (CST).
-///
-/// This is the main entry point for parsing Compose code. It assumes the input
-/// starts with a valid statement or leading whitespace. The parser is fault-tolerant,
-/// so even if the input contains syntax errors, it will return a complete tree
-/// including [`SyntaxError`] nodes where appropriate.
-///
-/// # Parameters
-///
-/// - `text`: The source text to parse.
-/// - `file_id`: An identifier for the file the text originated from, used for diagnostics.
-///
-/// # Returns
-///
-/// A vector of [`SyntaxNode`]s representing the parsed statements and any encountered
-/// syntax errors as [`SyntaxError`]s.
+/// Parse a complete module containing static items. Executable statements
+/// belong in function/method bodies. Recovery retains all authored input.
 pub fn parse(text: &str, file_id: FileId) -> SyntaxNode {
     parse_with_offset(text, file_id, 0)
 }
 
-/// Parses one or more statements from the input text, starting at a given offset, producing a CST.
-///
-/// This function is useful for parsing code fragments embedded in larger files,
-/// such as REPL inputs or inline statements. It assumes the text at `offset`
-/// begins with a valid statement or leading whitespace. The parser is fault-tolerant
-/// and will include [`SyntaxError`] in the result to represent syntax issues.
-///
-/// # Parameters
-///
-/// - `text`: The source text containing the statement(s).
-/// - `file_id`: An identifier for the file the text originated from, used for diagnostics.
-/// - `offset`: The byte offset into `text` at which parsing should begin.
-///
-/// # Returns
-///
-/// A vector of [`SyntaxNode`]s representing the parsed statements, including
-/// [`SyntaxError`] for any syntax issues encountered.
+/// Parse complete function-body contents using the ordinary body grammar.
+/// Unlike module source, a body fragment can contain executable statements.
+pub fn parse_body(text: &str, file_id: FileId) -> SyntaxNode {
+    let mut p = Parser::new(text, 0, file_id);
+    statements::code(&mut p, syntax_set!(End));
+    p.finish_into(SyntaxKind::Code)
+}
+
+/// Parse a module with absolute source offsets for its lexer spans.
 pub fn parse_with_offset(text: &str, file_id: FileId, offset: usize) -> SyntaxNode {
     let mut p = Parser::new(text, offset, file_id);
 
-    statements::code(&mut p, syntax_set!(End));
+    module_contents(&mut p, syntax_set!(End));
 
-    p.finish_into(SyntaxKind::Code)
+    p.finish_into(SyntaxKind::ModuleContents)
 }
 
 impl Index<Marker> for Parser<'_> {
@@ -576,9 +555,15 @@ impl<'s> Parser<'s> {
 
     // Peeks the token kind after current
     fn peek(&self) -> SyntaxKind {
-        let (kind, _) = self.lexer.clone().next();
-        kind
+        let mut lexer = self.lexer.clone();
+        loop {
+            let (kind, _) = lexer.next();
+            if !kind.is_trivia() {
+                return kind;
+            }
+        }
     }
+
     pub(crate) fn peeker(&self) -> SyntaxKindIter<'_> {
         SyntaxKindIter::new(self.lexer.clone())
     }
@@ -615,15 +600,11 @@ impl<'s> Parser<'s> {
     /// A marker before doc comments leading the current token.
     /// Blank lines and ordinary comments do not break the association.
     pub(crate) fn before_doc_comments(&self) -> Marker {
-        let leading_start = self.nodes.len().saturating_sub(self.token.n_trivia);
-        if self.nodes[leading_start..]
+        let start_trivia = self.nodes.len().saturating_sub(self.token.n_trivia);
+        self.nodes[start_trivia..]
             .iter()
-            .any(|node| node.kind() == SyntaxKind::DocComment)
-        {
-            Marker(leading_start)
-        } else {
-            self.marker()
-        }
+            .position(|n| n.kind() == SyntaxKind::DocComment)
+            .map_or(self.marker(), |index| Marker(start_trivia + index))
     }
 
     fn had_leading_newline(&self) -> bool {
@@ -753,6 +734,21 @@ type MemoKey = usize;
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) struct Marker(pub(crate) usize);
 
+pub(crate) struct SkipTriviaSyntaxKindIter<'s>(SyntaxKindIter<'s>);
+
+impl<'s> Iterator for SkipTriviaSyntaxKindIter<'s> {
+    type Item = SyntaxKind;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(next) = self.0.next() {
+            if !next.is_trivia() {
+                return Some(next);
+            }
+        }
+        None
+    }
+}
+
 pub(crate) struct SyntaxKindIter<'s> {
     lexer: Lexer<'s>,
     yielded_at_end: bool,
@@ -764,6 +760,10 @@ impl<'a> SyntaxKindIter<'a> {
             lexer,
             yielded_at_end: false,
         }
+    }
+
+    pub fn skip_trivia(self) -> SkipTriviaSyntaxKindIter<'a> {
+        SkipTriviaSyntaxKindIter(self)
     }
 }
 

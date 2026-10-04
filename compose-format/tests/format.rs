@@ -1,17 +1,39 @@
 #![allow(clippy::panic, clippy::literal_string_with_formatting_args)] // Fixture syntax and contextual test failures.
 use compose_format::{Options, format};
 
+// Format snippets in their real syntactic function context. The production
+// formatter continues to require a complete module.
 fn formatted(text: &str, width: usize) -> String {
-    let options = Options { max_width: width };
-    let output = format(text, options).unwrap_or_else(|error| panic!("{error}\nInput:\n{text}"));
-    assert_eq!(
-        format(&output, options).unwrap_or_else(|error| panic!(
-            "second pass: {error}\nInput:\n{text}\nOutput:\n{output}"
-        )),
-        output,
-        "not idempotent"
-    );
-    output
+    let options = Options {
+        max_width: width + 4,
+    };
+    let source = format!("fn __fixture() {{\n{text}\n}}");
+    let output =
+        format(&source, options).unwrap_or_else(|error| panic!("{error}\nInput:\n{source}"));
+    assert_eq!(format(&output, options).unwrap(), output, "not idempotent");
+    let body = output.strip_prefix("fn __fixture() {\n").unwrap();
+    let end = body.rfind('}').unwrap();
+    let body = &body[..end];
+    let mut result = body
+        .lines()
+        .map(|line| line.strip_prefix("    ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    result.push('\n');
+    if text.starts_with("// fmt: off") && !text.contains("// fmt: on")
+        || text.ends_with("// fmt: on")
+    {
+        while result.ends_with(['\n', '\r']) {
+            result.pop();
+        }
+    }
+    if text
+        .find('\n')
+        .is_some_and(|i| i > 0 && text.as_bytes()[i - 1] == b'\r')
+    {
+        result = result.replace('\n', "\r\n");
+    }
+    result
 }
 
 #[test]
@@ -65,7 +87,7 @@ fn comments_in_lists_and_trailing_lambdas() {
         "fn main(){let values=[1, // first\n2, // last\n];}",
         "/// class\nclass C {\n/// field\nx:Int, // note\ny:Int\n}",
         "foo {value=>value+1}; foo(1) {value=>value+1};",
-        "let values = { // start\n a: 1, b: 2 // end\n };",
+        "let values = Pair { // start\n a: 1, b: 2 // end\n };",
         "fn main(){ // body note\ncall(a, // a note\nb // b note\n);}",
         "let f={x=> // body note\nx+1};",
         "fn f<T>(value:T)->T where T:Display, // bound note\n{value}",
@@ -124,7 +146,7 @@ fn syntax_families_without_typechecking() {
         "pub mod child {pub fn f()->Int{1}} use child::{f as renamed};",
         "interface I<T> {concrete fn f(self, ...values: T, suffix: String = \"!\") -> T;} impl I<Int> for C {concrete fn f(self, ...values: Int, suffix: String = \"!\") -> Int {values[0]}}",
         "fn f(callback:Fn(Int, ...Int, suffix?: String)->!){} class Pair<L,R>{left:L,right:R} let pair=Pair{left:1,right:true};",
-        "let [first,..rest]=[1,2,3]; let x={a:1,b:2}; let y={[\"a\"]:1,\"b\":2}; let empty={:};",
+        "let [first,..rest]=[1,2,3]; let x=Pair{a:1,b:2};",
         "fn main(){let mut x=0;while(x<10){x+=1;continue;};for(value in 0..=10){if(value==3){break;};};return;}",
         "let x=match([1,2,3]){[]=>\"empty\",[_,_,..rest] if condition=>7,3|4|5=>8,};",
         "let x = <C as I<Int>>::f; let y = value is Int; let z = !(x == y) && true || false;",
@@ -146,7 +168,10 @@ fn nested_disabled_regions_and_construct_fallback() {
     let source = "fn main(){\n    call(\n// fmt: off\n         1,2,\n// fmt: on\n3);\n}\nlet y=4;";
     let result = formatted(source, 100);
     assert!(result.starts_with("fn main() {\n"));
-    assert!(result.contains("    call(\n// fmt: off\n         1,2,\n// fmt: on\n3);\n"));
+    assert!(
+        result.contains("call(\n// fmt: off\n     1,2,\n// fmt: on\n3);\n"),
+        "{result}"
+    );
     assert!(result.ends_with("let y = 4;\n"));
     assert_eq!(
         formatted("// fmt: off\nlet  x=1;  ", 100),

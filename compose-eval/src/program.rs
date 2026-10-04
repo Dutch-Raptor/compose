@@ -13,6 +13,16 @@ use ecow::eco_vec;
 /// Check the complete declared tree before linking declarations and calling its
 /// root `main`. Explicit standalone evaluation remains a separate API.
 pub fn eval_program(graph: &ModuleGraph, vm: &mut Machine) -> Warned<SourceResult<Value>> {
+    eval_function(graph, vm, &["main"])
+}
+
+/// Check and link the ordinary program, then invoke a selected parameterless
+/// function. Used by typed body fixtures without weakening `main`'s contract.
+pub fn eval_function(
+    graph: &ModuleGraph,
+    vm: &mut Machine,
+    path: &[&str],
+) -> Warned<SourceResult<Value>> {
     let report = match compose_types::check_program(vm.engine.world, graph) {
         Ok(report) => report,
         Err(error) => {
@@ -147,12 +157,22 @@ pub fn eval_program(graph: &ModuleGraph, vm: &mut Machine) -> Warned<SourceResul
         }
         let id = program
             .index
-            .resolve_path(compose_project::ModuleId(0), &["main"])
-            .expect("checked root main exists");
-        assert!(matches!(
+            .resolve_path(compose_project::ModuleId(0), path)
+            .map_err(|_| {
+                eco_vec![compose_library::error!(
+                    Span::detached(),
+                    "entry function does not exist"
+                )]
+            })?;
+        if !matches!(
             program.index.declarations[id.0].kind,
             DeclarationKind::Function
-        ));
+        ) {
+            return Err(eco_vec![compose_library::error!(
+                program.index.declarations[id.0].span,
+                "entry must be a function"
+            )]);
+        }
         let Value::Func(main) = vm.linked_values[&program.symbols[id.0]].clone() else {
             unreachable!()
         };

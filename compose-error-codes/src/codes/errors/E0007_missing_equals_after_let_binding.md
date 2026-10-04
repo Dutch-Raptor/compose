@@ -9,8 +9,8 @@ In Compose, a `let` statement introduces a new variable binding. After the bindi
 
 ### Example
 
-```compose error(E0007)
-let count 42;
+```compose stage(parse) error(E0007)
+let count: Int 42;
 ```
 
 ```output error(E0007)
@@ -19,13 +19,13 @@ let count 42;
 
 ✅ **Fix:**
 
-```compose
+```compose stage(parse)
 let count = 42;
 ```
 
 or
 
-```compose
+```compose stage(parse)
 let count; 42
 ```
 

@@ -1,5 +1,7 @@
 ## E0311: Match arm patterns bind different variables
 
+> Successful fences validate syntax only; pattern execution is not supported by the current static checker.
+
 ### Error
 
 ```text
@@ -19,7 +21,7 @@ Therefore, **each pattern must bind the same variables**.
 
 ### Example
 
-```compose error(E0311)
+```compose stage(parse) error(E0311)
 # let value = [0,1];
 match (value) {
     [0, a] | [1, b] => a + b
@@ -55,7 +57,7 @@ Since `body` is shared, it may only reference variables bound by **all** pattern
 
 **Use the same bindings:**
 
-```compose
+```compose stage(parse)
 # let value = [0, 1];
 match (value) {
     [0, x] | [1, x] => x
@@ -64,7 +66,7 @@ match (value) {
 
 **Or split the arms:**
 
-```compose
+```compose stage(parse)
 # let value = [0, 1];
 match (value) {
     [0, a] => a,

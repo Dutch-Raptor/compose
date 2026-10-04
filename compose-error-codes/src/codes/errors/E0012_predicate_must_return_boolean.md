@@ -1,23 +1,27 @@
 ## E0012: Predicate functions must return a boolean value
 
+
+> These are historical runtime examples. The current parser/static checker rejects
+> the affected constructs before execution; these illustrative blocks are not executable tests.
+
 Methods like `all`, `filter`, `find`, and similar take a **predicate function**: a function that must return either `true` or `false`. This error occurs when the predicate returns a different type, such as an `int` or `string`.
 
 ---
 
 ### Example
 
-```compose error(E0012)
+```text
 (1..5).iter().any { x => 3 };
 ```
 
 #### Error:
 
-```output error(E0012)
+```text
 ```
 
 ✅ **Fix:**
 
-```compose
+```text
 (1..5).iter().any { x => x == 3 };
 ```
 

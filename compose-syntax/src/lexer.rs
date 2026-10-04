@@ -332,7 +332,7 @@ fn keyword(ident: &str) -> Option<SyntaxKind> {
         "while" => SyntaxKind::WhileKW,
         "match" => SyntaxKind::MatchKW,
         "is" => SyntaxKind::IsKW,
-        "fn" => SyntaxKind::FnKw,
+        "fn" => SyntaxKind::FnKW,
         _ => return None,
     })
 }

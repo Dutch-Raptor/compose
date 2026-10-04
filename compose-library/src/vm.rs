@@ -15,7 +15,7 @@ pub trait Vm<'a> {
     fn call_func(&mut self, func: &Func, args: Args) -> SourceResult<Value>;
     fn type_argument(
         &self,
-        parameter: compose_typeinfo::SymbolId,
+        parameter: compose_typeinfo::TypeParameterId,
     ) -> Option<compose_typeinfo::semantic::DeclaredType>;
     fn call_interface(
         &mut self,

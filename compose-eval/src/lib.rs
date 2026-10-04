@@ -18,7 +18,7 @@ use compose_library::{Value, Vm};
 use compose_syntax::{Source, Span};
 use ecow::{EcoVec, eco_vec};
 pub use evaluated::Evaluated;
-pub use program::eval_program;
+pub use program::{eval_function, eval_program};
 use std::cmp::min;
 use std::ops::Range;
 
@@ -178,23 +178,16 @@ pub fn eval_source_range(
     vm: &mut Machine,
 ) -> Warned<SourceResult<Value>> {
     let mut result = Value::unit();
-
-    // Consume portable checker decisions without requiring legacy runtime-only
-    // programs to pass static checking. No inference variables enter the VM.
-    if let Ok(report) = compose_types::check_file(vm.engine.world) {
-        vm.load_checked_interfaces(&report);
-        for (expr, interface) in &report.interface_dispatch {
-            if let Some(span) = report.expression_ids.get_span(*expr) {
-                vm.interface_dispatch.insert(span, interface.to_string());
-            }
-        }
-        for body in report.bodies.values() {
-            for (expr, (_, interface, _)) in &body.coercions {
-                if let Some(span) = report.expression_ids.get_span(*expr) {
-                    vm.coercions.insert(span, interface.to_string());
-                }
-            }
-        }
+    let world = vm.engine.world;
+    if source.id() != world.entry_point()
+        || world
+            .source(source.id())
+            .map_or(true, |current| current.text() != source.text())
+    {
+        return Warned::new(Err(eco_vec!(compose_library::error!(
+            source.root_node().span(),
+            "evaluation source must match the world's entrypoint snapshot"
+        ))));
     }
 
     let nodes = source.root_node().to_children();
@@ -220,6 +213,36 @@ pub fn eval_source_range(
     for node in nodes {
         if let Err(error) = expression::reject_unlinked_items(node) {
             return Warned::new(Err(error)).with_warnings(syntax_warnings);
+        }
+    }
+
+    // Source-based evaluation never bypasses static validation.
+    let report = match compose_types::check_file(vm.engine.world) {
+        Ok(report) => report,
+        Err(error) => {
+            return Warned::new(Err(eco_vec!(
+                error.into_source_diagnostic(source.root_node().span())
+            )));
+        }
+    };
+    let errors = report.source_diagnostics();
+    if !errors.is_empty() {
+        return Warned::new(Err(errors.into_iter().collect()))
+            .with_warnings(report.warnings.into());
+    }
+    {
+        vm.load_checked_interfaces(&report);
+        for (expr, interface) in &report.interface_dispatch {
+            if let Some(span) = report.expression_ids.get_span(*expr) {
+                vm.interface_dispatch.insert(span, interface.to_string());
+            }
+        }
+        for body in report.bodies.values() {
+            for (expr, (_, interface, _)) in &body.coercions {
+                if let Some(span) = report.expression_ids.get_span(*expr) {
+                    vm.coercions.insert(span, interface.to_string());
+                }
+            }
         }
     }
 

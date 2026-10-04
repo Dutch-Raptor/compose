@@ -1,10 +1,11 @@
 use crate::block::{BlockHeader, parse_block_header};
 use crate::diag::{At, Error, diagnostics_to_string, line_starts, offset_to_line};
-use crate::realise::{EvalResult, eval_code};
+use crate::realise::{EvalResult, FixtureDefinition};
 use compose_error_codes::{ErrorCode, lookup};
 use compose_library::diag::SourceDiagnostic;
 use pulldown_cmark::{CodeBlockKind, Event, OffsetIter, Options, Parser, Tag};
 use std::cmp::PartialEq;
+use std::collections::BTreeMap;
 use std::iter::Peekable;
 
 pub struct Config {
@@ -96,13 +97,6 @@ impl<'a> Ir<'a> {
     fn push_output_block(&mut self, block: OutputBlock) {
         self.events.push(DocIr::OutputBlock(block));
     }
-
-    fn last_compose_block_mut(&mut self) -> Option<&mut ComposeBlock> {
-        self.events.iter_mut().rev().find_map(|v| match v {
-            DocIr::ComposeBlock(block) => Some(block),
-            _ => None,
-        })
-    }
 }
 
 enum DocIr<'a> {
@@ -113,17 +107,19 @@ enum DocIr<'a> {
 
 pub struct ComposeBlock {
     display: String,
-    raw: String,
     line: usize,
     header: String,
     output_uses: Vec<OutputBlockDiags>,
     eval: EvalResult,
+    fixture: FixtureDefinition,
+    auxiliary: bool,
 }
 
 pub struct OutputBlockDiags {
     pub errors: Vec<&'static ErrorCode>,
     pub warnings: Vec<&'static ErrorCode>,
     pub line_number: usize,
+    pub stdout: Option<String>,
 }
 
 pub struct OutputBlock {
@@ -167,7 +163,7 @@ pub struct OutputBlock {
 ///
 /// ```compose
 /// ## let name = "Alice";
-/// println("Hello, " + name + "!");
+/// println("Hello,", name, "!");
 /// ```
 ///
 /// # Errors
@@ -186,7 +182,7 @@ pub struct OutputBlock {
 /// `````
 /// use compose_doc::{transform_markdown, Config};
 /// let markdown = r#"
-/// ```compose error(E0004)
+/// ```compose stage(check) error(E0004)
 /// let a = 4;
 /// a = 5;
 /// ```
@@ -198,7 +194,7 @@ pub struct OutputBlock {
 ///
 /// let rendered = transform_markdown(markdown, &Config::new().with_no_color()).unwrap();
 /// assert_eq!(rendered.trim(), r#"
-/// ````compose error(E0004)
+/// ````compose stage(check) error(E0004)
 /// let a = 4;
 /// a = 5;
 /// ````
@@ -233,7 +229,8 @@ pub fn transform_markdown(input: &str, config: &Config) -> Result<String, Error>
     )
     .into_offset_iter()
     .peekable();
-    let events = rewrite_code_blocks(&line_starts, &mut parser, config)?;
+    let groups = collect_example_groups(input)?;
+    let events = rewrite_code_blocks(&line_starts, &mut parser, config, &groups)?;
 
     let mut result = String::new();
     pulldown_cmark_to_cmark::cmark(events.into_iter(), &mut result)
@@ -242,9 +239,51 @@ pub fn transform_markdown(input: &str, config: &Config) -> Result<String, Error>
     Ok(result)
 }
 
-#[derive(Default)]
-struct BlockContext {
-    last_eval: Option<EvalResult>,
+fn collect_example_groups(input: &str) -> Result<BTreeMap<String, FixtureDefinition>, Error> {
+    let starts: Vec<_> = line_starts(input, 0).collect();
+    let mut parser = Parser::new_ext(input, Options::all())
+        .into_offset_iter()
+        .peekable();
+    let mut entries = BTreeMap::new();
+    let mut files = BTreeMap::<String, BTreeMap<String, String>>::new();
+    while let Some((event, offset)) = parser.next() {
+        if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = event {
+            let line = offset_to_line(&starts, offset.start);
+            let meta = parse_block_header(info.as_ref()).at(line)?;
+            if meta.lang != "compose" {
+                continue;
+            }
+            let (_, raw) = parse_code_block(&mut parser);
+            let Some(name) = meta.example.clone() else {
+                continue;
+            };
+            if meta.entrypoint.is_some() {
+                if entries
+                    .insert(name, FixtureDefinition::new(&raw, &meta))
+                    .is_some()
+                {
+                    return Err("duplicate example entrypoint").at(line);
+                }
+            } else if let Some(path) = meta.file {
+                if files.entry(name).or_default().insert(path, raw).is_some() {
+                    return Err("duplicate example file").at(line);
+                }
+            } else {
+                return Err("named compose fences need entrypoint(path) or file(path)").at(line);
+            }
+        }
+    }
+    for (name, additions) in files {
+        let entry = entries
+            .get_mut(&name)
+            .ok_or("named example has no entrypoint")
+            .at(0)?;
+        if additions.contains_key(&entry.entrypoint) {
+            return Err("duplicate example entry file").at(0);
+        }
+        entry.files = additions.into_iter().collect();
+    }
+    Ok(entries)
 }
 
 /// Performs a two-pass rewrite of the Markdown, replacing `compose` and `output` blocks with
@@ -256,8 +295,9 @@ fn rewrite_code_blocks<'a>(
     line_starts: &[usize],
     parser: &mut Peekable<OffsetIter<'a>>,
     config: &Config,
+    groups: &BTreeMap<String, FixtureDefinition>,
 ) -> Result<Vec<Event<'a>>, Error> {
-    let mut ctx = BlockContext::default();
+    let mut evaluations = BTreeMap::<String, EvalResult>::new();
     let mut ir = Ir::new();
 
     while let Some((event, offset)) = parser.next() {
@@ -269,23 +309,67 @@ fn rewrite_code_blocks<'a>(
                 match meta.lang.as_str() {
                     "compose" => {
                         let (code, raw) = parse_code_block(parser);
-                        let eval = eval_code(&raw);
-                        ctx.last_eval = Some(eval.clone());
+                        let fixture = if let Some(name) = &meta.example {
+                            groups
+                                .get(name)
+                                .ok_or("missing named example")
+                                .at(line)?
+                                .clone()
+                        } else {
+                            FixtureDefinition::new(&raw, &meta)
+                        };
+                        let eval = if let Some(name) = &meta.example {
+                            if let Some(eval) = evaluations.get(name) {
+                                eval.clone()
+                            } else {
+                                let eval = fixture.evaluate().at(line)?;
+                                evaluations.insert(name.clone(), eval.clone());
+                                eval
+                            }
+                        } else {
+                            fixture.evaluate().at(line)?
+                        };
 
                         ir.push_compose_block(ComposeBlock {
                             display: code,
-                            raw,
                             line,
                             header: info.to_string(),
                             output_uses: vec![],
                             eval,
+                            fixture,
+                            auxiliary: meta.file.is_some(),
                         });
                     }
                     "output" => {
                         let last_compose_block = ir
-                            .last_compose_block_mut()
+                            .events
+                            .iter_mut()
+                            .rev()
+                            .find_map(|v| match v {
+                                DocIr::ComposeBlock(block)
+                                    if !block.auxiliary
+                                        && meta.example.as_ref().is_none_or(|name| {
+                                            parse_block_header(&block.header)
+                                                .ok()
+                                                .and_then(|h| h.example)
+                                                .as_ref()
+                                                == Some(name)
+                                        }) =>
+                                {
+                                    Some(block)
+                                }
+                                _ => None,
+                            })
                             .ok_or("missing preceding compose block")
                             .at(line)?;
+
+                        if meta.example.is_none()
+                            && parse_block_header(&last_compose_block.header)
+                                .ok()
+                                .is_some_and(|h| h.example.is_some())
+                        {
+                            return Err("grouped output must name its example").at(line);
+                        }
 
                         let (output, diags) = parse_output_block(
                             parser,
@@ -312,6 +396,10 @@ fn rewrite_code_blocks<'a>(
     for block in ir.events {
         match block {
             DocIr::ComposeBlock(compose_block) => {
+                if compose_block.auxiliary {
+                    events.extend(emit_code_block(compose_block.header, compose_block.display));
+                    continue;
+                }
                 if config.output_block_error_mode == ErrorHandlingMode::Error {
                     verify_output_block_errors_and_warnings(&compose_block)?;
                 }
@@ -319,8 +407,11 @@ fn rewrite_code_blocks<'a>(
                     ErrorHandlingMode::EmitAsTests => {
                         let meta =
                             parse_block_header(&compose_block.header).at(compose_block.line)?;
-                        let mut rust_test =
-                            code_block_as_rust_test(&compose_block.raw, &meta, compose_block.line)?;
+                        let mut rust_test = code_block_as_rust_test(
+                            &compose_block.fixture,
+                            &meta,
+                            compose_block.line,
+                        )?;
 
                         if config.output_block_error_mode == ErrorHandlingMode::EmitAsTests {
                             emit_output_diags_tests(&compose_block.output_uses, &mut rust_test);
@@ -392,6 +483,9 @@ pub(crate) fn parse_expected_errors_and_warnings(
 fn emit_output_diags_tests(output_diags: &[OutputBlockDiags], rust_test: &mut String) {
     rust_test.push_str("\n");
     for output_use in output_diags {
+        if let Some(stdout) = &output_use.stdout {
+            rust_test.push_str(&format!("# result.assert_stdout({stdout:?});\n"));
+        }
         for error in &output_use.errors {
             rust_test.push_str(&format!(
                 "# assert!(result.errors().iter().any(|e| e.code.map(|c| c.code) == Some(\"{error}\")), \"Output block expected error code {error} at line {line}\");\n",
@@ -427,7 +521,7 @@ fn verify_output_block_errors_and_warnings(compose_block: &ComposeBlock) -> Resu
         for warning in &output_use.warnings {
             if !compose_block
                 .eval
-                .errors
+                .warnings
                 .iter()
                 .any(|w| w.code.map(|c| c.code) == Some(warning.code))
             {
@@ -448,16 +542,32 @@ fn verify_warnings_and_errors(
     expected_errors: &[&ErrorCode],
     expected_warnings: &[&ErrorCode],
 ) -> Result<(), String> {
-    if !eval_result
-        .errors
-        .iter()
-        .map(|e| e.code)
-        .zip(expected_errors)
-        .all(|(a, b)| a == Some(b))
-        || eval_result.errors.len() != expected_errors.len()
-    {
+    if eval_result.reached != eval_result.target {
+        return Err(format!(
+            "unexpected {:?} failure before {:?}: {}",
+            eval_result.reached,
+            eval_result.target,
+            diagnostics_to_string(
+                &eval_result.world.authored_world(),
+                &eval_result.errors,
+                &[],
+                &Config::new().with_no_color()
+            )
+        ));
+    }
+    let codes_match = |diagnostics: &[SourceDiagnostic], expected: &[&ErrorCode]| {
+        let mut actual: Vec<_> = diagnostics
+            .iter()
+            .map(|d| d.code.map_or("<uncoded>", |c| c.code))
+            .collect();
+        let mut expected: Vec<_> = expected.iter().map(|c| c.code).collect();
+        actual.sort();
+        expected.sort();
+        actual == expected
+    };
+    if !codes_match(&eval_result.errors, expected_errors) {
         let errors_str = diagnostics_to_string(
-            &eval_result.world,
+            &eval_result.world.authored_world(),
             &eval_result.errors,
             &[],
             &Config::new().with_no_color(),
@@ -467,16 +577,9 @@ fn verify_warnings_and_errors(
         ));
     }
 
-    if !eval_result
-        .warnings
-        .iter()
-        .map(|e| e.code)
-        .zip(expected_warnings)
-        .all(|(a, b)| a == Some(b))
-        || eval_result.warnings.len() != expected_warnings.len()
-    {
+    if !codes_match(&eval_result.warnings, expected_warnings) {
         let warnings_str = diagnostics_to_string(
-            &eval_result.world,
+            &eval_result.world.authored_world(),
             &[],
             &eval_result.warnings,
             &Config::new().with_no_color(),
@@ -489,11 +592,15 @@ fn verify_warnings_and_errors(
     Ok(())
 }
 
-fn code_block_as_rust_test(raw: &str, meta: &BlockHeader, line: usize) -> Result<String, Error> {
+fn code_block_as_rust_test(
+    fixture: &FixtureDefinition,
+    meta: &BlockHeader,
+    line: usize,
+) -> Result<String, Error> {
     let (expected_errors, expected_warnings) = parse_expected_errors_and_warnings(meta).at(line)?;
 
     let mut code = String::new();
-    code.push_str("# use ::compose_eval::test::eval_code;\n");
+    code.push_str("# use ::compose_eval::test::{analyse_fixture, TestWorld, body, module, AnalysisContract, Stage};\n");
     code.push_str("# use ::compose_error_codes::*;\n");
     code.push_str(&format!(
         "# let expected_errors = [{}];\n",
@@ -511,12 +618,29 @@ fn code_block_as_rust_test(raw: &str, meta: &BlockHeader, line: usize) -> Result
             .collect::<Vec<_>>()
             .join(", ")
     ));
-    code.push_str("# let result = eval_code(r#\"\n");
-    code.push_str(raw);
-    if !raw.ends_with('\n') {
-        code.push('\n');
+    let source = if fixture.module {
+        format!("module({:?})", fixture.text)
+    } else {
+        format!("body({:?}).returns({:?})", fixture.text, fixture.returns)
+    };
+    code.push_str(&format!(
+        "# let world = TestWorld::builder().entrypoint({:?}, {source})",
+        fixture.entrypoint
+    ));
+    for (path, text) in &fixture.files {
+        code.push_str(&format!("\n# .file({path:?}, {text:?})"));
     }
-    code.push_str("# \"#)\n");
+    code.push_str("\n# .build().expect(\"documentation fixture\");\n");
+    let mut contract = format!(
+        "AnalysisContract::ordinary(Stage::{:?})",
+        fixture.contract.target
+    );
+    for (stage, codes) in &fixture.contract.upstream {
+        contract.push_str(&format!(".recovering(Stage::{stage:?}, {codes:?})"));
+    }
+    code.push_str(&format!(
+        "# let result = analyse_fixture(world, {contract})\n"
+    ));
     code.push_str("# .assert_errors(&expected_errors)\n");
     code.push_str("# .assert_warnings(&expected_warnings);");
 
@@ -576,12 +700,13 @@ fn parse_output_block(
         errors: vec![],
         warnings: vec![],
         line_number: line,
+        stdout: meta.stdout.then(|| last_eval.stdout.clone()),
     };
 
     for warning in &meta.expected_warnings {
         if let Ok(diag) = find_diag(&last_eval.warnings, warning, line) {
             content.push_str(&diagnostics_to_string(
-                &last_eval.world,
+                &last_eval.world.authored_world(),
                 &[],
                 &[diag.clone()],
                 config,
@@ -594,7 +719,7 @@ fn parse_output_block(
     for error in &meta.expected_errors {
         if let Ok(diag) = find_diag(&last_eval.errors, error, line) {
             content.push_str(&diagnostics_to_string(
-                &last_eval.world,
+                &last_eval.world.authored_world(),
                 &[diag.clone()],
                 &[],
                 config,

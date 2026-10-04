@@ -85,12 +85,10 @@ pub fn write_diagnostics(
 
         for point in &diag.trace {
             let message = point.value.to_string();
-            let help = diagnostic::Diagnostic::help()
-                .with_message(message)
-                .with_label(diagnostic::Label::primary(
-                    point.span.id().unwrap(),
-                    point.span.range().unwrap(),
-                ));
+            let mut help = diagnostic::Diagnostic::help().with_message(message);
+            if let (Some(id), Some(range)) = (point.span.id(), point.span.range()) {
+                help = help.with_label(diagnostic::Label::primary(id, range));
+            }
 
             term::emit(writer, &config, &world, &help)?;
         }

@@ -314,6 +314,7 @@ dependencies = [
  "compose-eval",
  "compose-library",
  "compose-syntax",
+ "compose-test-support",
  "indoc",
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
@@ -361,9 +362,11 @@ version = "0.1.0"
 dependencies = [
  "compose-error-codes",
  "compose-library",
+ "compose-macros",
  "compose-project",
  "compose-resolve",
  "compose-syntax",
+ "compose-test-support",
  "compose-typeinfo",
  "compose-types",
  "compose-utils",
@@ -434,9 +437,11 @@ dependencies = [
 name = "compose-resolve"
 version = "0.1.0"
 dependencies = [
+ "compose-error-codes",
  "compose-library",
  "compose-project",
  "compose-syntax",
+ "compose-test-support",
  "compose-typeinfo",
  "compose-utils",
  "ecow",
@@ -457,6 +462,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "compose-test-support"
+version = "0.1.0"
+dependencies = [
+ "compose-library",
+ "compose-project",
+ "compose-syntax",
+]
+
+[[package]]
 name = "compose-typeinfo"
 version = "0.1.0"
 dependencies = [
@@ -472,6 +486,7 @@ dependencies = [
  "compose-project",
  "compose-resolve",
  "compose-syntax",
+ "compose-test-support",
  "compose-typeinfo",
 ]
 

@@ -97,13 +97,7 @@ mod tests {
             "{:#?}",
             source.root_node()
         );
-        let class = source
-            .root_node()
-            .cast::<Code>()
-            .unwrap()
-            .classes()
-            .next()
-            .unwrap();
+        let class = source.module().classes().next().unwrap();
         assert_eq!(class.name().as_str(), "Pair");
         assert_eq!(class.type_args().unwrap().items().count(), 1);
         let fields: Vec<_> = class.fields().collect();
@@ -114,19 +108,12 @@ mod tests {
 
     #[test]
     fn parses_explicit_and_shorthand_class_literal_fields() {
-        let source = crate::Source::from_string("literal.cmps", "Pair { left: 1, right }");
-        assert!(
-            source.root_node().errors().is_empty(),
-            "{:#?}",
-            source.root_node()
+        let source = crate::parse_body(
+            "Pair { left: 1, right }",
+            crate::FileId::fake("literal.cmps"),
         );
-        let statement = source
-            .root_node()
-            .cast::<Code>()
-            .unwrap()
-            .statements()
-            .next()
-            .unwrap();
+        assert!(source.errors().is_empty(), "{:#?}", source);
+        let statement = source.cast::<Code>().unwrap().statements().next().unwrap();
         let crate::ast::Statement::Expr(Expr::ClassLiteral(literal)) = statement else {
             panic!("class literal")
         };

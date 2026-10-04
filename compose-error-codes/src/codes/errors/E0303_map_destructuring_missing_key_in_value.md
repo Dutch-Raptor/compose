@@ -1,5 +1,9 @@
 ## E0303: missing key in map pattern
 
+
+> These are historical runtime examples. The current parser/static checker rejects
+> the affected constructs before execution; these illustrative blocks are not executable tests.
+
 ### What this means
 
 This error occurs when a map destructuring pattern **requires a key that is not present** in the map being destructured.
@@ -11,7 +15,7 @@ If any required key is missing from the value, destructuring fails.
 
 ### Example that triggers this error
 
-```compose error(E0303)
+```text
 let { a, b } = { a: 1 };
 ```
 
@@ -37,13 +41,13 @@ You have several options, depending on your intent.
 
 #### Provide the missing key
 
-```compose
+```text
 let { a, b } = { a: 1, b: 2 };
 ```
 
 #### Remove the key from the pattern
 
-```compose
+```text
 let { a } = { a: 1 };
 ```
 
@@ -53,7 +57,7 @@ If the map may or may not contain the key, use a **pattern test** instead of dir
 
 Patterns can be used in both `match` expressions **and** `is` expressions:
 
-```compose
+```text
 let map = { a: 1 };
 
 if (map is { a, b }) {
@@ -66,7 +70,7 @@ Inside the body of the `if` expression, all pattern bindings (`a` and `b`) are g
 
 The same pattern can also be used in a `match` expression:
 
-```compose
+```text
 # let map = { a: 1 };
 match (map) {
     { a, b } => println(a, b),

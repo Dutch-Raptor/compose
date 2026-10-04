@@ -7,6 +7,94 @@ use std::num::NonZeroU64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub struct SymbolId(NonZeroU64);
 
+/// The identity of a named function, method, or native callable declaration.
+///
+/// ```compile_fail
+/// use compose_typeinfo::{FieldId, FunctionId, SymbolId};
+/// let mut signatures = std::collections::BTreeMap::<FunctionId, ()>::new();
+/// let field = FieldId::from_symbol(SymbolId::new(1).unwrap());
+/// signatures.insert(field, ());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub struct FunctionId(SymbolId);
+
+impl FunctionId {
+    /// Retain a symbol identity after establishing that it denotes a callable.
+    /// Prefer the resolver's checked conversion when a symbol table is available.
+    pub const fn from_symbol(symbol: SymbolId) -> Self {
+        Self(symbol)
+    }
+
+    /// The identity used by mixed symbol tables and resolution.
+    pub const fn symbol(self) -> SymbolId {
+        self.0
+    }
+}
+
+/// The identity of a declared class field.
+///
+/// ```compile_fail
+/// use compose_typeinfo::{FieldId, FunctionId, SymbolId};
+/// let mut fields = std::collections::BTreeMap::<FieldId, ()>::new();
+/// let function = FunctionId::from_symbol(SymbolId::new(1).unwrap());
+/// fields.insert(function, ());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub struct FieldId(SymbolId);
+
+impl FieldId {
+    /// Retain a symbol identity after establishing that it denotes a field.
+    /// Prefer the resolver's checked conversion when a symbol table is available.
+    pub const fn from_symbol(symbol: SymbolId) -> Self {
+        Self(symbol)
+    }
+
+    /// The identity used by mixed symbol tables and resolution.
+    pub const fn symbol(self) -> SymbolId {
+        self.0
+    }
+}
+
+/// The identity of a generic type binder, including an interface's `Self` binder.
+///
+/// Type substitutions accept these identities rather than arbitrary resolved symbols.
+///
+/// ```compile_fail
+/// use compose_typeinfo::{SymbolId, TypeExpr};
+/// use compose_typeinfo::semantic::DeclaredType;
+/// let symbol = SymbolId::new(1).unwrap();
+/// let parameter: DeclaredType = TypeExpr::Param(symbol);
+/// ```
+///
+/// ```compile_fail
+/// use compose_typeinfo::{SymbolId, TypeParameterId};
+/// use compose_typeinfo::semantic::DeclaredType;
+/// let mut substitutions = std::collections::BTreeMap::<TypeParameterId, DeclaredType>::new();
+/// substitutions.insert(SymbolId::new(1).unwrap(), DeclaredType::Int);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub struct TypeParameterId(SymbolId);
+
+impl TypeParameterId {
+    /// Retain a resolved symbol's identity after identifying it as a type binder.
+    ///
+    /// The caller must establish the symbol's role from its declaration or generic
+    /// scope. A `SymbolId` itself contains no information about that role.
+    pub const fn from_symbol(symbol: SymbolId) -> Self {
+        Self(symbol)
+    }
+
+    /// Allocate a synthetic binder using the shared fresh-symbol allocator.
+    pub fn fresh() -> Self {
+        Self(SymbolId::fresh())
+    }
+
+    /// The underlying identity used for resolution and diagnostic name lookup.
+    pub const fn symbol(self) -> SymbolId {
+        self.0
+    }
+}
+
 impl From<NonZeroU64> for SymbolId {
     fn from(value: NonZeroU64) -> Self {
         Self(value)
@@ -28,5 +116,28 @@ impl SymbolId {
 
     pub fn next(&self) -> Self {
         Self(self.0.saturating_add(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SymbolId, TypeParameterId};
+
+    #[test]
+    fn resolved_parameter_retains_symbol_identity() {
+        let symbol = SymbolId::new(1).expect("fixture symbol");
+        let parameter = TypeParameterId::from_symbol(symbol);
+        assert_eq!(parameter.symbol(), symbol);
+        assert_eq!(parameter, TypeParameterId::from_symbol(symbol));
+    }
+
+    #[test]
+    fn synthetic_parameters_share_the_fresh_symbol_allocator() {
+        let parameter = TypeParameterId::fresh();
+        let symbol = SymbolId::fresh();
+        let other = TypeParameterId::fresh();
+        assert_ne!(parameter.symbol(), symbol);
+        assert_ne!(other.symbol(), symbol);
+        assert_ne!(parameter, other);
     }
 }

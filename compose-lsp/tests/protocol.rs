@@ -236,10 +236,10 @@ fn formatting_rejects_bad_syntax_and_directives_but_supports_virtual_documents()
         assert_eq!(response.error.expect("formatting rejection").code, -32803);
         assert!(response.result.is_none());
     }
-    client.open("untitled:valid", "let x=1;");
+    client.open("untitled:valid", "fn main(){let x=1;}");
     assert_eq!(
         client.request("textDocument/formatting", formatting("untitled:valid"))[0]["newText"],
-        "let x = 1;\n"
+        "fn main() {\n    let x = 1;\n}\n"
     );
     assert_eq!(
         client
@@ -643,8 +643,8 @@ fn resource_rename_notifications_preserve_unsaved_module_buffers() {
 fn rename_uses_utf16_ranges_and_current_versions_with_both_edit_formats() {
     for versioned in [false, true] {
         let mut client = Client::with_capabilities(Value::Null, versioned);
-        let text = "// 😀\r\nlet café = 1; { let café = 2; café; }; café;";
-        client.open(URI, "let old = 1;");
+        let text = "fn main() {\r\n// 😀\r\nlet café = 1; { let café = 2; café; }; café;\r\n}";
+        client.open(URI, "fn main() { let old = 1; }");
         client.notify(
             "textDocument/didChange",
             json!({
@@ -653,12 +653,12 @@ fn rename_uses_utf16_ranges_and_current_versions_with_both_edit_formats() {
             }),
         );
         client.diagnostics();
-        let position = at(URI, 1, 5);
+        let position = at(URI, 2, 5);
         let prepared = client.request("textDocument/prepareRename", position.clone());
         assert_eq!(
             prepared,
             json!({"range": {
-            "start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 8}
+            "start": {"line": 2, "character": 4}, "end": {"line": 2, "character": 8}
         }, "placeholder": "café"})
         );
         let mut params = position.clone();
@@ -691,7 +691,7 @@ fn rename_uses_utf16_ranges_and_current_versions_with_both_edit_formats() {
         }
         assert!(
             client
-                .request("textDocument/prepareRename", at(URI, 0, 3))
+                .request("textDocument/prepareRename", at(URI, 1, 3))
                 .is_null()
         );
         let mut absent = at("untitled:absent", 0, 0);
@@ -944,7 +944,7 @@ fn package_modules_use_linked_analysis_and_unsaved_imports() {
 #[test]
 fn omitted_return_type_defaults_to_unit() {
     let client = Client::new();
-    let diagnostics = client.open(URI, "fn main() {}\nlet result: () = main();");
+    let diagnostics = client.open(URI, "fn main() {}\nfn test() { let result: () = main(); }");
     assert_eq!(diagnostics["diagnostics"], json!([]));
     client.close();
 }
@@ -952,7 +952,7 @@ fn omitted_return_type_defaults_to_unit() {
 #[test]
 fn live_diagnostics_quick_fix_and_close() {
     let mut client = Client::new();
-    let diagnostics = client.open(URI, "let value = 1 let other = 2;");
+    let diagnostics = client.open(URI, "fn main() {\nlet value = 1 let other = 2;\n}");
     let errors = diagnostics["diagnostics"].as_array().expect("diagnostics");
     let missing_semicolon = errors
         .iter()
@@ -985,7 +985,7 @@ fn live_diagnostics_quick_fix_and_close() {
     assert_eq!(client.diagnostics()["diagnostics"], json!([]));
     assert!(
         client
-            .request("textDocument/definition", at(URI, 0, 5))
+            .request("textDocument/definition", at(URI, 1, 5))
             .is_null()
     );
     client.close();
@@ -994,18 +994,24 @@ fn live_diagnostics_quick_fix_and_close() {
 #[test]
 fn navigation_respects_shadowing_and_document_boundaries() {
     let mut client = Client::new();
-    client.open(URI, "let value = 1;\n{ let value = 2; value; };\nvalue;");
-    client.open("untitled:other.cmps", "let value = true; value;");
-    let outer = client.request("textDocument/definition", at(URI, 2, 2));
-    assert_eq!(outer["range"]["start"], json!({"line": 0, "character": 4}));
-    let inner = client.request("textDocument/definition", at(URI, 1, 18));
-    assert_eq!(inner["range"]["start"], json!({"line": 1, "character": 6}));
-    let mut params = at(URI, 0, 5);
+    client.open(
+        URI,
+        "fn main() {\nlet value = 1;\n{ let value = 2; value; };\nvalue;\n}",
+    );
+    client.open(
+        "untitled:other.cmps",
+        "fn main() { let value = true; value; }",
+    );
+    let outer = client.request("textDocument/definition", at(URI, 3, 2));
+    assert_eq!(outer["range"]["start"], json!({"line": 1, "character": 4}));
+    let inner = client.request("textDocument/definition", at(URI, 2, 18));
+    assert_eq!(inner["range"]["start"], json!({"line": 2, "character": 6}));
+    let mut params = at(URI, 1, 5);
     params["context"] = json!({"includeDeclaration": false});
     let references = client.request("textDocument/references", params.clone());
     assert_eq!(references.as_array().expect("references").len(), 1);
     assert_eq!(references[0]["uri"], URI);
-    assert_eq!(references[0]["range"]["start"]["line"], 2);
+    assert_eq!(references[0]["range"]["start"]["line"], 3);
     params["context"]["includeDeclaration"] = json!(true);
     assert_eq!(
         client
@@ -1023,7 +1029,7 @@ fn functions_parameters_and_unresolved_names() {
     let mut client = Client::new();
     client.open(
         URI,
-        "fn identity<T>(value: T) -> T { value }\nidentity(1);\nmissing;",
+        "fn identity<T>(value: T) -> T { value } fn main() {\nidentity(1);\nmissing; }",
     );
     assert_eq!(
         client.request("textDocument/definition", at(URI, 1, 2))["range"]["start"],
@@ -1064,19 +1070,19 @@ fn functions_parameters_and_unresolved_names() {
 #[test]
 fn utf16_incremental_edits_and_stale_versions() {
     let mut client = Client::new();
-    let diagnostics = client.open(URI, "// 😀\r\nlet value = 1;\r\nvalue;\r\n");
+    let diagnostics = client.open(URI, "fn main() {\r\n// 😀\r\nlet value = 1;\r\nvalue;\r\n}");
     assert_eq!(diagnostics["diagnostics"], json!([]));
     client.notify("textDocument/didChange", json!({
         "textDocument": {"uri": URI, "version": 2}, "contentChanges": [
-            {"range": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 5}}, "text": "é"},
-            {"range": {"start": {"line": 1, "character": 12}, "end": {"line": 1, "character": 13}}, "text": "true"}
+            {"range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 5}}, "text": "é"},
+            {"range": {"start": {"line": 2, "character": 12}, "end": {"line": 2, "character": 13}}, "text": "true"}
         ]
     }));
     assert_eq!(client.diagnostics()["diagnostics"], json!([]));
     client.notify("textDocument/didChange", json!({"textDocument": {"uri": URI, "version": 1}, "contentChanges": [{"text": "garbage"}]}));
     assert_eq!(
-        client.request("textDocument/definition", at(URI, 2, 2))["range"]["start"]["line"],
-        1
+        client.request("textDocument/definition", at(URI, 3, 2))["range"]["start"]["line"],
+        2
     );
     client.close();
 }
@@ -1092,7 +1098,7 @@ fn malformed_source_recovers_on_the_next_edit() {
         "let value =",
         "{",
         "fn broken() -> {",
-        "let value = 1; value;",
+        "fn main() {\nlet value = 1; value;\n}",
     ]
     .iter()
     .enumerate()
@@ -1103,7 +1109,7 @@ fn malformed_source_recovers_on_the_next_edit() {
         client.diagnostics();
     }
     assert_eq!(
-        client.request("textDocument/definition", at(URI, 0, 16))["range"]["start"]["character"],
+        client.request("textDocument/definition", at(URI, 1, 16))["range"]["start"]["character"],
         4
     );
     client.close();
@@ -1114,7 +1120,7 @@ fn hover_shows_inferred_types_and_named_generic_signatures() {
     let mut client = Client::new();
     client.open(
         URI,
-        "fn identity<T>(value: T) -> T { value }\nlet answer = identity(1);\nanswer;\n// comment\n",
+        "fn identity<T>(value: T) -> T { value } fn main() {\nlet answer = identity(1);\nanswer;\n// comment\n}",
     );
     let hover = client.request("textDocument/hover", at(URI, 1, 5));
     assert_eq!(hover["contents"]["value"], "answer: Int");
@@ -1140,10 +1146,10 @@ fn hover_shows_inferred_types_and_named_generic_signatures() {
             .request("textDocument/hover", at(URI, 3, 5))
             .is_null()
     );
-    client.notify("textDocument/didChange", json!({"textDocument": {"uri": URI, "version": 2}, "contentChanges": [{"text": "let answer = true; answer;"}]}));
+    client.notify("textDocument/didChange", json!({"textDocument": {"uri": URI, "version": 2}, "contentChanges": [{"text": "fn main() {\nlet answer = true; answer;\n}"}]}));
     client.diagnostics();
     assert_eq!(
-        client.request("textDocument/hover", at(URI, 0, 20))["contents"]["value"],
+        client.request("textDocument/hover", at(URI, 1, 20))["contents"]["value"],
         "answer: Bool"
     );
     client.close();
@@ -1154,17 +1160,17 @@ fn output_signatures_coercion_hover_and_never_warning() {
     let mut client = Client::new();
     let diagnostics = client.open(
         URI,
-        "println(42);\nfn abort() -> ! { panic(\"stop\"); return; }\n",
+        "fn main() {\nprintln(42);\n} fn abort() -> ! { panic(\"stop\"); return; }\n",
     );
     let diagnostics = diagnostics["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.iter().filter(|d| d["severity"] == 2).count(), 1);
-    let hover = client.request("textDocument/hover", at(URI, 0, 9));
+    let hover = client.request("textDocument/hover", at(URI, 1, 9));
     assert!(hover.to_string().contains("Int"), "{hover}");
     assert!(
         hover.to_string().contains("Coerced to `Display`"),
         "{hover}"
     );
-    let hover = client.request("textDocument/hover", at(URI, 0, 2));
+    let hover = client.request("textDocument/hover", at(URI, 1, 2));
     assert!(hover.to_string().contains("...Display"), "{hover}");
     client.close();
 }
@@ -1174,7 +1180,7 @@ fn hover_shows_source_class_fields_and_methods() {
     let mut client = Client::new();
     client.open(
         URI,
-        "class Rect {\n    /// Horizontal size.\n    width: Int,\n}\nimpl Rect {\n    /// Returns the horizontal size.\n    pub fn get_width(self) -> Int { self.width }\n}\nlet rect = Rect { width: 3 };\nlet field = rect.width;\nlet method = rect.get_width();\nclass Box<T> { value: T }\nlet boxed: Box<Int> = Box { value: 4 };\nlet item = boxed.value;\n",
+        "class Rect {\n    /// Horizontal size.\n    width: Int,\n}\nimpl Rect {\n    /// Returns the horizontal size.\n    pub fn get_width(self) -> Int { self.width }\n} fn main() {\nlet rect = Rect { width: 3 };\nlet field = rect.width;\nlet method = rect.get_width();\nclass Box<T> { value: T }\nlet boxed: Box<Int> = Box { value: 4 };\nlet item = boxed.value;\n}",
     );
 
     assert_eq!(
@@ -1241,7 +1247,7 @@ fn executable_speaks_framed_stdio_without_stdout_noise() {
     Message::Notification(Notification::new(
         "textDocument/didOpen".into(),
         json!({"textDocument": {
-            "uri": URI, "version": 1, "languageId": "compose", "text": "missing;"
+            "uri": URI, "version": 1, "languageId": "compose", "text": "fn main() { missing; }"
         }}),
     ))
     .write(&mut stdin)

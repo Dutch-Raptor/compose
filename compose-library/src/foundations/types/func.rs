@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 #[ty(cast)]
 pub struct Func {
     pub type_arguments: std::collections::BTreeMap<
-        compose_typeinfo::SymbolId,
+        compose_typeinfo::TypeParameterId,
         compose_typeinfo::semantic::DeclaredType,
     >,
     pub kind: FuncKind,
@@ -174,7 +174,7 @@ impl NativeFuncData {
 pub struct Closure {
     /// Checked generic substitutions captured when selecting this callable.
     pub type_arguments: std::collections::BTreeMap<
-        compose_typeinfo::SymbolId,
+        compose_typeinfo::TypeParameterId,
         compose_typeinfo::semantic::DeclaredType,
     >,
     pub node: SyntaxNode,

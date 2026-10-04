@@ -49,7 +49,7 @@ pub struct Machine<'a> {
 impl<'a> Vm<'a> for Machine<'a> {
     fn type_argument(
         &self,
-        parameter: compose_typeinfo::SymbolId,
+        parameter: compose_typeinfo::TypeParameterId,
     ) -> Option<compose_typeinfo::semantic::DeclaredType> {
         self.frames.top.type_parameters.get(&parameter).cloned()
     }

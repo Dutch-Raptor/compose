@@ -1,5 +1,5 @@
 //! Shared type structure. The phase parameters keep live inference out of declarations and results.
-use crate::{SymbolId, TypeName};
+use crate::{TypeName, TypeParameterId};
 use std::fmt;
 
 /// A type tree shared by declarations, inference, and checked results.
@@ -21,7 +21,7 @@ pub enum TypeExpr<V, E> {
     /// A structural function type: positional parameters and result.
     Fn(Vec<FunctionParameter<Self>>, Box<Self>),
     /// A rigid generic binder, distinct from an inference variable.
-    Param(SymbolId),
+    Param(TypeParameterId),
     /// An unavailable type carrying phase-specific recovery information.
     Unknown(E),
     /// A live inference variable; unavailable in declarations and final results.
@@ -222,7 +222,7 @@ pub fn match_arguments<T>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unknown<V, C> {
     /// The generic binder that introduced this hole, when known.
-    pub parameter: Option<SymbolId>,
+    pub parameter: Option<TypeParameterId>,
     /// The inference identity shared by occurrences of this hole.
     pub variable: V,
     /// Diagnostic causes retained for deduplication and presentation.
@@ -250,7 +250,7 @@ pub enum TypePath {
 /// A name lookup supplied by a consumer, without a dependency on its resolver.
 pub trait SymbolNames {
     /// Look up a display spelling; missing names fall back to the symbol identity.
-    fn symbol_name(&self, id: SymbolId) -> Option<&str>;
+    fn symbol_name(&self, id: TypeParameterId) -> Option<&str>;
 }
 
 impl<V, E> TypeExpr<V, E> {
@@ -488,14 +488,14 @@ pub type DeclaredType = TypeExpr<std::convert::Infallible, std::convert::Infalli
 #[derive(Debug, Clone)]
 pub struct GenericParameter {
     /// Unique binder identity; repeated uses refer to the same parameter.
-    pub id: SymbolId,
+    pub id: TypeParameterId,
     /// The source-visible spelling used for lookup and diagnostics.
     pub name: String,
 }
 
 /// A callable declaration whose binders are instantiated together at each use.
 #[derive(Debug, Clone)]
-pub struct FunctionSignature<T, P = SymbolId> {
+pub struct FunctionSignature<T, P = TypeParameterId> {
     /// Generic binders in declaration order.
     pub type_parameters: Vec<P>,
     /// Positional parameters, including the receiver for instance methods.
@@ -566,7 +566,8 @@ pub fn display_identity() -> TypeName {
 /// The core formatting contract uses the same implementing-Self evidence as source interfaces.
 #[must_use]
 pub fn display_definition() -> TypeDefinition {
-    static SELF: std::sync::LazyLock<SymbolId> = std::sync::LazyLock::new(SymbolId::fresh);
+    static SELF: std::sync::LazyLock<TypeParameterId> =
+        std::sync::LazyLock::new(TypeParameterId::fresh);
     let self_type = DeclaredType::Param(*SELF);
     TypeDefinition {
         identity: display_identity(),
@@ -601,8 +602,10 @@ pub fn partial_eq_identity() -> TypeName {
 
 #[must_use]
 pub fn partial_eq_definition() -> TypeDefinition {
-    static SELF: std::sync::LazyLock<SymbolId> = std::sync::LazyLock::new(SymbolId::fresh);
-    static RHS: std::sync::LazyLock<SymbolId> = std::sync::LazyLock::new(SymbolId::fresh);
+    static SELF: std::sync::LazyLock<TypeParameterId> =
+        std::sync::LazyLock::new(TypeParameterId::fresh);
+    static RHS: std::sync::LazyLock<TypeParameterId> =
+        std::sync::LazyLock::new(TypeParameterId::fresh);
     let application = DeclaredType::App(partial_eq_identity(), vec![DeclaredType::Param(*RHS)]);
     let self_type = DeclaredType::Param(*SELF);
     TypeDefinition {
@@ -662,7 +665,7 @@ pub struct TypeDefinition {
     /// Stable identity; equal display names do not imply equal types.
     pub identity: TypeName,
     /// Generic binders in the order expected by type applications.
-    pub parameters: Vec<SymbolId>,
+    pub parameters: Vec<TypeParameterId>,
     /// Declared fields or variants, or an opaque native shape.
     pub kind: DefinitionKind,
     /// Members exposed to static checking.

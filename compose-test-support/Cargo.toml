@@ -1,0 +1,12 @@
+[package]
+name = "compose-test-support"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+compose-syntax.workspace = true
+compose-project.workspace = true
+compose-library.workspace = true
+
+[lints]
+workspace = true

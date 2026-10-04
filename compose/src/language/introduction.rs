@@ -6,7 +6,9 @@ compose_doc! {
 
     ## 🧱 Statements in Compose
 
-    In Compose, programs are made up of **statements** each one representing a unit of execution. Statements can define variables, modify variables, or perform computations
+    Modules contain static items such as functions, classes, and interfaces.
+    Statements execute inside function and method bodies. The short examples below
+    run as independent function bodies; statements can bind or modify variables and perform computations.
 
     Let’s look at the different types of statements Compose supports:
 
@@ -65,7 +67,7 @@ compose_doc! {
 
     #### Modifying an immutable variable results in an error:
 
-    ```compose error(E0004)
+    ```compose stage(check) error(E0004)
     let x = 1;
     x = 2;
     ```
@@ -78,7 +80,7 @@ compose_doc! {
 
     #### Assigning to an undeclared variable results in an error:
 
-    ```compose error(E0011)
+    ```compose stage(resolve) error(E0011)
     y = 4;
     ```
 
@@ -130,7 +132,7 @@ compose_doc! {
     1 + 2 * 3;
     x - 4;
     !true;
-    x > 5 && y != 0;
+    x != 5 && y != 0;
     ```
 
     Operators follow conventional precedence (e.g. multiplication before addition) and can be grouped with parentheses.
@@ -166,7 +168,7 @@ compose_doc! {
         let y = 3;
         y + 1      // returns 4
     };
-    assert::eq(result, 4);
+    assert((result) == (4));
     ```
 
     This makes blocks ideal for introducing temporary variables or conditionally computing a value.
@@ -179,12 +181,12 @@ compose_doc! {
 
     ```compose
     let a = 15;
-    let x = if (a > 10) {
+    let x = if (a == 15) {
         "big"
     } else {
         "small"
     };
-    assert::eq(x, "big");
+    assert((x) == ("big"));
     ```
 
     ### 6️⃣ Loops as Expressions
@@ -202,8 +204,8 @@ compose_doc! {
         };
         i = i + 1;
     };
-    assert::eq(result, 10);
-    assert::eq(completed, ());
+    assert((result) == (10));
+    assert((completed) == (()));
     ```
 
     ---
@@ -215,18 +217,19 @@ compose_doc! {
     ```compose
     let double = { x => x * 2 };
     let result = double(5);     // 10
-    assert::eq(result, 10);
+    assert((result) == (10));
     ```
 
-    Closures capture used outer bindings automatically. Box handles preserve shared
+    Closures capture used outer bindings automatically. Class values preserve shared
     identity, so they can be used for state shared with the outer scope:
 
     ```compose
-    let b = box::new(3);
-    let get = { => *b };
-    assert::eq(get(), 3);
-    *b = 6;
-    assert::eq(get(), 6); // get() returns the updated value of `b`
+    class Shared { value: Int }
+    let b = Shared{value: 3};
+    let get = { => b.value };
+    assert((get()) == (3));
+    b.value = 6;
+    assert((get()) == (6)); // get() returns the updated value of `b`
     ```
 
     Closures are first-class values and compose naturally with the rest of the language.

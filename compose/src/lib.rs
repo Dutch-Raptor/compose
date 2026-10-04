@@ -126,107 +126,35 @@ Compose source code is represented by the [`Source`](compose_syntax::Source) typ
 use compose::syntax::Source;
 
 let source_text = r#"
-    println("Hello from Compose");
-    2 + 3 // the value of the last expression is returned
+    fn main() {
+        println("Hello from Compose");
+        println(2 + 3);
+    }
 "#;
 
 let source = Source::from_string("main.cmps", source_text);
 ```
 
-### Evaluating source code
+### Evaluating a complete program
+
+The source is a module containing an entrypoint function. Build the module graph
+and evaluate it through the ordinary checked pipeline:
 
 ```rust
-use compose::{
-    evaluation::{Machine, eval},
-    library::diag::print_diagnostics,
-    library::repr::Repr,
-    library::Value,
-    # syntax::Source,
-    # syntax::FileId,
-    # World,
-    # library::Library,
-    # library::diag::{FileError, FileResult},
-};
-use std::process::exit;
-# use std::collections::HashMap;
-# use std::io::{Read, Write};
+use compose::evaluation::{eval_program, Machine};
+use compose::test::{module, TestWorld};
 
-# struct ExampleWorld {
-#     main: Source,
-#     library: Library,
-# }
-#
-# impl World for ExampleWorld {
-#     fn entry_point(&self) -> FileId {
-#         self.main.id()
-#     }
-#
-#     // This example world only supports a single, so that is the only source it can return.
-#     fn source(&self, file_id: FileId) -> FileResult<Source> {
-#         if file_id == self.main.id() {
-#             Ok(self.main.clone())
-#         } else {
-#             Err(FileError::NotFound(file_id.path().as_path().clone()))
-#         }
-#     }
-#
-#     fn library(&self) -> &Library {
-#         &self.library
-#     }
-#
-#     // Write to stdout
-#     fn write(
-#         &self,
-#         f: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
-#     ) -> std::io::Result<()> {
-#         let mut stdout_lock = std::io::stdout().lock();
-#         f(&mut stdout_lock)
-#     }
-#
-#     // read from stdin
-#     fn read(
-#         &self,
-#         f: &mut dyn FnMut(&mut dyn Read) -> std::io::Result<()>,
-#     ) -> std::io::Result<()> {
-#         let mut stdin_lock = std::io::stdin().lock();
-#         f(&mut stdin_lock)
-#     }
-# }
-#
-# impl ExampleWorld {
-#     fn new(main_source: Source) -> Self {
-#         Self {
-#             main: main_source,
-#             library: Library::default(),
-#         }
-#     }
-# }
-
-# fn main() {
-# let source = Source::from_string("main.cmps", "2 + 3");
-let world = ExampleWorld::new(source.clone());
+let world = TestWorld::builder()
+    .entrypoint("main.cmps", module("fn main() { println(2 + 3); }"))
+    .build().unwrap();
 let mut vm = Machine::new(&world);
-
-// `eval` evaluates the entrypoint source provided by the `world`.
-let result = eval(&mut vm);
-
-// Print any warnings
-print_diagnostics(&world, &[], &result.warnings, false).unwrap();
-
-let value = match result.value {
-    Ok(value) => value,
-    Err(errors) => {
-        print_diagnostics(&world, &errors, &[], false).unwrap();
-        exit(1);
-    }
-};
-
-// Print the resulting value
-println!("{}", value.repr(&vm));
-assert_eq!(Value::Int(5), value);
-# }
-
+let result = eval_program(&world.graph, &mut vm);
+assert!(result.value.is_ok());
+assert_eq!(world.stdout(), "5\n");
 ```
+
+In application code, construct the graph from your project and source store; this
+example uses the shared in-memory fixture to keep the file setup compact.
 
 To learn more about embedding Compose in your application, check out the [embedding] documentation.
 */

@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+compose-error-codes.workspace = true
+compose-test-support.workspace = true
 indexmap = {workspace = true}
 compose-syntax = {workspace = true}
 compose-project = {workspace = true}

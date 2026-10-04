@@ -8,14 +8,20 @@ struct TestWorld {
     source: Source,
     library: Library,
     policy: compose_library::diag::DiagnosticPolicy,
+    world: compose_test_support::TestWorld,
 }
 
 impl TestWorld {
     fn new(text: &str) -> Self {
+        let world = compose_test_support::TestWorld::builder()
+            .entrypoint("check.cmps", compose_test_support::body(text))
+            .build()
+            .expect("fixture");
         Self {
-            source: Source::new(FileId::fake("check.cmps"), text.to_owned()),
-            library: Library::default(),
+            source: world.entrypoint_src(),
+            library: world.library.clone(),
             policy: Default::default(),
+            world,
         }
     }
 }
@@ -222,7 +228,11 @@ fn output_callables_defaults_and_never() {
         "fn invalid(value: Int, other: Int = value) -> Int { other }",
         "fn show<T>(value: T) -> () { println(value); }",
     ] {
-        let report = check(source);
+        let report = if source.contains("other: Int = value") {
+            check_recovering(source, compose_test_support::Stage::Resolve, &["E0011"])
+        } else {
+            check(source)
+        };
         assert!(!report.is_valid(), "accepted {source}");
     }
     let report = check("fn f() -> Int { panic(\"x\"); return 4; return 5; }");
@@ -262,7 +272,7 @@ fn source_interface_witnesses_and_coercions() {
         "impl Display for Int { fn display(self) -> String { \"x\" } }",
         "class Label { text: String } impl Display for Label { fn display(self) -> String { self.text } } impl Display for Label { fn display(self) -> String { self.text } }",
         "let values = [1,2]; let packed: Vec<Display> = values;",
-        "interface Named { fn name(self) -> String; } fn use<T>(value: T) -> () where T: Named { println(value); }",
+        "interface Named { fn name(self) -> String; } fn consume<T>(value: T) -> () where T: Named { println(value); }",
     ] {
         assert!(!check(source).is_valid(), "accepted {source}");
     }
@@ -277,15 +287,42 @@ fn callable_modes_and_dead_code_preserve_type_identity() {
     assert_valid("let captured = 2; let f = { value: Int = captured => value }; let x: Int = f();");
     assert_valid("fn f() -> ! { panic(\"x\"); let f = { => 1 }; f() }");
     assert_valid("let die = { => panic(\"x\"); { => true } }; let f: Fn() -> Int = die;");
-    for source in [
-        "fn bad(...values: Int = 1) -> () {}",
-        "fn bad(...values: Int, more: Int) -> () {}",
-        "fn bad(value: Int, value: Int) -> () {}",
-        "assert(true, message: \"x\", false);",
-        "assert(true, message: \"x\", message: \"y\");",
-        "fn f();",
+    for (source, stage) in [
+        (
+            "fn bad(...values: Int = 1) -> () {}",
+            compose_test_support::Stage::Parse,
+        ),
+        (
+            "fn bad(...values: Int, more: Int) -> () {}",
+            compose_test_support::Stage::Check,
+        ),
+        (
+            "fn bad(value: Int, value: Int) -> () {}",
+            compose_test_support::Stage::Check,
+        ),
+        (
+            "assert(true, message: \"x\", false);",
+            compose_test_support::Stage::Check,
+        ),
+        (
+            "assert(true, message: \"x\", message: \"y\");",
+            compose_test_support::Stage::Check,
+        ),
+        ("fn f();", compose_test_support::Stage::Check),
     ] {
-        assert!(!check(source).is_valid(), "accepted {source}");
+        let world = compose_test_support::TestWorld::from_body(source);
+        let result = compose_types::fixture::check_fixture(
+            &world,
+            &compose_test_support::AnalysisContract::ordinary(stage),
+        )
+        .unwrap();
+        assert_eq!(
+            result.reached(),
+            stage,
+            "{source}: {:?}",
+            result.frontend.stages
+        );
+        assert!(!result.errors().is_empty(), "accepted {source}");
     }
 }
 
@@ -380,7 +417,11 @@ fn inference_placeholders_work_recursively_only_in_local_annotations() {
 
 #[test]
 fn recursive_lambdas_remain_unresolved() {
-    let report = check("let recurse = { value => recurse(value) }; recurse(1);");
+    let report = check_recovering(
+        "let recurse = { value => recurse(value) }; recurse(1);",
+        compose_test_support::Stage::Resolve,
+        &["E0011"],
+    );
     assert!(!report.is_valid());
     assert!(
         report
@@ -392,9 +433,115 @@ fn recursive_lambdas_remain_unresolved() {
     );
 }
 
-fn check(text: &str) -> compose_types::FileCheckResult {
-    check_file(&TestWorld::new(text)).expect("source exists")
+#[test]
+fn declaration_views_join_metadata_and_types_and_handle_partial_reports() {
+    use compose_typeinfo::{FieldId, FunctionId};
+    use compose_types::{DeclaredType, FieldInfo, FunctionInfo};
+    let mut report =
+        check("class Point { value: Int } fn read(point: Point) -> Int { point.value }");
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+    let find_symbol = |name: &str| {
+        *report
+            .resolution
+            .symbol_table
+            .iter()
+            .find(|(_, symbol)| symbol.name.as_str() == name)
+            .expect("declaration symbol")
+            .0
+    };
+    let function_id = report
+        .resolution
+        .symbol_table
+        .function_id(find_symbol("read"))
+        .expect("callable identity");
+    let field_id = report
+        .resolution
+        .symbol_table
+        .field_id(find_symbol("value"))
+        .expect("field identity");
+    let function: FunctionInfo<'_> = report.function(function_id).expect("callable declaration");
+    let field: FieldInfo<'_> = report.field(field_id).expect("field declaration");
+    assert_eq!(function.symbol.id(), function_id);
+    assert_eq!(function.symbol.metadata().name.as_str(), "read");
+    assert_eq!(function.signature.result, DeclaredType::Int);
+    assert_eq!(field.symbol.id(), field_id);
+    assert_eq!(field.symbol.metadata().name.as_str(), "value");
+    assert_eq!(*field.ty, DeclaredType::Int);
+    assert!(
+        report
+            .function(FunctionId::from_symbol(field_id.symbol()))
+            .is_none()
+    );
+    assert!(
+        report
+            .field(FieldId::from_symbol(function_id.symbol()))
+            .is_none()
+    );
+    report.signatures.remove(&function_id);
+    report.member_types.remove(&field_id);
+    assert!(report.function(function_id).is_none());
+    assert!(report.field(field_id).is_none());
 }
+
+struct CheckedReport {
+    report: compose_types::FileCheckResult,
+    errors: Vec<compose_library::SourceDiagnostic>,
+}
+impl std::ops::Deref for CheckedReport {
+    type Target = compose_types::FileCheckResult;
+    fn deref(&self) -> &Self::Target {
+        &self.report
+    }
+}
+impl std::ops::DerefMut for CheckedReport {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.report
+    }
+}
+impl CheckedReport {
+    fn source_diagnostics(&self) -> Vec<compose_library::SourceDiagnostic> {
+        self.errors.clone()
+    }
+}
+fn check(text: &str) -> CheckedReport {
+    check_with_contract(
+        text,
+        compose_test_support::AnalysisContract::ordinary(compose_test_support::Stage::Check),
+    )
+}
+fn check_recovering(
+    text: &str,
+    stage: compose_test_support::Stage,
+    codes: &[&str],
+) -> CheckedReport {
+    check_with_contract(
+        text,
+        compose_test_support::AnalysisContract::ordinary(compose_test_support::Stage::Check)
+            .recovering(stage, codes.iter().copied()),
+    )
+}
+fn check_with_contract(
+    text: &str,
+    contract: compose_test_support::AnalysisContract,
+) -> CheckedReport {
+    let world = TestWorld::new(text);
+    let checked =
+        compose_types::fixture::check_fixture(&world.world, &contract).expect("source exists");
+    assert_eq!(
+        checked.reached(),
+        compose_test_support::Stage::Check,
+        "upstream contract failed for {text}: {:?}",
+        checked.frontend.stages
+    );
+    let report = checked.report.expect("reached checker");
+    let errors = report
+        .source_diagnostics()
+        .into_iter()
+        .map(|d| world.world.map_diagnostic(d))
+        .collect();
+    CheckedReport { report, errors }
+}
+
 fn assert_valid(text: &str) {
     let source = TestWorld::new(text).source;
     assert!(
@@ -410,7 +557,9 @@ fn assert_valid(text: &str) {
     );
 }
 fn expression_type(report: &compose_types::FileCheckResult, text: &str, snippet: &str) -> Type {
-    let start = text.rfind(snippet).expect("snippet exists");
+    let source = TestWorld::new(text).source;
+    let prefix = source.text().find(text).expect("authored body");
+    let start = prefix + text.rfind(snippet).expect("snippet exists");
     report
         .bodies
         .values()
@@ -420,7 +569,9 @@ fn expression_type(report: &compose_types::FileCheckResult, text: &str, snippet:
                 .expression_ids
                 .get_span(**id)
                 .and_then(compose_syntax::Span::range)
-                .is_some_and(|range| range.start == start && text[range].trim_end() == snippet)
+                .is_some_and(|range| {
+                    range.start == start && source.text()[range].trim_end() == snippet
+                })
         })
         .map(|(_, ty)| ty.clone())
         .expect("expression has a type")
@@ -572,7 +723,7 @@ fn signatures_are_independent_and_generic_references_instantiate_freshly() {
 fn partial_signatures_preserve_shape_and_report_one_original_error() {
     let text =
         "fn make(x: Missing) -> Vec<Int> { Vec::new() } let a = make(4); let b = make(true);";
-    let report = check(text);
+    let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);
     assert_eq!(
         report.diagnostics.len(),
         1,
@@ -584,7 +735,7 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
         vector_type(Type::Int)
     );
     let text = "fn make() -> Vec<Missing> { Vec::new() } let a = make();";
-    let report = check(text);
+    let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);
     assert_eq!(
         report.diagnostics.len(),
         1,
@@ -611,7 +762,13 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
         "fn missing() { 4 } let a = missing();",
         "let missing: Vec<Absent> = Vec::new();",
     ] {
-        let report = check(text);
+        let report = if text.contains("Absent") {
+            check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"])
+        } else if text.starts_with("fn missing(x)") {
+            check_recovering(text, compose_test_support::Stage::Parse, &["<uncoded>"])
+        } else {
+            check(text)
+        };
         assert_eq!(
             report.diagnostics.len(),
             1,
@@ -624,7 +781,7 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
 #[test]
 fn malformed_bodies_do_not_block_readable_signatures_or_other_functions() {
     let text = "fn broken() -> Int { let x = ; } fn wrong() -> Bool { 4 } let n = broken();";
-    let report = check(text);
+    let report = check_recovering(text, compose_test_support::Stage::Parse, &["E0008"]);
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(
@@ -641,14 +798,14 @@ fn malformed_bodies_do_not_block_readable_signatures_or_other_functions() {
         "fn f<T<Int>>() -> Int { 4 }",
         "fn f() -> () { let x = ; }",
     ] {
-        let _ = check(text);
+        let _ = check_file(&TestWorld::new(text)).expect("recovery source exists");
     }
 }
 
 #[test]
 fn unknown_values_block_cascades_without_hiding_independent_errors() {
     let text = "let x = missing; let y = x; y(1); fn bad() -> Bool { 4 }";
-    let report = check(text);
+    let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);
     assert_eq!(
         report.diagnostics.len(),
         2,
@@ -681,7 +838,7 @@ fn completion_propagates_through_conditions_and_call_operands() {
     assert_valid("fn f() -> Int { let x = { return 4; }; x }");
     let text =
         "fn take(a: Int, b: Int) -> Bool { true } fn f() -> Int { take({ return 4; }, missing) }";
-    let report = check(text);
+    let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);
     assert_eq!(
         report.diagnostics.len(),
         1,
@@ -697,7 +854,11 @@ fn completion_propagates_through_conditions_and_call_operands() {
 
 #[test]
 fn unresolved_receivers_do_not_produce_mutability_cascades() {
-    let report = check("missing.push(4);");
+    let report = check_recovering(
+        "missing.push(4);",
+        compose_test_support::Stage::Resolve,
+        &["E0011"],
+    );
     assert_eq!(
         report.diagnostics.len(),
         1,
@@ -732,7 +893,7 @@ fn unsupported_binding_forms_keep_their_originating_error() {
 #[test]
 fn nested_signature_errors_do_not_discard_the_enclosing_body() {
     let text = "let n = { fn f(x) -> Int { 4 } f(true) };";
-    let report = check(text);
+    let report = check_recovering(text, compose_test_support::Stage::Parse, &["<uncoded>"]);
     assert_eq!(
         report.diagnostics.len(),
         1,
@@ -807,7 +968,15 @@ fn unit_loops_check_bodies_and_control_destinations() {
         "for (x in [1]) {} x;",
         "for (x in [1]) { break true; }",
     ] {
-        assert!(!check(bad).is_valid(), "accepted {bad}");
+        assert!(
+            !(if bad == "for (x in [1]) {} x;" {
+                check_recovering(bad, compose_test_support::Stage::Resolve, &["E0011"])
+            } else {
+                check(bad)
+            })
+            .is_valid(),
+            "accepted {bad}"
+        );
     }
 }
 
@@ -935,7 +1104,7 @@ fn language_core_survives_a_replacement_standard_library() {
     );
     world.library = Library::empty();
     assert!(check_file(&world).unwrap().is_valid());
-    world.source = Source::new(world.source.id(), "let equal = 1.into();".into());
+    world.source = TestWorld::new("let equal = 1.into();").source;
     assert!(!check_file(&world).unwrap().is_valid());
 }
 
@@ -1058,17 +1227,22 @@ fn absent_or_erased_concrete_evidence_does_not_offer_a_bound_fix() {
 
 #[test]
 fn concrete_bound_error_explanation_examples_match_the_static_checker() {
-    // E0401 checks generic bodies without executing them. The documentation's
-    // evaluator-based doctests cannot check the failing declaration by itself.
+    // Static documentation contracts check generic bodies without execution.
     let explanation = compose_error_codes::lookup("E0401").unwrap().description;
     let mut examples = 0;
     for block in explanation.split("```") {
-        if let Some(source) = block.strip_prefix("cmps\n") {
+        if let Some(source) = block
+            .strip_prefix("compose stage(check) error(E0401)\n")
+            .or_else(|| block.strip_prefix("compose stage(check) error(E0401)\r\n"))
+        {
             let diagnostics = check(source).source_diagnostics();
             assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
             assert_eq!(diagnostics[0].code, compose_error_codes::lookup("E0401"));
             examples += 1;
-        } else if let Some(source) = block.strip_prefix("compose\n") {
+        } else if let Some(source) = block
+            .strip_prefix("compose stage(check)\n")
+            .or_else(|| block.strip_prefix("compose stage(check)\r\n"))
+        {
             assert_valid(source);
             examples += 1;
         }

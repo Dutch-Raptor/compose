@@ -1,7 +1,7 @@
+use crate::ast::ModuleContents;
 use crate::file::FileId;
 use crate::node::LinkedNode;
-use crate::parser::parse_with_offset;
-use crate::{Span, SyntaxError, SyntaxKind, SyntaxNode, parse};
+use crate::{Span, SyntaxError, SyntaxNode, parse};
 use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -57,6 +57,13 @@ impl Source {
         self.0.text.get(span.range()?)
     }
 
+    pub fn module(&self) -> ModuleContents<'_> {
+        self.0
+            .root_node
+            .cast()
+            .expect("parsed source file should finish into a module contents")
+    }
+
     pub fn root_node(&self) -> &SyntaxNode {
         &self.0.root_node
     }
@@ -65,24 +72,10 @@ impl Source {
         &self.0.line_starts
     }
 
+    /// Append module source and reparse the complete file, preserving its root kind.
     pub fn append(&mut self, text: &str) {
-        let current_len = self.0.text.len();
-        let id = self.0.id;
         let new_text = format!("{}{}", self.0.text, text);
-
-        let inner = Arc::make_mut(&mut self.0);
-
-        // parse the newly added text
-        let children = inner
-            .root_node
-            .children()
-            .into_iter()
-            .chain(parse_with_offset(&new_text, id, current_len).children())
-            .cloned()
-            .collect();
-        inner.root_node = SyntaxNode::inner(SyntaxKind::Code, children);
-        inner.line_starts = line_starts(&new_text, 0).collect();
-        inner.text = new_text;
+        *self = Self::new(self.id(), new_text);
     }
 
     pub fn warnings(&self) -> Vec<SyntaxError> {

@@ -5,13 +5,14 @@ use crate::{
 };
 use compose_library::diag::FileResult;
 use compose_library::{SourceDiagnostic, World};
-use compose_resolve::symbol::SymbolKind;
+use compose_resolve::symbol::{FieldSymbol, FunctionSymbol, SymbolKey, SymbolKind};
 use compose_resolve::{ExprId, ExprIdTable, NameResolver, ResolutionResult, SymbolId};
 use compose_syntax::ast::ty::{Type as AstType, TypeForm};
 use compose_syntax::ast::{
     AstNode, ClassDecl, Expr, FnItem, ImplBlock, InterfaceDecl, ParamKind, Pattern,
 };
 use compose_syntax::{Span, SyntaxNode};
+use compose_typeinfo::{FieldId, FunctionId, TypeParameterId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A structured file error. Solver errors retain constraint provenance until rendering.
@@ -38,11 +39,11 @@ impl CheckDiagnostic {
 pub struct FileCheckResult {
     ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
     /// Source overrides available for documentation when checking selected an implementation.
-    pub implementation_members: BTreeMap<(usize, String), SymbolId>,
+    pub implementation_members: BTreeMap<(usize, String), FunctionId>,
     prelude_interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
     /// Member declarations, including their owning contract and receiver kind.
     pub declared_members: Vec<Member>,
-    pub interface_self: std::collections::HashMap<compose_typeinfo::TypeName, SymbolId>,
+    pub interface_self: std::collections::HashMap<compose_typeinfo::TypeName, TypeParameterId>,
     pub type_templates: BTreeMap<SymbolId, DeclaredType>,
     pub implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
     pub implementation_sources: BTreeMap<Span, usize>,
@@ -54,11 +55,11 @@ pub struct FileCheckResult {
     /// Resolved names and scopes used during lowering.
     pub resolution: ResolutionResult,
     /// Signatures are independent of their bodies and of all call sites.
-    pub signatures: BTreeMap<SymbolId, DeclaredSignature>,
+    pub signatures: BTreeMap<FunctionId, DeclaredSignature>,
     /// Resolved member uses, including fields, paths, and method calls.
     pub members: BTreeMap<ExprId, SymbolId>,
     /// Declared source field types keyed by their member identity.
-    pub member_types: BTreeMap<SymbolId, DeclaredType>,
+    pub member_types: BTreeMap<FieldId, DeclaredType>,
     /// Module and function bodies keyed by their actual syntax identity.
     pub bodies: BTreeMap<ExprId, TypingResult>,
     /// File-wide lookup for every cause, including imported declaration errors.
@@ -67,7 +68,45 @@ pub struct FileCheckResult {
     pub warnings: Vec<SourceDiagnostic>,
 }
 
+/// A callable's validated resolver metadata and portable declared signature.
+#[derive(Debug, Clone, Copy)]
+pub struct FunctionInfo<'a> {
+    pub symbol: FunctionSymbol<'a>,
+    pub signature: &'a DeclaredSignature,
+}
+
+/// A field's validated resolver metadata and portable declared type.
+#[derive(Debug, Clone, Copy)]
+pub struct FieldInfo<'a> {
+    pub symbol: FieldSymbol<'a>,
+    pub ty: &'a DeclaredType,
+}
+
 impl FileCheckResult {
+    /// Join a callable declaration's metadata and signature, following aliases.
+    /// Missing or inconsistent entries in a partial report return `None`.
+    pub fn function(&self, id: FunctionId) -> Option<FunctionInfo<'_>> {
+        let symbols = &self.resolution.symbol_table;
+        symbols.get(id)?;
+        let canonical = FunctionId::from_symbol(symbols.canonical(id.symbol()));
+        Some(FunctionInfo {
+            symbol: symbols.get(canonical)?,
+            signature: self.signatures.get(&canonical)?,
+        })
+    }
+
+    /// Join a field declaration's metadata and type, following aliases.
+    /// Missing or inconsistent entries in a partial report return `None`.
+    pub fn field(&self, id: FieldId) -> Option<FieldInfo<'_>> {
+        let symbols = &self.resolution.symbol_table;
+        symbols.get(id)?;
+        let canonical = FieldId::from_symbol(symbols.canonical(id.symbol()));
+        Some(FieldInfo {
+            symbol: symbols.get(canonical)?,
+            ty: self.member_types.get(&canonical)?,
+        })
+    }
+
     /// Discover callable receiver members using the same declaration visibility as checking.
     pub fn receiver_members(
         &self,
@@ -247,7 +286,7 @@ pub struct Member {
     /// Source-visible member spelling.
     pub name: String,
     /// Resolved identity indexing the member's callable signature.
-    pub symbol: SymbolId,
+    pub symbol: FunctionId,
     /// Required access to the receiver, or an associated call.
     pub receiver: compose_typeinfo::Receiver,
 }
@@ -255,7 +294,7 @@ pub struct Member {
 #[derive(Clone)]
 pub(crate) struct SourceField {
     pub name: String,
-    pub symbol: SymbolId,
+    pub symbol: FieldId,
     pub ty: DeclaredType,
     #[allow(dead_code)]
     pub public: bool,
@@ -264,7 +303,7 @@ pub(crate) struct SourceField {
 #[derive(Clone)]
 pub(crate) struct SourceClass {
     pub identity: compose_typeinfo::TypeName,
-    pub parameters: Vec<SymbolId>,
+    pub parameters: Vec<TypeParameterId>,
     pub ty: DeclaredType,
     pub fields: Vec<SourceField>,
 }
@@ -273,23 +312,24 @@ pub(crate) struct SourceClass {
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
     ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
-    implementation_members: BTreeMap<(usize, String), SymbolId>,
+    implementation_members: BTreeMap<(usize, String), FunctionId>,
     pub(crate) interface_requirements: std::collections::HashMap<
         compose_typeinfo::TypeName,
         (
-            Vec<SymbolId>,
+            Vec<TypeParameterId>,
             Vec<(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)>,
         ),
     >,
     pub(crate) operator_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
-    pub(crate) method_owners: BTreeMap<SymbolId, DeclaredType>,
+    pub(crate) method_owners: BTreeMap<FunctionId, DeclaredType>,
     implementation_sources: BTreeMap<Span, usize>,
     member_public: BTreeMap<SymbolId, bool>,
-    pub(crate) interface_prototypes: BTreeMap<SymbolId, SyntaxNode>,
-    pub interface_methods: std::collections::HashMap<compose_typeinfo::TypeName, Vec<SymbolId>>,
+    pub(crate) interface_prototypes: BTreeMap<FunctionId, SyntaxNode>,
+    pub interface_methods: std::collections::HashMap<compose_typeinfo::TypeName, Vec<FunctionId>>,
     pub interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
     library_interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
-    pub(crate) interface_self: std::collections::HashMap<compose_typeinfo::TypeName, SymbolId>,
+    pub(crate) interface_self:
+        std::collections::HashMap<compose_typeinfo::TypeName, TypeParameterId>,
     pub implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
     /// Syntax identities shared by every body in this file.
     pub ids: &'a ExprIdTable,
@@ -302,9 +342,9 @@ pub(crate) struct Checker<'a> {
     pub library_members: Vec<Member>,
     /// Library identity used by temporary Vec literal and iteration rules.
     pub vector: Option<compose_typeinfo::TypeName>,
-    pub signatures: BTreeMap<SymbolId, DeclaredSignature>,
+    pub signatures: BTreeMap<FunctionId, DeclaredSignature>,
     pub members: BTreeMap<ExprId, SymbolId>,
-    pub member_types: BTreeMap<SymbolId, DeclaredType>,
+    pub member_types: BTreeMap<FieldId, DeclaredType>,
     /// File-owned frontend diagnostics imported by individual body solvers.
     pub errors: IdStore<DiagnosticId, SourceDiagnostic>,
     /// Previously reported name/parse failures, keyed by the syntax that caused them.
@@ -349,8 +389,13 @@ impl Checker<'_> {
             span,
         )
     }
-    pub(crate) fn check_member_access(&mut self, symbol: SymbolId, span: Span) {
-        if self.member_public.get(&symbol).copied().unwrap_or(true) {
+    pub(crate) fn check_member_access<K: SymbolKey>(&mut self, symbol: K, span: Span) {
+        if self
+            .member_public
+            .get(&symbol.symbol())
+            .copied()
+            .unwrap_or(true)
+        {
             return;
         }
         let Some(program) = &self.resolution.program else {
@@ -360,7 +405,7 @@ impl Checker<'_> {
             .resolution
             .symbol_table
             .get(symbol)
-            .map(|symbol| symbol.module_id)
+            .map(|symbol| symbol.as_ref().module_id)
         else {
             return;
         };
@@ -416,7 +461,7 @@ impl Checker<'_> {
     fn bounds(
         &mut self,
         bounds: Vec<compose_syntax::ast::Bound<'_>>,
-        generics: &BTreeSet<SymbolId>,
+        generics: &BTreeSet<TypeParameterId>,
     ) -> Vec<(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)> {
         self.bounds_with_self(bounds, generics, None)
     }
@@ -424,7 +469,7 @@ impl Checker<'_> {
     fn bounds_with_self(
         &mut self,
         bounds: Vec<compose_syntax::ast::Bound<'_>>,
-        generics: &BTreeSet<SymbolId>,
+        generics: &BTreeSet<TypeParameterId>,
         self_ty: Option<&DeclaredType>,
     ) -> Vec<(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)> {
         let mut result = Vec::new();
@@ -465,12 +510,17 @@ impl Checker<'_> {
         if let Some(symbol) = self.symbol(name.span()) {
             let identity = self.source_identity(symbol, name.as_str());
             self.interfaces.insert(identity.clone());
-            self.interface_self.insert(identity.clone(), symbol);
+            let self_parameter = self
+                .resolution
+                .symbol_table
+                .type_parameter_id(symbol)
+                .expect("interface Self binder");
+            self.interface_self.insert(identity.clone(), self_parameter);
             let parameters = item
                 .type_args()
                 .into_iter()
                 .flat_map(|args| args.items())
-                .filter_map(|ty| self.symbol(ty.ident().span()))
+                .filter_map(|ty| self.type_parameter(ty.ident().span()))
                 .map(DeclaredType::Param)
                 .collect();
             self.types
@@ -521,7 +571,7 @@ impl Checker<'_> {
         );
         for method in item.methods() {
             self.collect_method(method, &parameters, &self_ty, false);
-            if let Some(symbol) = method.try_name().and_then(|n| self.symbol(n.span())) {
+            if let Some(symbol) = method.try_name().and_then(|n| self.function(n.span())) {
                 let signature = self.signatures.get_mut(&symbol).expect("collected method");
                 signature.bounds.extend(interface_bounds.clone());
                 signature.bounds.push((
@@ -541,9 +591,9 @@ impl Checker<'_> {
                 param.name().is_some_and(|name| name.as_str() == "self")
                     && param.type_annotation().is_none()
             });
-            let symbol = self.symbol(method.name().span()).expect("method symbol");
+            let symbol = self.function(method.name().span()).expect("method symbol");
             let signature = &self.signatures[&symbol];
-            fn mentions(ty: &DeclaredType, binder: SymbolId) -> bool {
+            fn mentions(ty: &DeclaredType, binder: TypeParameterId) -> bool {
                 match ty {
                     DeclaredType::Param(id) => *id == binder,
                     DeclaredType::App(_, args) => args.iter().any(|t| mentions(t, binder)),
@@ -587,7 +637,7 @@ impl Checker<'_> {
                 if let Some(keyword) = method
                     .to_untyped()
                     .children()
-                    .find(|node| node.kind() == compose_syntax::SyntaxKind::FnKw)
+                    .find(|node| node.kind() == compose_syntax::SyntaxKind::FnKW)
                 {
                     let mut fix = compose_syntax::FixBuilder::new(
                         "declare this member as concrete fn",
@@ -597,7 +647,7 @@ impl Checker<'_> {
                     self.errors[cause].fixes.push(fix.build());
                 }
             }
-            self.member_public.insert(symbol, true);
+            self.member_public.insert(symbol.symbol(), true);
             // Associated members were provisionally recorded by collect_method.
             self.library_members.retain(|m| m.symbol != symbol);
             self.library_members.push(Member {
@@ -631,6 +681,20 @@ impl Checker<'_> {
             .expr_to_symbol
             .get(&self.id(span))
             .map(|symbol| self.resolution.symbol_table.canonical(*symbol))
+    }
+
+    pub(crate) fn type_parameter(&self, span: Span) -> Option<TypeParameterId> {
+        self.resolution
+            .symbol_table
+            .type_parameter_id(self.symbol(span)?)
+    }
+
+    pub(crate) fn function(&self, span: Span) -> Option<FunctionId> {
+        self.resolution.symbol_table.function_id(self.symbol(span)?)
+    }
+
+    fn field(&self, span: Span) -> Option<FieldId> {
+        self.resolution.symbol_table.field_id(self.symbol(span)?)
     }
 
     fn source_identity(&self, symbol: SymbolId, fallback: &str) -> compose_typeinfo::TypeName {
@@ -682,7 +746,7 @@ impl Checker<'_> {
     pub(crate) fn annotation(
         &mut self,
         annotation: AstType<'_>,
-        generics: &BTreeSet<SymbolId>,
+        generics: &BTreeSet<TypeParameterId>,
     ) -> DeclaredType {
         self.annotation_with_self(annotation, generics, None)
     }
@@ -690,7 +754,7 @@ impl Checker<'_> {
     pub(crate) fn annotation_with_self(
         &mut self,
         annotation: AstType<'_>,
-        generics: &BTreeSet<SymbolId>,
+        generics: &BTreeSet<TypeParameterId>,
         self_ty: Option<&DeclaredType>,
     ) -> DeclaredType {
         match annotation.form() {
@@ -748,8 +812,14 @@ impl Checker<'_> {
                     .flat_map(compose_syntax::ast::ty::TypeArgs::items)
                     .map(|ty| self.annotation_with_self(ty, generics, self_ty))
                     .collect();
-                if generics.contains(&symbol) && args.is_empty() {
-                    return DeclaredType::Param(symbol);
+                if args.is_empty()
+                    && let Some(parameter) = self
+                        .resolution
+                        .symbol_table
+                        .type_parameter_id(symbol)
+                        .filter(|id| generics.contains(id))
+                {
+                    return DeclaredType::Param(parameter);
                 }
                 if let Some(ty) = self.types.get(&symbol) {
                     match ty {
@@ -777,7 +847,7 @@ impl Checker<'_> {
         let Some(name) = item.try_name() else {
             return;
         };
-        let Some(symbol) = self.symbol(name.span()) else {
+        let Some(symbol) = self.function(name.span()) else {
             return;
         };
         let mut type_parameters = Vec::new();
@@ -787,7 +857,7 @@ impl Checker<'_> {
                     name,
                     arguments: None,
                 } => {
-                    if let Some(id) = self.symbol(name.span()) {
+                    if let Some(id) = self.type_parameter(name.span()) {
                         type_parameters.push(id);
                     }
                 }
@@ -859,7 +929,7 @@ impl Checker<'_> {
                 TypeForm::Named {
                     name,
                     arguments: None,
-                } => self.symbol(name.span()),
+                } => self.type_parameter(name.span()),
                 _ => {
                     self.error(parameter.span(), "generic parameters must be simple names");
                     None
@@ -902,10 +972,11 @@ impl Checker<'_> {
         let fields = class
             .fields()
             .filter_map(|field| {
-                let symbol = self.symbol(field.name().span())?;
+                let symbol = self.field(field.name().span())?;
                 let ty = self.annotation(field.ty(), &generics);
                 self.member_types.insert(symbol, ty.clone());
-                self.member_public.insert(symbol, field.is_public());
+                self.member_public
+                    .insert(symbol.symbol(), field.is_public());
                 Some(SourceField {
                     name: field.name().as_str().to_owned(),
                     symbol,
@@ -929,7 +1000,7 @@ impl Checker<'_> {
                 TypeForm::Named {
                     name,
                     arguments: None,
-                } => self.symbol(name.span()),
+                } => self.type_parameter(name.span()),
                 _ => {
                     self.error(parameter.span(), "generic parameters must be simple names");
                     None
@@ -1061,7 +1132,7 @@ impl Checker<'_> {
                 self.error(method.span(), "implementation method requires a body");
             }
             self.collect_method(method, &impl_parameters, &owner, interface.is_none());
-            if let Some(symbol) = method.try_name().and_then(|n| self.symbol(n.span())) {
+            if let Some(symbol) = method.try_name().and_then(|n| self.function(n.span())) {
                 if let Some(signature) = self.signatures.get_mut(&symbol) {
                     signature.bounds.extend(bounds.clone());
                 }
@@ -1100,7 +1171,7 @@ impl Checker<'_> {
                     }
                     continue;
                 };
-                let Some(symbol) = self.symbol(method.name().span()) else {
+                let Some(symbol) = self.function(method.name().span()) else {
                     continue;
                 };
                 let actual = self.signatures[&symbol].clone();
@@ -1134,7 +1205,7 @@ impl Checker<'_> {
                 }
                 fn substitute(
                     ty: &DeclaredType,
-                    substitutions: &BTreeMap<SymbolId, DeclaredType>,
+                    substitutions: &BTreeMap<TypeParameterId, DeclaredType>,
                 ) -> DeclaredType {
                     match ty {
                         DeclaredType::Param(id) => {
@@ -1228,14 +1299,14 @@ impl Checker<'_> {
     fn collect_method(
         &mut self,
         item: FnItem<'_>,
-        impl_parameters: &[SymbolId],
+        impl_parameters: &[TypeParameterId],
         owner: &DeclaredType,
         register: bool,
     ) {
         let Some(name) = item.try_name() else {
             return;
         };
-        let Some(symbol) = self.symbol(name.span()) else {
+        let Some(symbol) = self.function(name.span()) else {
             return;
         };
         self.method_owners.insert(symbol, owner.clone());
@@ -1246,7 +1317,7 @@ impl Checker<'_> {
                     name,
                     arguments: None,
                 } => {
-                    if let Some(id) = self.symbol(name.span()) {
+                    if let Some(id) = self.type_parameter(name.span()) {
                         type_parameters.push(id);
                     }
                 }
@@ -1305,7 +1376,7 @@ impl Checker<'_> {
             Some(ty) => self.annotation_with_self(ty, &generics, Some(owner)),
             None => DeclaredType::Unit,
         };
-        self.member_public.insert(symbol, item.is_public() || matches!(owner, DeclaredType::App(identity, _) if self.interfaces.contains(identity)));
+        self.member_public.insert(symbol.symbol(), item.is_public() || matches!(owner, DeclaredType::App(identity, _) if self.interfaces.contains(identity)));
         let duplicate = self
             .library_members
             .iter()
@@ -1450,7 +1521,7 @@ fn check_sources(
             for parameter in &method.signature.type_parameters {
                 resolver.register_native_parameter(parameter.id, &parameter.name);
             }
-            let symbol = resolver.register_builtin_parameter(&format!("{name}::{}", method.name));
+            let symbol = resolver.register_builtin_member(&format!("{name}::{}", method.name));
             signatures.insert(symbol, signature(&method.signature));
             library_members.push(Member {
                 owner: lift(registered.ty()),
@@ -1465,7 +1536,7 @@ fn check_sources(
         for parameter in &declared.type_parameters {
             resolver.register_native_parameter(parameter.id, &parameter.name);
         }
-        let symbol = resolver.register_builtin(name, SymbolKind::Function);
+        let symbol = resolver.register_builtin_function(name);
         signatures.insert(symbol, signature(declared));
     }
 
@@ -1671,7 +1742,7 @@ fn check_sources(
             }
             if let Some(signature) = main
                 .try_name()
-                .and_then(|name| checker.symbol(name.span()))
+                .and_then(|name| checker.function(name.span()))
                 .and_then(|symbol| checker.signatures.get(&symbol))
             {
                 if !matches!(
@@ -1695,6 +1766,7 @@ fn check_sources(
             let span = resolution
                 .symbol_table
                 .get(*symbol)?
+                .metadata()
                 .symbol_origin
                 .expr_id()
                 .and_then(|id| ids.get_span(id))?;
@@ -1715,6 +1787,7 @@ fn check_sources(
                     let span = resolution
                         .symbol_table
                         .get(field.symbol)?
+                        .metadata()
                         .symbol_origin
                         .expr_id()
                         .and_then(|id| ids.get_span(id))?;
@@ -1797,7 +1870,7 @@ fn check_sources(
             let member = checker
                 .library_members
                 .iter()
-                .find(|member| member.symbol == *symbol)?;
+                .find(|member| member.symbol.symbol() == *symbol)?;
             let DeclaredType::App(interface, _) = &member.owner else {
                 return None;
             };

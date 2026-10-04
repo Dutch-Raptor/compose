@@ -42,6 +42,23 @@ pub mod {ty_name} {{}}
         )
         .expect("writing to a string is infallible");
     }
+    let fixture_docs = include_str!("fixtures/snippets.md");
+    let rendered = compose_doc::transform_markdown(fixture_docs, &Config::new().with_no_color())
+        .expect("rendered fixture contracts");
+    assert!(rendered.contains("42\n"));
+    let generated = compose_doc::transform_markdown(
+        fixture_docs,
+        &Config::new()
+            .with_no_color()
+            .with_code_block_error_mode(ErrorHandlingMode::EmitAsTests)
+            .with_output_block_error_mode(ErrorHandlingMode::EmitAsTests),
+    )
+    .expect("generated fixture contracts");
+    write!(
+        doctests,
+        "\n/**\n{generated}\n*/\npub mod snippet_fixtures {{}}\n"
+    )
+    .unwrap();
     fs::write(Path::new(&out_dir).join("Error_Codes"), doctests)
         .expect("failed to write Error_Codes");
 }

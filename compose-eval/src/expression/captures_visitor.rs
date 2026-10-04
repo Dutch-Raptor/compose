@@ -314,7 +314,7 @@ impl<'a> CapturesVisitor<'a> {
 #[cfg(test)]
 mod tests {
     use crate::expression::captures_visitor::CapturesVisitor;
-    use crate::test::{TestWorld, print_diagnostics};
+    use crate::test::TestWorld;
     use compose_library::diag::SourceDiagnostic;
     use compose_library::foundations::scope::{Scope, Scopes};
     use compose_syntax::ast;
@@ -332,18 +332,18 @@ mod tests {
         existing.define("b", 0i64);
         existing.define("c", 0i64);
         let mut visitor = CapturesVisitor::new(&scopes, None, &existing);
-        let world = TestWorld::from_str(text);
+        let world = TestWorld::from_body(text);
 
-        let source = world.entrypoint_src();
+        let source = compose_syntax::parse_body(text, world.entrypoint_src().id());
         let mut fail = false;
-        for node in source.root_node().children() {
+        for node in source.children() {
             let errors = node
                 .errors()
                 .into_iter()
                 .map(SourceDiagnostic::from)
                 .collect::<Vec<_>>();
             if !errors.is_empty() {
-                print_diagnostics(&TestWorld::new(), &errors, &[]);
+                assert!(errors.is_empty(), "{errors:?}");
                 fail = true;
             }
             if let Some(statement) = node.cast::<ast::Statement>() {

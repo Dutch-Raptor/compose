@@ -70,6 +70,14 @@ impl<'a> InterfaceDecl<'a> {
     }
 }
 
+node! { struct Bounds }
+
+impl<'a> Bounds<'a> {
+    pub fn items(self) -> impl DoubleEndedIterator<Item = Bound<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+}
+
 node! { struct Bound }
 impl<'a> Bound<'a> {
     pub fn subject(self) -> Type<'a> {
@@ -99,7 +107,6 @@ impl<'a> Bound<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::ast::Code;
 
     #[test]
     fn parses_applied_interface_and_per_bound_concrete_members() {
@@ -121,7 +128,10 @@ mod tests {
             "{:#?}",
             source.root_node()
         );
-        let code = source.root_node().cast::<Code>().unwrap();
+        let code = source
+            .root_node()
+            .cast::<crate::ast::ModuleContents>()
+            .unwrap();
         let interface = code.interfaces().next().unwrap();
         assert_eq!(interface.type_args().unwrap().items().count(), 1);
         let requirements: Vec<_> = interface.bounds()[0].requirements().collect();
@@ -157,7 +167,7 @@ mod tests {
         );
         let implementation = source
             .root_node()
-            .cast::<Code>()
+            .cast::<crate::ast::ModuleContents>()
             .unwrap()
             .implementations()
             .next()

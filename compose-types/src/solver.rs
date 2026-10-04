@@ -5,6 +5,7 @@ use crate::{
     Origin, OriginKind, Outcome, Signature, Ty, TyVarId, Type, TypeDiagnostic, TypePath, Unknown,
 };
 use compose_resolve::{ExprId, SymbolId};
+use compose_typeinfo::{FunctionId, TypeParameterId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A failed structural match, captured before its transaction is rolled back.
@@ -34,7 +35,7 @@ enum ConflictReason {
 #[must_use]
 pub struct TypingResult {
     /// Portable substitutions for each callable use, including enclosing rigid binders.
-    pub instantiations: BTreeMap<ExprId, BTreeMap<SymbolId, Type>>,
+    pub instantiations: BTreeMap<ExprId, BTreeMap<TypeParameterId, Type>>,
     /// Checked relationships; generic assumptions remain symbolic.
     pub evidence: BTreeMap<ExprId, Vec<CheckedEvidence>>,
     /// Concrete-to-interface conversions, separate from the expression's own type.
@@ -93,7 +94,7 @@ impl Provenance {
 #[derive(Clone)]
 struct Variable {
     /// Earliest instantiated generic binder, retained only for annotation suggestions.
-    parameter: Option<(OriginId, SymbolId)>,
+    parameter: Option<(OriginId, TypeParameterId)>,
     /// Accepted substitution, or `None` while the representative is unresolved.
     binding: Option<Ty>,
     /// First establishments for known components; unresolved aliases carry none.
@@ -121,7 +122,7 @@ pub struct TypeResolver {
     pub(crate) interface_requirements: std::collections::HashMap<
         compose_typeinfo::TypeName,
         (
-            Vec<SymbolId>,
+            Vec<TypeParameterId>,
             Vec<(
                 crate::DeclaredType,
                 crate::DeclaredType,
@@ -130,7 +131,7 @@ pub struct TypeResolver {
         ),
     >,
     application_guard: std::collections::HashSet<compose_typeinfo::TypeName>,
-    instantiations: BTreeMap<ExprId, BTreeMap<SymbolId, Ty>>,
+    instantiations: BTreeMap<ExprId, BTreeMap<TypeParameterId, Ty>>,
     interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
     implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
     bounds: Vec<(Ty, Ty, compose_typeinfo::EvidenceMode)>,
@@ -148,7 +149,7 @@ pub struct TypeResolver {
     /// Monomorphic local values; references reuse the same inference nodes.
     bindings: BTreeMap<SymbolId, Ty>,
     /// Declared callable types; references instantiate their generic parameters.
-    signatures: BTreeMap<SymbolId, Signature>,
+    signatures: BTreeMap<FunctionId, Signature>,
     /// Rigid declared result of the function currently being checked, if supplied.
     return_type: Option<Ty>,
     /// Producer-supplied completion information for expressions with no value.
@@ -216,7 +217,7 @@ impl TypeResolver {
     pub(crate) fn record_instantiation(
         &mut self,
         expression: ExprId,
-        substitutions: BTreeMap<SymbolId, Ty>,
+        substitutions: BTreeMap<TypeParameterId, Ty>,
     ) {
         self.instantiations.insert(expression, substitutions);
     }
@@ -266,7 +267,7 @@ impl TypeResolver {
         &self,
         template: &crate::DeclaredType,
         actual: &Ty,
-        substitutions: &mut BTreeMap<SymbolId, Ty>,
+        substitutions: &mut BTreeMap<TypeParameterId, Ty>,
     ) -> bool {
         let actual = self.head(actual);
         match (template, &actual) {
@@ -340,7 +341,7 @@ impl TypeResolver {
                     unreachable!("validated implementation")
                 })
             };
-            fn substitute(ty: Ty, substitutions: &BTreeMap<SymbolId, Ty>) -> Ty {
+            fn substitute(ty: Ty, substitutions: &BTreeMap<TypeParameterId, Ty>) -> Ty {
                 match ty {
                     Ty::Param(id) => substitutions.get(&id).cloned().unwrap_or(Ty::Param(id)),
                     Ty::App(n, a) => Ty::App(
@@ -569,7 +570,7 @@ impl TypeResolver {
         Ty::Var(created)
     }
 
-    pub(crate) fn fresh_parameter(&mut self, parameter: SymbolId, origin: Origin) -> Ty {
+    pub(crate) fn fresh_parameter(&mut self, parameter: TypeParameterId, origin: Origin) -> Ty {
         let ty = self.fresh(origin);
         let Ty::Var(id) = ty else { unreachable!() };
         self.variables[id].parameter = Some((self.variables[id].owner, parameter));
@@ -673,9 +674,19 @@ impl TypeResolver {
 
     /// Register an available function signature; its body need not be checked.
     ///
+    /// ```compile_fail
+    /// use compose_resolve::SymbolId;
+    /// use compose_types::{Signature, Ty, TypeResolver};
+    /// let mut resolver = TypeResolver::new();
+    /// resolver.declare(
+    ///     SymbolId::new(1).unwrap(),
+    ///     Signature::new(vec![], vec![], Ty::Int),
+    /// );
+    /// ```
+    ///
     /// # Panics
     /// Panics if the signature contains inference variables or error holes.
-    pub fn declare(&mut self, symbol: SymbolId, signature: Signature) {
+    pub fn declare(&mut self, symbol: FunctionId, signature: Signature) {
         signature.validate();
         self.signatures.insert(symbol, signature);
     }
@@ -690,6 +701,7 @@ impl TypeResolver {
         let ty = if let Some(local) = self.bindings.get(&symbol) {
             local.clone()
         } else {
+            let symbol = FunctionId::from_symbol(symbol);
             let type_parameters = self
                 .signatures
                 .get(&symbol)
@@ -716,7 +728,7 @@ impl TypeResolver {
         ty
     }
 
-    fn instantiate(ty: &Ty, substitutions: &BTreeMap<SymbolId, Ty>) -> Ty {
+    fn instantiate(ty: &Ty, substitutions: &BTreeMap<TypeParameterId, Ty>) -> Ty {
         match ty {
             Ty::Param(id) => substitutions.get(id).cloned().unwrap_or_else(|| ty.clone()),
             Ty::App(name, args) => Ty::App(

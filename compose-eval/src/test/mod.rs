@@ -1,21 +1,16 @@
 use crate::Machine;
 use compose_error_codes::ErrorCode;
+use compose_library::Value;
 use compose_library::diag::compose_codespan_reporting::term::termcolor::{
     ColorChoice, StandardStream,
 };
 use compose_library::diag::{
-    FileError, FileResult, SourceDiagnostic, SourceResult, Warned, write_diagnostics,
-    write_diagnostics_to_string,
+    SourceDiagnostic, SourceResult, write_diagnostics, write_diagnostics_to_string,
 };
-use compose_library::{Library, Value, World};
-use compose_syntax::{FileId, Source};
-use ecow::{EcoVec, eco_format, eco_vec};
-use std::collections::HashMap;
-use std::fmt::Debug;
-use std::io::{Read, Write};
-use std::sync::Mutex;
-use tap::pipe::Pipe;
+use ecow::{EcoVec, eco_vec};
 
+#[cfg(test)]
+mod fixtures;
 mod flow_variables;
 #[cfg(test)]
 mod iterators;
@@ -26,114 +21,8 @@ mod output_callables;
 #[cfg(test)]
 mod snippets;
 
-pub struct TestWorld {
-    sources: Mutex<HashMap<FileId, Source>>,
-    entrypoint: FileId,
-    library: Library,
-    stdout: Mutex<String>,
-}
-
-impl Clone for TestWorld {
-    fn clone(&self) -> Self {
-        Self {
-            sources: Mutex::new(self.sources.lock().unwrap().clone()),
-            entrypoint: self.entrypoint,
-            library: self.library.clone(),
-            stdout: Mutex::new(self.stdout.lock().unwrap().clone()),
-        }
-    }
-}
-
-impl Debug for TestWorld {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // try to get the mutex lock
-
-        f.debug_struct("TestWorld")
-            .field("entrypoint", &self.entrypoint)
-            .pipe(|d| {
-                if let Ok(sources) = self.sources.try_lock() {
-                    d.field("sources", &sources)
-                } else {
-                    d.field("sources", &"<locked>")
-                }
-            })
-            .finish()
-    }
-}
-
-impl TestWorld {
-    pub fn from_str(text: &str) -> Self {
-        let entrypoint = FileId::new("main.comp");
-        let source = Source::new(entrypoint, text.to_string());
-        let mut sources = HashMap::new();
-        sources.insert(source.id(), source);
-
-        Self {
-            sources: Mutex::new(sources),
-            entrypoint,
-            library: Library::default(),
-            stdout: Mutex::new(String::new()),
-        }
-    }
-
-    pub fn new() -> Self {
-        Self::from_str("")
-    }
-
-    pub fn entrypoint_src(&self) -> Source {
-        self.sources
-            .lock()
-            .unwrap()
-            .get(&self.entrypoint)
-            .unwrap()
-            .clone()
-    }
-
-    pub fn edit_source(&self, file_id: FileId, editor: impl FnOnce(&mut Source)) {
-        let mut sources = self.sources.lock().unwrap();
-        let source = sources.get_mut(&file_id).unwrap();
-        editor(source);
-    }
-}
-
-impl World for TestWorld {
-    fn entry_point(&self) -> FileId {
-        self.entrypoint
-    }
-
-    fn source(&self, file_id: FileId) -> FileResult<Source> {
-        let sources = self
-            .sources
-            .lock()
-            .map_err(|e| FileError::Other(Some(eco_format!("{e}"))))?;
-        match sources.get(&file_id) {
-            Some(s) => Ok(s.clone()),
-            None => Err(FileError::NotFound(file_id.path().0.clone())),
-        }
-    }
-
-    fn library(&self) -> &Library {
-        &self.library
-    }
-
-    fn write(
-        &self,
-        f: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
-        let mut buffer: Vec<u8> = Vec::new();
-        f(&mut buffer)?;
-        let output = String::from_utf8(buffer).expect("Invalid UTF-8");
-        self.stdout
-            .lock()
-            .expect("failed to lock stdout")
-            .push_str(&output);
-        Ok(())
-    }
-
-    fn read(&self, f: &mut dyn FnMut(&mut dyn Read) -> std::io::Result<()>) -> std::io::Result<()> {
-        f(&mut std::io::stdin())
-    }
-}
+pub use compose_test_support::TestWorld;
+pub use compose_test_support::{AnalysisContract, Stage, body, module};
 
 pub fn print_diagnostics(
     world: &TestWorld,
@@ -142,7 +31,7 @@ pub fn print_diagnostics(
 ) {
     let stdout = StandardStream::stdout(ColorChoice::Always);
     write_diagnostics(
-        world,
+        &world.authored_world(),
         errors,
         warnings,
         &mut stdout.lock(),
@@ -151,35 +40,10 @@ pub fn print_diagnostics(
     .expect("failed to print diagnostics");
 }
 
-#[must_use]
-pub fn eval_code_with_vm(vm: &mut Machine, world: &TestWorld, input: &str) -> TestResult {
-    if input.is_empty() {
-        return TestResult {
-            value: Ok(Value::unit()),
-            warnings: eco_vec!(),
-            world: world.clone(),
-        };
-    }
-
-    let len_before_edit = world.entrypoint_src().root_node().children().len();
-    world.edit_source(world.entry_point(), |s| {
-        s.append(format!("{}{input}", if !s.text().is_empty() { "\n" } else { "" }).as_str())
-    });
-
-    let source = world.entrypoint_src();
-    let len_after_edit = source.root_node().children().len();
-
-    let Warned { value, warnings } =
-        crate::eval_source_range(&source, len_before_edit..len_after_edit, vm);
-
-    TestResult {
-        value,
-        warnings,
-        world: world.clone(),
-    }
-}
-
 pub struct TestResult {
+    pub target: Stage,
+    pub reached: Stage,
+    pub stages: Vec<(Stage, Vec<SourceDiagnostic>)>,
     pub value: SourceResult<Value>,
     pub warnings: EcoVec<SourceDiagnostic>,
     pub world: TestWorld,
@@ -188,6 +52,12 @@ pub struct TestResult {
 impl TestResult {
     #[track_caller]
     pub fn assert_no_errors(self) -> Self {
+        assert_eq!(
+            self.reached,
+            self.target,
+            "stage contract failed: {:?}",
+            self.errors()
+        );
         match &self.value {
             Ok(_) => {}
             Err(errors) => {
@@ -212,7 +82,7 @@ impl TestResult {
     #[track_caller]
     pub fn assert_no_warnings(self) -> Self {
         if !self.warnings.is_empty() {
-            print_diagnostics(&self.world, &self.warnings, &self.warnings);
+            print_diagnostics(&self.world, &[], &self.warnings);
             panic!("expected no warnings, but got: {:?}", self.warnings);
         }
         self
@@ -220,63 +90,46 @@ impl TestResult {
 
     #[track_caller]
     pub fn assert_errors(self, expected_errors: &[&ErrorCode]) -> Self {
-        match &self.value {
-            Ok(_) if expected_errors.is_empty() => {}
-            Ok(_) => panic!("expected errors, but got none"),
-            Err(errors) => {
-                let missing_expected_errors = expected_errors
-                    .iter()
-                    .filter(|e| !errors.iter().any(|c| c.code == Some(*e)))
-                    .map(|e| e.code)
-                    .collect::<Vec<_>>();
-                let unexpected_errors = errors
-                    .iter()
-                    .filter(|d| {
-                        !expected_errors
-                            .iter()
-                            .any(|e| Some(e.code) == d.code.map(|c| c.code))
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-
-                let mut error = String::new();
-                if !missing_expected_errors.is_empty() {
-                    error.push_str("expected errors did not occur: ");
-                    error.push_str(&missing_expected_errors.join(", "));
-                    error.push_str("\n");
-                }
-
-                if !unexpected_errors.is_empty() {
-                    error.push_str("unexpected errors occurred: \n");
-                    error.push_str(
-                        write_diagnostics_to_string(&self.world, &unexpected_errors, &[]).as_str(),
-                    );
-                }
-
-                if !missing_expected_errors.is_empty() || !unexpected_errors.is_empty() {
-                    panic!("{}", error);
-                }
-            }
-        }
+        assert_eq!(
+            self.reached,
+            self.target,
+            "an earlier stage failed before the target layer: {:?}",
+            self.errors()
+        );
+        let mut expected: Vec<_> = expected_errors.iter().map(|e| e.code).collect();
+        let mut actual: Vec<_> = self
+            .errors()
+            .iter()
+            .map(|d| d.code.map_or("<uncoded>", |c| c.code))
+            .collect();
+        expected.sort();
+        actual.sort();
+        assert_eq!(
+            actual,
+            expected,
+            "{}",
+            write_diagnostics_to_string(&self.world.authored_world(), self.errors(), &[])
+        );
 
         self
     }
 
     #[track_caller]
     pub fn assert_warnings(self, expected_warnings: &[&ErrorCode]) -> Self {
-        if self
+        let mut expected: Vec<_> = expected_warnings.iter().map(|e| e.code).collect();
+        let mut actual: Vec<_> = self
             .warnings
             .iter()
-            .map(|e| e.code)
-            .zip(expected_warnings.iter().map(Some))
-            .any(|(a, b)| a.as_ref() != b)
-        {
-            print_diagnostics(&self.world, &self.warnings, &self.warnings);
-            panic!(
-                "expected warnings: {:?}, but got: {:?}",
-                expected_warnings, self.warnings
-            )
-        }
+            .map(|d| d.code.map_or("<uncoded>", |c| c.code))
+            .collect();
+        expected.sort();
+        actual.sort();
+        assert_eq!(
+            actual,
+            expected,
+            "{}",
+            write_diagnostics_to_string(&self.world.authored_world(), &[], &self.warnings)
+        );
 
         self
     }
@@ -299,31 +152,119 @@ impl TestResult {
     }
 
     pub fn assert_stdout(&self, expected: &str) {
-        let stdout = self
-            .world
-            .stdout
-            .lock()
-            .expect("failed to lock stdout")
-            .clone();
+        let stdout = self.world.stdout();
         assert_eq!(stdout, expected);
     }
 
     pub fn assert_stdout_predicate(&self, predicate: impl FnOnce(&str) -> bool) {
-        let stdout = self
-            .world
-            .stdout
-            .lock()
-            .expect("failed to lock stdout")
-            .clone();
+        let stdout = self.world.stdout();
         assert!(predicate(&stdout));
     }
 }
 
+/// Run the ordinary preceding stages; recovery expectations never permit execution.
+pub fn analyse_fixture(world: TestWorld, contract: AnalysisContract) -> TestResult {
+    let checked =
+        compose_types::fixture::check_fixture(&world, &contract).expect("fixture source exists");
+    let mut stages = checked.frontend.stages;
+    let mut errors = checked.frontend.errors;
+    let mut warnings = checked.frontend.warnings;
+    let mut reached = checked.frontend.reached;
+    let mut value = Ok(Value::unit());
+    if contract.target == Stage::Run
+        && reached == Stage::Check
+        && contract.accepts(Stage::Check, &errors)
+    {
+        reached = Stage::Run;
+        let mut vm = Machine::new(&world);
+        let result = if world.is_body() {
+            crate::eval_function(
+                &world.graph,
+                &mut vm,
+                &[compose_test_support::BODY_FUNCTION],
+            )
+        } else {
+            crate::eval_program(&world.graph, &mut vm)
+        };
+        errors = result
+            .value
+            .as_ref()
+            .err()
+            .map_or_else(Vec::new, |e| e.iter().cloned().collect());
+        value = result.value;
+        warnings.extend(result.warnings);
+        stages.push((Stage::Run, errors.clone()));
+    }
+    if !errors.is_empty() {
+        value = Err(errors.into_iter().collect());
+    }
+    let value = value.map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|d| world.map_diagnostic(d))
+            .collect()
+    });
+    let mut seen = Vec::new();
+    warnings.retain(|d| {
+        if seen.contains(d) {
+            false
+        } else {
+            seen.push(d.clone());
+            true
+        }
+    });
+    let warnings = warnings
+        .into_iter()
+        .map(|d| world.map_diagnostic(d))
+        .collect();
+    let stages = stages
+        .into_iter()
+        .map(|(s, errors)| {
+            (
+                s,
+                errors
+                    .into_iter()
+                    .map(|d| world.map_diagnostic(d))
+                    .collect(),
+            )
+        })
+        .collect();
+    TestResult {
+        value,
+        warnings,
+        world,
+        target: contract.target,
+        reached,
+        stages,
+    }
+}
+
+#[must_use]
+pub fn eval_fixture(world: TestWorld) -> TestResult {
+    analyse_fixture(world, AnalysisContract::ordinary(Stage::Run))
+}
+
+#[must_use]
+pub fn analyse_code(code: &str, stage: Stage) -> TestResult {
+    analyse_fixture(
+        TestWorld::from_body(code),
+        AnalysisContract::ordinary(stage),
+    )
+}
+
 #[must_use]
 pub fn eval_code(code: &str) -> TestResult {
-    let world = TestWorld::from_str("");
-    let mut vm = Machine::new(&world);
-    eval_code_with_vm(&mut vm, &world, code)
+    eval_fixture(TestWorld::from_body(code))
+}
+
+#[must_use]
+pub fn eval_value(code: &str, returns: &str) -> TestResult {
+    eval_fixture(
+        TestWorld::builder()
+            .entrypoint("main.comp", body(code).returns(returns))
+            .build()
+            .expect("valid fixture"),
+    )
 }
 
 #[track_caller]
@@ -335,8 +276,8 @@ pub fn assert_eval(code: &str) -> Value {
 }
 
 #[track_caller]
-pub fn assert_eval_with_vm(vm: &mut Machine, world: &TestWorld, code: &str) -> Value {
-    eval_code_with_vm(vm, world, code)
+pub fn assert_eval_value(code: &str, returns: &str) -> Value {
+    eval_value(code, returns)
         .assert_no_warnings()
         .assert_no_errors()
         .get_value()

@@ -8,7 +8,7 @@ use compose_macros::{cast, ty};
 use compose_syntax::Span;
 use compose_typeinfo::semantic::DeclaredType;
 use compose_typeinfo::{
-    DefinitionKind, MethodDefinition, Receiver, SymbolId, TypeDefinition, TypeName,
+    DefinitionKind, MethodDefinition, Receiver, TypeDefinition, TypeName, TypeParameterId,
 };
 use compose_utils::Static;
 use ecow::{EcoString, eco_format};
@@ -177,7 +177,7 @@ pub trait NativeType {
     /// Collect checked members, omitting explicitly runtime-only callables.
     fn definition() -> TypeDefinition {
         let parameters = (0..Self::parameter_count())
-            .map(|_| SymbolId::fresh())
+            .map(|_| TypeParameterId::fresh())
             .collect();
 
         let methods = Self::data()

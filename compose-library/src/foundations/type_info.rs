@@ -17,7 +17,7 @@ pub trait NativeInterface {
         compose_typeinfo::TypeDefinition {
             identity: Self::identity(),
             parameters: (0..Self::parameter_count())
-                .map(|_| compose_typeinfo::SymbolId::fresh())
+                .map(|_| compose_typeinfo::TypeParameterId::fresh())
                 .collect(),
             kind: compose_typeinfo::DefinitionKind::Interface,
             methods: vec![],
@@ -75,7 +75,7 @@ pub fn standard_type_info() -> TypeInfoRegistry {
             bounds: vec![],
         });
     }
-    let element = compose_typeinfo::SymbolId::fresh();
+    let element = compose_typeinfo::TypeParameterId::fresh();
     registry.add_implementation(compose_typeinfo::InterfaceImplementation {
         interface: display_ty.clone(),
         target: DeclaredType::App(

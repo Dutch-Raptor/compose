@@ -34,20 +34,21 @@ impl Eval for CodeBlock<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::test::assert_eval;
+    use crate::test::assert_eval_value;
     use compose_library::Value;
 
     #[test]
     fn test_block() {
-        let result = assert_eval(
+        let result = assert_eval_value(
             r#"
             let a = 4;
             let val = {
                 let a = 3;
                 a + 5
             };
-            a + val;
+            a + val
         "#,
+            "Int",
         );
 
         assert_eq!(result, Value::Int(12));
@@ -55,14 +56,15 @@ mod tests {
 
     #[test]
     fn access_outer_scope() {
-        let result = assert_eval(
+        let result = assert_eval_value(
             r#"
             let a = 4;
             let val = {
                 a + 5
             };
-            val;
+            val
         "#,
+            "Int",
         );
 
         assert_eq!(result, Value::Int(9));

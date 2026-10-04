@@ -11,7 +11,7 @@ pub struct SourceSnapshot {
 
 /// Disk snapshots with editor overlays. Callers explicitly refresh changed disk
 /// files; completion queries can reuse snapshots without filesystem reads.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SourceStore {
     disk: HashMap<PathBuf, SourceSnapshot>,
     overlays: HashMap<PathBuf, SourceSnapshot>,

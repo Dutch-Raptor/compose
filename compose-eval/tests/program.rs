@@ -1,99 +1,36 @@
 use compose_eval::{Machine, eval_program};
-use compose_library::diag::{FileError, FileResult};
-use compose_library::{Library, World};
-use compose_project::{ModuleGraph, Project, SourceStore};
-use compose_syntax::{FileId, Source};
-use std::path::PathBuf;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicU64, Ordering},
-};
-
-struct Fixture {
-    directory: PathBuf,
-    graph: ModuleGraph,
-    library: Library,
-    output: Mutex<Vec<u8>>,
+use compose_test_support::TestWorld;
+struct Fixture(TestWorld);
+impl std::ops::Deref for Fixture {
+    type Target = TestWorld;
+    fn deref(&self) -> &TestWorld {
+        &self.0
+    }
 }
 impl Fixture {
     fn new(files: &[(&str, &str)]) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let directory = std::env::temp_dir().join(format!(
-            "compose-runtime-program-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
-        for (name, text) in files {
-            let path = directory.join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
+        let entry = files
+            .iter()
+            .find(|(path, _)| *path == "main.cmps")
+            .expect("explicit main fixture");
+        let mut builder = TestWorld::builder().entrypoint(entry.0, entry.1);
+        for (path, text) in files {
+            if *path != entry.0 {
+                builder = builder.file(*path, *text);
+            }
         }
-        let entry = directory.join("main.cmps");
-        let project = Project::for_entry(&entry).unwrap();
-        let graph = ModuleGraph::build(&project, &mut SourceStore::default(), &entry).unwrap();
-        Self {
-            directory,
-            graph,
-            library: Library::default(),
-            output: Mutex::new(vec![]),
-        }
+        Self(builder.build().expect("fixture"))
     }
     fn run(
         &self,
     ) -> compose_library::diag::Warned<compose_library::diag::SourceResult<compose_library::Value>>
     {
-        eval_program(&self.graph, &mut Machine::new(self))
+        eval_program(&self.graph, &mut Machine::new(&self.0))
     }
     fn valid(&self, output: &str) {
         let result = self.run();
         assert!(result.value.is_ok(), "{:?}", result.value);
-        assert_eq!(
-            String::from_utf8(self.output.lock().unwrap().clone())
-                .unwrap()
-                .replace("\r\n", "\n"),
-            output
-        );
-    }
-}
-impl World for Fixture {
-    fn entry_point(&self) -> FileId {
-        self.graph.modules[0].source.id()
-    }
-    fn source(&self, id: FileId) -> FileResult<Source> {
-        self.graph
-            .modules
-            .iter()
-            .find(|module| module.source.id() == id)
-            .map(|module| module.source.clone())
-            .ok_or_else(|| FileError::NotFound(id.path().0.clone()))
-    }
-    fn library(&self) -> &Library {
-        &self.library
-    }
-    fn write(
-        &self,
-        f: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
-        f(&mut *self.output.lock().unwrap())
-    }
-    fn read(
-        &self,
-        _: &mut dyn FnMut(&mut dyn std::io::Read) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
-        Err(std::io::Error::other("unexpected input"))
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        assert!(
-            self.directory
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("compose-runtime-program-")
-        );
-        std::fs::remove_dir_all(&self.directory).unwrap();
+        assert_eq!(self.stdout().replace("\r\n", "\n"), output);
     }
 }
 
@@ -165,7 +102,7 @@ fn invalid_unused_modules_prevent_all_output() {
             ("unused.cmps", broken),
         ]);
         assert!(fixture.run().value.is_err());
-        assert!(fixture.output.lock().unwrap().is_empty());
+        assert!(fixture.stdout().is_empty());
     }
 }
 

@@ -6,7 +6,7 @@ An ordinary interface bound provides access only to dynamic members. Add
 For example, this function's bound does not grant the access needed by its
 body:
 
-```cmps
+```compose stage(check) error(E0401)
 fn convert<T, U>(value: T) -> U where U: From<T> {
     U::from(value)
 }
@@ -14,7 +14,7 @@ fn convert<T, U>(value: T) -> U where U: From<T> {
 
 Strengthen the existing bound:
 
-```compose
+```compose stage(check)
 fn convert<T, U>(value: T) -> U where U: concrete From<T> {
     U::from(value)
 }
@@ -50,7 +50,7 @@ must work using the guarantees declared by its bounds.
 
 Each qualifier applies to the following applied interface:
 
-```compose
+```compose stage(check)
 fn convert<T, U>(value: T) -> U
 where U: Display + concrete From<T> {
     let converted = U::from(value);

@@ -110,31 +110,37 @@ impl ShortCircuits for BinOp {
 
 #[cfg(test)]
 mod tests {
-    use crate::test::assert_eval;
+    use crate::test::assert_eval_value;
     use compose_library::Value;
 
     #[test]
     fn test_addition() {
-        assert_eq!(assert_eval("2 + 4"), Value::Int(6));
-        assert_eq!(assert_eval("2 + 4 + 6"), Value::Int(12));
-        assert_eq!(assert_eval("0 + 9884 + 2171"), Value::Int(12055));
+        assert_eq!(assert_eval_value("2 + 4", "Int"), Value::Int(6));
+        assert_eq!(assert_eval_value("2 + 4 + 6", "Int"), Value::Int(12));
+        assert_eq!(
+            assert_eval_value("0 + 9884 + 2171", "Int"),
+            Value::Int(12055)
+        );
     }
 
     #[test]
     fn test_multiplication() {
-        assert_eq!(assert_eval("2 * 4"), Value::Int(8));
-        assert_eq!(assert_eval("2 * 4 * 6"), Value::Int(48));
-        assert_eq!(assert_eval("0 * 9884 * 2171"), Value::Int(0));
+        assert_eq!(assert_eval_value("2 * 4", "Int"), Value::Int(8));
+        assert_eq!(assert_eval_value("2 * 4 * 6", "Int"), Value::Int(48));
+        assert_eq!(assert_eval_value("0 * 9884 * 2171", "Int"), Value::Int(0));
     }
 
     #[test]
     fn test_mixed() {
-        assert_eq!(assert_eval("2 + 4 * 6"), Value::Int(26));
-        assert_eq!(assert_eval("2 * 4 + 6"), Value::Int(14));
+        assert_eq!(assert_eval_value("2 + 4 * 6", "Int"), Value::Int(26));
+        assert_eq!(assert_eval_value("2 * 4 + 6", "Int"), Value::Int(14));
     }
 
     #[test]
     fn test_assignment() {
-        assert_eq!(assert_eval("let x; x = 6; x"), Value::Int(6));
+        assert_eq!(
+            assert_eval_value("let mut x = 0; x = 6; x", "Int"),
+            Value::Int(6)
+        );
     }
 }

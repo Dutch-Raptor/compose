@@ -6,7 +6,7 @@ In Compose, many constructs require a valid expression — such as operands in a
 
 ### Example
 
-```compose error(E0008)
+```compose stage(parse) error(E0008)
 let value = let
 ```
 

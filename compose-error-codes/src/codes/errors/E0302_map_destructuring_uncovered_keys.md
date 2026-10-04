@@ -1,5 +1,9 @@
 ## E0302: map destructuring does not cover all keys
 
+
+> These are historical runtime examples. The current parser/static checker rejects
+> the affected constructs before execution; these illustrative blocks are not executable tests.
+
 ### What this means
 
 This error occurs when a map destructuring pattern does not account for **every key** in the map being destructured.
@@ -11,7 +15,7 @@ if a map contains keys that are not explicitly destructured, the pattern is reje
 
 ### Example that triggers this error
 
-```compose error(E0302)
+```text
 let { a } = { a: 1, b: 2 };
 ```
 
@@ -39,7 +43,7 @@ You have two options.
 
 Use `..` to explicitly discard any keys not listed in the pattern:
 
-```compose
+```text
 let { a, .. } = { a: 1, b: 2 };
 ```
 
@@ -47,7 +51,7 @@ let { a, .. } = { a: 1, b: 2 };
 
 Use `..name` to bind the remaining keys into a new map:
 
-```compose
+```text
 let { a, ..rest } = { a: 1, b: 2 };
 ```
 

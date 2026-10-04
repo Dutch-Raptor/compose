@@ -1,8 +1,8 @@
 //! Conservative overlap and finite, symbolic reserved-witness analysis.
-use crate::{EvidenceMode, InterfaceImplementation, SymbolId, TypeExpr};
+use crate::{EvidenceMode, InterfaceImplementation, TypeExpr, TypeParameterId};
 use std::collections::BTreeMap;
 
-type Substitutions<V, E> = BTreeMap<SymbolId, TypeExpr<V, E>>;
+type Substitutions<V, E> = BTreeMap<TypeParameterId, TypeExpr<V, E>>;
 
 /// Substitute rigid parameters recursively, retaining application identity.
 pub fn substitute<V: Clone, E: Clone>(
@@ -12,7 +12,7 @@ pub fn substitute<V: Clone, E: Clone>(
     fn walk<V: Clone, E: Clone>(
         ty: &TypeExpr<V, E>,
         bindings: &Substitutions<V, E>,
-        active: &mut Vec<SymbolId>,
+        active: &mut Vec<TypeParameterId>,
     ) -> TypeExpr<V, E> {
         match ty {
             TypeExpr::Param(id) => {
@@ -44,7 +44,7 @@ pub fn substitute<V: Clone, E: Clone>(
 }
 
 /// Visit all binder occurrences, including nested function signatures.
-pub fn parameters<V, E>(ty: &TypeExpr<V, E>, visit: &mut impl FnMut(SymbolId)) {
+pub fn parameters<V, E>(ty: &TypeExpr<V, E>, visit: &mut impl FnMut(TypeParameterId)) {
     match ty {
         TypeExpr::Param(id) => visit(*id),
         TypeExpr::App(_, args) => {
@@ -69,7 +69,7 @@ fn freshen<V: Clone, E: Clone>(
     parameters(ty, &mut |id| {
         names
             .entry(id)
-            .or_insert_with(|| TypeExpr::Param(SymbolId::fresh()));
+            .or_insert_with(|| TypeExpr::Param(TypeParameterId::fresh()));
     });
     substitute(ty, names)
 }
@@ -149,19 +149,17 @@ impl<V: Clone + Eq, E: Clone + Eq> Search<'_, V, E> {
             return vec![];
         }
         self.remaining -= 1;
-        let goal = (
-            substitute(target, &bindings),
-            substitute(interface, &bindings),
-            mode,
-        );
+        let goal_interface = substitute(interface, &bindings);
+        let goal_target = substitute(target, &bindings);
+        let goal = (goal_target.clone(), goal_interface.clone(), mode);
         if active.contains(&goal) {
             return vec![];
         }
         active.push(goal.clone());
         let mut solutions = Vec::new();
-        if mode == EvidenceMode::Dynamic && matches!(goal.1, TypeExpr::App(_, _)) {
+        if mode == EvidenceMode::Dynamic && matches!(goal_interface, TypeExpr::App(_, _)) {
             let mut forwarding = bindings.clone();
-            if unify(&goal.0, &goal.1, &mut forwarding) {
+            if unify(&goal_target, &goal_interface, &mut forwarding) {
                 solutions.push(forwarding);
             }
         }
@@ -175,8 +173,8 @@ impl<V: Clone + Eq, E: Clone + Eq> Search<'_, V, E> {
                 .map(|(t, i, m)| (freshen(t, &mut names), freshen(i, &mut names), *m))
                 .collect();
             let mut selected = bindings.clone();
-            if !unify(&goal.0, &rule_target, &mut selected)
-                || !unify(&goal.1, &rule_interface, &mut selected)
+            if !unify(&goal_target, &rule_target, &mut selected)
+                || !unify(&goal_interface, &rule_interface, &mut selected)
             {
                 continue;
             }
@@ -236,7 +234,7 @@ mod tests {
 
     #[test]
     fn identity_conversion_does_not_overlap_distinct_source_target() {
-        let p = T::Param(SymbolId::fresh());
+        let p = T::Param(TypeParameterId::fresh());
         let from = TypeName::new("From");
         let identity = InterfaceImplementation {
             target: p.clone(),
@@ -255,8 +253,8 @@ mod tests {
     fn blanket_induced_reserved_conflict_uses_shared_arguments() {
         let from = TypeName::new("From");
         let into = TypeName::new("Into");
-        let t = T::Param(SymbolId::fresh());
-        let u = T::Param(SymbolId::fresh());
+        let t = T::Param(TypeParameterId::fresh());
+        let u = T::Param(TypeParameterId::fresh());
         let blanket = InterfaceImplementation {
             target: t.clone(),
             interface: T::App(into.clone(), vec![u.clone()]),
@@ -266,7 +264,7 @@ mod tests {
                 EvidenceMode::Concrete,
             )],
         };
-        let reserved = T::App(into.clone(), vec![T::Param(SymbolId::fresh())]);
+        let reserved = T::App(into.clone(), vec![T::Param(TypeParameterId::fresh())]);
         assert!(reserved_conflicts([reserved.clone()], &[blanket.clone()]).is_empty());
         let forbidden = InterfaceImplementation {
             target: T::Str,

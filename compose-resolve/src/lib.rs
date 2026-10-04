@@ -1,4 +1,5 @@
 pub mod expr_id;
+pub mod fixture;
 pub mod module;
 pub mod program;
 pub mod scope;
@@ -10,10 +11,11 @@ use crate::symbol::{SymbolKind, SymbolOrigin, SymbolTable, UnresolvedSymbol};
 use compose_library::diag::print_diagnostics;
 use compose_library::sink::Sink;
 use compose_library::{SourceDiagnostic, Value, World, error};
+use compose_syntax::ast::DestructuringItem;
 use compose_syntax::ast::ty::{Type, TypeForm};
 use compose_syntax::ast::{
-    Arg, AstNode, ClassDecl, Code, DestructuringItem, Expr, FnItem, Ident, ImplBlock, ParamKind,
-    Pattern, Statement,
+    Arg, AstNode, ClassDecl, Expr, FnItem, Ident, ImplBlock, ModuleContents, ParamKind, Pattern,
+    Statement,
 };
 use compose_syntax::{Label, Span};
 pub use compose_typeinfo::SymbolId;
@@ -173,19 +175,38 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     /// Allocate a builtin's generic binder without exposing it as a global type.
-    pub fn register_builtin_parameter(&mut self, name: &str) -> SymbolId {
+    pub fn register_builtin_parameter(&mut self, name: &str) -> compose_typeinfo::TypeParameterId {
         let id = self.symbol_ids.next();
         let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
-        symbol.with_kind(SymbolKind::Type);
+        symbol.with_type_parameter();
         self.symbol_table.insert(symbol);
-        id
+        compose_typeinfo::TypeParameterId::from_symbol(id)
     }
 
     /// Native declaration binders retain identity and display names across body checks.
-    pub fn register_native_parameter(&mut self, id: SymbolId, name: &str) {
+    pub fn register_native_parameter(
+        &mut self,
+        parameter: compose_typeinfo::TypeParameterId,
+        name: &str,
+    ) {
+        let id = parameter.symbol();
         let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
-        symbol.with_kind(SymbolKind::Type);
+        symbol.with_type_parameter();
         self.symbol_table.insert(symbol);
+    }
+
+    /// Register a global native callable with its function identity.
+    pub fn register_builtin_function(&mut self, name: &str) -> compose_typeinfo::FunctionId {
+        compose_typeinfo::FunctionId::from_symbol(self.register_builtin(name, SymbolKind::Function))
+    }
+
+    /// Allocate a native callable member without exposing it as a global name.
+    pub fn register_builtin_member(&mut self, name: &str) -> compose_typeinfo::FunctionId {
+        let id = self.symbol_ids.next();
+        let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
+        symbol.with_kind(SymbolKind::Function);
+        self.symbol_table.insert(symbol);
+        compose_typeinfo::FunctionId::from_symbol(id)
     }
 
     pub fn set_emit_diagnostics(&mut self, emit_diagnostics: bool) {
@@ -404,7 +425,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .expect("entry point must exist");
         let code = source
             .root_node()
-            .cast::<Code<'_>>()
+            .cast::<ModuleContents<'_>>()
             .expect("Root node must be a code node");
 
         self.frames.enter_frame(
@@ -413,11 +434,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         );
 
         self.resolve_code(
-            code.items().collect(),
+            code.functions().collect(),
             code.classes().collect(),
             code.interfaces().collect(),
             code.implementations().collect(),
-            code.statements().collect(),
+            Vec::new(),
             code.imports().collect(),
         );
 
@@ -607,7 +628,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         if let TypeForm::Named { name, .. } = ty.form() {
             let expr_id = self.expr_id(name.span());
             self.bind_ident_lexical(name, SymbolOrigin::Param(expr_id))
-                .with_kind(SymbolKind::Type);
+                .with_type_parameter();
         }
     }
 
@@ -1001,6 +1022,10 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         self.resolve_imports(&imports);
         for interface in interfaces {
             let owner = self.expr_to_symbol[&self.expr_id(interface.name().span())];
+            self.symbol_table
+                .get_mut(owner)
+                .expect("declared interface")
+                .with_type_parameter();
             let source =
                 ScopeSource::expr(self.current_module_id(), self.expr_id(interface.span()));
             let mut scope = self.new_lexical_guard(source);
@@ -1211,73 +1236,17 @@ fn primitive_type_alias(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use compose_library::Library;
-    use compose_library::diag::{FileError, FileResult};
-    use compose_syntax::{FileId, Source};
-    use std::collections::HashMap;
-    use std::io::{Read, Write};
-    use std::sync::Mutex;
 
-    struct TestWorld {
-        entrypoint: FileId,
-        source: Mutex<HashMap<FileId, Source>>,
-        library: Library,
-    }
-
-    impl TestWorld {
-        fn from_str(text: &str) -> Self {
-            let entrypoint = FileId::fake("test.cmps");
-            let source = Source::new(entrypoint, text.to_owned());
-            let mut sources = HashMap::new();
-            sources.insert(entrypoint, source);
-            Self {
-                entrypoint,
-                source: Mutex::new(sources),
-                library: Library::default(),
-            }
-        }
-
-        fn entry_source(&self) -> Source {
-            self.source(self.entrypoint).expect("test source exists")
-        }
-    }
-
-    impl World for TestWorld {
-        fn entry_point(&self) -> FileId {
-            self.entrypoint
-        }
-
-        fn source(&self, file_id: FileId) -> FileResult<Source> {
-            self.source
-                .lock()
-                .expect("source lock")
-                .get(&file_id)
-                .cloned()
-                .ok_or_else(|| FileError::NotFound(file_id.path().0.clone()))
-        }
-
-        fn library(&self) -> &Library {
-            &self.library
-        }
-
-        fn write(
-            &self,
-            _f: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
-        ) -> std::io::Result<()> {
-            Ok(())
-        }
-
-        fn read(
-            &self,
-            _f: &mut dyn FnMut(&mut dyn Read) -> std::io::Result<()>,
-        ) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
+    use compose_test_support::TestWorld;
 
     fn resolve(text: &str) -> ResolutionResult {
-        let world = TestWorld::from_str(text);
-        let source = world.entry_source();
+        let world = TestWorld::from_body(text);
+        assert!(
+            world.syntax_errors().is_empty(),
+            "{:?}",
+            world.syntax_errors()
+        );
+        let source = world.entrypoint_src();
         let mut expr_ids = ExprIdTable::new();
         expr_ids.visit_node(source.root_node());
 
@@ -1345,6 +1314,55 @@ mod tests {
             resolution.unresolved_symbols
         );
         assert_eq!(resolution.unresolved_symbols[0].name.as_str(), "local");
+    }
+
+    #[test]
+    fn typed_lookup_distinguishes_generic_and_interface_self_binders() {
+        let resolution = resolve(
+            r#"
+            interface Named<T> { fn name(self) -> T; }
+            class Box<T> { value: T }
+            fn id<T>(value: T) -> T { value }
+            "#,
+        );
+        assert!(resolution.unresolved_symbols.is_empty());
+        for (_, symbol) in resolution.symbol_table.iter() {
+            let binder = resolution.symbol_table.type_parameter_id(symbol.symbol_id);
+            match symbol.name.as_str() {
+                "T" | "Named" => {
+                    let parameter = binder.expect("generic or interface Self binder");
+                    assert!(resolution.symbol_table.get(parameter).is_some());
+                }
+                "Box" | "id" | "value" | "Int" => assert!(binder.is_none()),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn typed_lookup_checks_native_binders_and_callable_members() {
+        let world = TestWorld::from_body("");
+        let ids = ExprIdTable::new();
+        let mut resolver = NameResolver::new(&ids, &world);
+        let builtin = resolver.register_builtin_parameter("T");
+        let native = compose_typeinfo::TypeParameterId::fresh();
+        resolver.register_native_parameter(native, "U");
+        let member = resolver.register_builtin_member("native::method");
+        assert!(resolver.symbol_table.get(builtin).is_some());
+        assert!(resolver.symbol_table.get(native).is_some());
+        assert!(
+            resolver
+                .symbol_table
+                .type_parameter_id(member.symbol())
+                .is_none()
+        );
+        assert_eq!(
+            resolver
+                .symbol_table
+                .get(member)
+                .map(|s| s.metadata().symbol_kind),
+            Some(SymbolKind::Function),
+        );
     }
 
     #[test]

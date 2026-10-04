@@ -25,11 +25,11 @@ impl Eval for ast::Bool<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::test::assert_eval;
+    use crate::test::assert_eval_value;
     use compose_library::Value;
 
     #[test]
     fn test_int() {
-        assert_eq!(assert_eval("124"), Value::Int(124));
+        assert_eq!(assert_eval_value("124", "Int"), Value::Int(124));
     }
 }

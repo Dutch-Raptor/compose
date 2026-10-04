@@ -31,7 +31,7 @@ pub fn interface_decl(p: &mut Parser) {
     let body = p.marker();
     p.expect(SyntaxKind::LeftBrace);
     while !p.current().is_terminator() {
-        if p.at(SyntaxKind::FnKw) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
+        if p.at(SyntaxKind::FnKW) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
             fn_item_in_impl(p);
         } else {
             p.unexpected("expected an interface method", None);
@@ -47,7 +47,7 @@ fn fn_item_with_receiver(p: &mut Parser, allow_receiver: bool) {
 
     p.eat_if(SyntaxKind::PubKW);
     p.eat_if(SyntaxKind::ConcreteKW);
-    p.assert(SyntaxKind::FnKw);
+    p.assert(SyntaxKind::FnKW);
 
     p.expect(SyntaxKind::Ident);
 
@@ -659,7 +659,7 @@ mod tests {
     fn test_parse_fn_item() {
         assert_parse_tree!("fn add<Foo<T>>(a: T, b: T) -> T { a + b }",
             FnItem [
-                FnKw("fn")
+                FnKW("fn")
                 Ident("add")
                 TypeArgs [
                     Lt("<")

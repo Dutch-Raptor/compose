@@ -7,7 +7,7 @@ A `let` statement must include a **binding**, like `let x = ...`.
 
 ### Example of erroneous code
 
-```compose error(E0003)
+```compose stage(parse) error(E0003)
 let = 5;
 ```
 
@@ -39,20 +39,21 @@ If you omit the pattern, as in `let = 5`, the language doesn’t know what to bi
 
 #### ✅ Add a binding name:
 
-```compose
+```compose stage(parse)
 let x = 5;
 ```
 
 #### ✅ Use a destructuring pattern:
 
-```compose
-# let some_object = { a: 1, b: 2 };
+```compose stage(parse)
+# class Object { a: Int, b: Int }
+let some_object = Object{ a: 1, b: 2 };
 let { a, b } = some_object;
 ```
 
 #### ✅ Use `mut` if mutation is needed:
 
-```compose
+```compose stage(parse)
 let mut count = 10;
 count = 20;
 ```

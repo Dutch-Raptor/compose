@@ -1,42 +1,29 @@
-use compose_library::diag::{FileError, FileResult};
-use compose_library::{Library, World};
-use compose_project::{ModuleGraph, Project, SourceStore};
-use compose_syntax::{FileId, Source};
+use compose_library::World;
+use compose_test_support::TestWorld;
 use compose_types::{FileCheckResult, check_program};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-struct Fixture {
-    directory: PathBuf,
-    graph: ModuleGraph,
-    library: Library,
+struct Fixture(TestWorld);
+impl std::ops::Deref for Fixture {
+    type Target = TestWorld;
+    fn deref(&self) -> &TestWorld {
+        &self.0
+    }
 }
 impl Fixture {
     fn new(files: &[(&str, &str)]) -> Self {
-        let directory = std::env::temp_dir().join(format!(
-            "compose-program-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
-        for (name, text) in files {
-            let path = directory.join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
+        let entry = files
+            .iter()
+            .find(|(path, _)| *path == "main.cmps")
+            .expect("explicit main fixture");
+        let mut builder = TestWorld::builder().entrypoint(entry.0, entry.1);
+        for (path, text) in files {
+            if *path != entry.0 {
+                builder = builder.file(*path, *text);
+            }
         }
-        let entry = directory.join("main.cmps");
-        let project = Project::for_entry(&entry).unwrap();
-        let graph = ModuleGraph::build(&project, &mut SourceStore::default(), &entry).unwrap();
-        Self {
-            directory,
-            graph,
-            library: Library::default(),
-        }
+        Self(builder.build().expect("fixture"))
     }
     fn check(&self) -> FileCheckResult {
-        check_program(self, &self.graph).unwrap()
+        check_program(&self.0, &self.graph).expect("fixture source")
     }
     fn valid(&self) -> FileCheckResult {
         let report = self.check();
@@ -56,51 +43,6 @@ fn standard_conversion_prelude_is_available_in_every_child_module() {
     ])
     .valid();
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        assert!(
-            self.directory
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("compose-program-test-")
-        );
-        std::fs::remove_dir_all(&self.directory).unwrap();
-    }
-}
-impl World for Fixture {
-    fn entry_point(&self) -> FileId {
-        self.graph.modules[0].source.id()
-    }
-    fn source(&self, id: FileId) -> FileResult<Source> {
-        self.graph
-            .modules
-            .iter()
-            .find(|module| module.source.id() == id)
-            .map(|module| module.source.clone())
-            .ok_or_else(|| FileError::NotFound(id.path().0.clone()))
-    }
-    fn library(&self) -> &Library {
-        &self.library
-    }
-    fn write(
-        &self,
-        _: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
-        Err(std::io::Error::other(
-            "program checking must not execute output",
-        ))
-    }
-    fn read(
-        &self,
-        _: &mut dyn FnMut(&mut dyn std::io::Read) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
-        Err(std::io::Error::other(
-            "program checking must not execute input",
-        ))
-    }
-}
-
 #[test]
 fn aliases_have_binding_identity_and_modules_have_source_destinations() {
     let root = "mod counter; mod folder; mod inline {} use counter::Counter as Count; use Count as Again; fn main() { let first: Count = Count {}; let second: Again = Again {}; if (true) { let local: Local = Local {}; use Count as Local; }; }";
@@ -212,7 +154,32 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
         .resolve_path(compose_project::ModuleId(0), &["read"])
         .unwrap();
     assert_eq!(actual, alias);
-    assert!(report.signatures.contains_key(&program.symbols[actual.0]));
+    let function = report
+        .resolution
+        .symbol_table
+        .function_id(program.symbols[actual.0])
+        .expect("resolved callable");
+    assert!(report.signatures.contains_key(&function));
+    let alias_symbol = *report
+        .resolution
+        .symbol_table
+        .iter()
+        .find(|(_, symbol)| symbol.name.as_str() == "read" && symbol.alias_of.is_some())
+        .expect("import alias")
+        .0;
+    let alias_function = report
+        .resolution
+        .symbol_table
+        .function_id(alias_symbol)
+        .expect("callable alias");
+    let declaration = report
+        .function(alias_function)
+        .expect("canonical declaration");
+    assert_eq!(declaration.symbol.id(), function);
+    assert!(std::ptr::eq(
+        declaration.signature,
+        &report.signatures[&function]
+    ));
 }
 
 #[test]

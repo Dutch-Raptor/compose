@@ -1,13 +1,13 @@
 use compose_typeinfo::semantic::DeclaredType as T;
 use compose_typeinfo::{
     CallableSignature, DeclarationErrorKind, DeclarationPath, DefinitionKind, FieldDefinition,
-    FunctionParameter, GenericParameter, MethodDefinition, Receiver, SymbolId, TypeDefinition,
-    TypeInfoBuilder, TypeName, VariantDefinition,
+    FunctionParameter, GenericParameter, MethodDefinition, Receiver, TypeDefinition,
+    TypeInfoBuilder, TypeName, TypeParameterId, VariantDefinition,
 };
 
 #[test]
 fn nominal_definitions_preserve_generic_fields_variants_and_methods() {
-    let parameter = SymbolId::fresh();
+    let parameter = TypeParameterId::fresh();
     let identity = TypeName::new("Container");
     let item = T::Param(parameter);
     let fields = vec![FieldDefinition {
@@ -90,8 +90,8 @@ fn builder_links_recursive_definitions_before_validating_applications() {
 #[test]
 fn builder_reports_structured_declaration_invariant_failures() {
     let identity = TypeName::new("Container");
-    let parameter = SymbolId::fresh();
-    let escaped = SymbolId::fresh();
+    let parameter = TypeParameterId::fresh();
+    let escaped = TypeParameterId::fresh();
     let mut builder = TypeInfoBuilder::new();
     builder.add_type(
         "Container",

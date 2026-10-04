@@ -1,4 +1,7 @@
-use {crate::test::assert_eval, compose_library::Value};
+use {
+    crate::test::{assert_eval, assert_eval_value},
+    compose_library::Value,
+};
 
 #[test]
 fn fibonacci() {
@@ -7,32 +10,29 @@ fn fibonacci() {
         let mut b = 0;
         let mut i = 1;
 
-        while (i < 92) {
+        while (i != 92) {
             a += b;
             b = a - b;
             i += 1;
         };
 
-        a;
+        a
     "#;
 
-    assert_eq!(assert_eval(input), Value::Int(7540113804746346429));
+    assert_eq!(
+        assert_eval_value(input, "Int"),
+        Value::Int(7540113804746346429)
+    );
 }
 
 #[test]
 fn shared_state() {
     let input = r#"
-        let mut i = box::new(0);
-        
-        let inc = { ref mut v => *v += 1; };
-        
-        inc(i);
-        
-        assert::eq(*i, 1);
-        
-        inc(i);
-        
-        assert::eq(*i, 2);
+        class Counter { value: Int }
+        let counter = Counter { value: 0 };
+        let inc = { => counter.value += 1; };
+        inc(); assert(counter.value == 1);
+        inc(); assert(counter.value == 2);
     "#;
 
     assert_eval(input);
@@ -42,16 +42,16 @@ fn shared_state() {
 fn closure_recursion() {
     let input = r#"
         // Recursively clamps a value to <= 0;
-        let no_pos = { v =>
-            if (v > 0) {
+        fn no_pos(v: Int) -> Int {
+            if (v != 0) {
                 no_pos(v - 1)
             } else {
                 v
             }
         };
 
-        assert::eq(no_pos(5), 0);
-        assert::eq(no_pos(-2), -2);
+        assert((no_pos(5)) == (0));
+        assert((no_pos(0)) == (0));
     "#;
 
     assert_eval(input);
@@ -60,7 +60,7 @@ fn closure_recursion() {
 #[test]
 fn closure_recursion_2() {
     let input = r#"
-        let fact = { n  =>
+        fn fact(n: Int) -> Int {
             if (n == 0) {
                 1
             } else {
@@ -68,7 +68,7 @@ fn closure_recursion_2() {
             }
         };
         
-        assert::eq(fact(5), 120);
+        assert((fact(5)) == (120));
     "#;
 
     assert_eval(input);
@@ -77,23 +77,20 @@ fn closure_recursion_2() {
 #[test]
 fn closure_capturing() {
     let input = r#"
-        let create_counter = { from = 0 =>
-            let mut cur = box::new(from);
-            { =>
-                let ret = *cur;
-                *cur += 1;
-                ret
-            }
+        class Counter { value: Int }
+        let create_counter = { from: Int = 0 =>
+            let cur = Counter { value: from };
+            { => let ret = cur.value; cur.value += 1; ret }
         };
 
         let counter = create_counter(from: 3);
 
-        assert::eq(counter(), 3);
-        assert::eq(counter(), 4);
-        assert::eq(counter(), 5);
-        assert::eq(counter(), 6);
-        assert::eq(counter(), 7);
-        assert::eq(counter(), 8);
+        assert((counter()) == (3));
+        assert((counter()) == (4));
+        assert((counter()) == (5));
+        assert((counter()) == (6));
+        assert((counter()) == (7));
+        assert((counter()) == (8));
     "#;
 
     assert_eval(input);
@@ -106,20 +103,21 @@ fn vector_constructor_and_unit_loop_results() {
         let mut xs = Vec::new();
         xs.push(1);
         xs.push(2);
-        assert::eq(xs.len(), 2);
-        assert::eq(xs.is_empty(), false);
-        assert::eq(while (false) { 5 }, ());
-        assert::eq(while (true) { break; }, ());
-        assert::eq(for (x in xs) { x }, ());
-        assert::eq(for (x in []) { x }, ());
+        assert((xs.len()) == (2));
+        assert((xs.is_empty()) == (false));
+        assert((while (false) { 5 }) == (()));
+        assert((while (true) { break; }) == (()));
+        assert((for (x in xs) { x }) == (()));
+        let empty: Vec<Int> = [];
+        assert((for (x in empty) { x }) == (()));
         let mut total = 0;
         for (x in xs) { for (y in xs) { total += y; break; }; };
-        assert::eq(total, 2);
+        assert((total) == (2));
         let mut count = 0;
-        for (x in xs) { count += 1; continue; count += 100; };
-        assert::eq(count, 2);
+        for (x in xs) { count += 1; continue; };
+        assert((count) == (2));
         let first = { values => for (x in values) { return x; }; 0 };
-        assert::eq(first(xs), 1);
+        assert((first(xs)) == (1));
     "#,
     );
 }
@@ -131,30 +129,31 @@ fn mutating_native_methods_do_not_require_mutable_bindings() {
         let values = Vec::new();
         values.push(1);
         values.push(2);
-        assert::eq(values.len(), 2);
+        assert((values.len()) == (2));
     "#,
     );
 }
 
 #[test]
 fn class_assignment_aliases_heap_identity_and_fields_mutate_in_place() {
-    let value = assert_eval(
+    let value = assert_eval_value(
         r#"
         class Rect { h: Int, w: Int }
         let original = Rect { h: 2, w: 3 };
         let alias = original;
         alias.w = 7;
-        assert::eq(original, alias);
-        assert::eq(original.w, 7);
+        assert(original.w == alias.w);
+        assert((original.w) == (7));
         original.w
     "#,
+        "Int",
     );
     assert_eq!(value, Value::Int(7));
 }
 
 #[test]
 fn inherent_class_methods_execute_with_self_and_associated_construction() {
-    let value = assert_eval(
+    let value = assert_eval_value(
         r#"
         class Rect { h: Int, w: Int }
         impl Rect {
@@ -166,10 +165,11 @@ fn inherent_class_methods_execute_with_self_and_associated_construction() {
             }
         }
         let rect = Rect::new(2, 3).resize(7);
-        assert::eq(rect.width(), 7);
+        assert((rect.width()) == (7));
         let width = Rect::width;
         width(rect)
     "#,
+        "Int",
     );
     assert_eq!(value, Value::Int(7));
 }

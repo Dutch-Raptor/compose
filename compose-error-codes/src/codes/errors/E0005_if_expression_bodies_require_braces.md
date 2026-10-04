@@ -6,7 +6,7 @@ In Compose, the body of an `if` expression must be enclosed in `{}`. Unlike some
 
 ### Example
 
-```compose error(E0005)
+```compose stage(parse) error(E0005)
 if (true)
     println("it was true");
 ```

@@ -4,7 +4,7 @@ This error occurs when you try to use a variable that has not been declared in t
 
 ### Example:
 
-```compose error(E0011)
+```compose stage(resolve) error(E0011)
 y = 4;
 ```
 

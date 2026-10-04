@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+compose-test-support.workspace = true
 compose-library = { workspace = true }
 compose-typeinfo = { workspace = true }
 compose-types = { workspace = true }
@@ -15,3 +16,6 @@ compose-utils = { workspace = true }
 ecow = { workspace = true }
 extension-traits = { workspace = true }
 tap = { workspace = true }
+
+[dev-dependencies]
+compose-macros.workspace = true

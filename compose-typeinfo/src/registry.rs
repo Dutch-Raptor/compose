@@ -1,6 +1,8 @@
 //! Validated declarations supplied by a library, independent of runtime backing.
 use crate::semantic::DeclaredType;
-use crate::{CallableSignature, DefinitionKind, Receiver, SymbolId, TypeDefinition, TypeName};
+use crate::{
+    CallableSignature, DefinitionKind, Receiver, TypeDefinition, TypeName, TypeParameterId,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
@@ -68,7 +70,7 @@ pub enum DeclarationErrorKind {
     /// Two generic binders have the same source-visible spelling.
     DuplicateBinderName(String),
     /// A type refers to a generic binder outside its declaration scope.
-    UnboundParameter(SymbolId),
+    UnboundParameter(TypeParameterId),
     /// A nominal application refers to no definition in this registry.
     UnknownType(TypeName),
     /// A nominal application supplies the wrong number of arguments.
@@ -294,7 +296,7 @@ impl TypeInfoBuilder {
             {
                 errors.push(error(&export, DeclarationErrorKind::InvalidInterface));
             }
-            fn parameters(ty: &DeclaredType, scope: &mut HashSet<SymbolId>) {
+            fn parameters(ty: &DeclaredType, scope: &mut HashSet<TypeParameterId>) {
                 match ty {
                     DeclaredType::Param(id) => {
                         scope.insert(*id);
@@ -630,7 +632,7 @@ fn validate_type_draft(
 fn validate_fields(
     export: &str,
     fields: &[crate::FieldDefinition],
-    scope: &HashSet<SymbolId>,
+    scope: &HashSet<TypeParameterId>,
     identities: &HashMap<TypeName, usize>,
     path: &mut Vec<DeclarationPath>,
     errors: &mut Vec<DeclarationError>,
@@ -653,7 +655,7 @@ fn validate_fields(
 fn validate_signature(
     export: &str,
     signature: &CallableSignature,
-    enclosing: &HashSet<SymbolId>,
+    enclosing: &HashSet<TypeParameterId>,
     identities: &HashMap<TypeName, usize>,
     path: &mut Vec<DeclarationPath>,
     errors: &mut Vec<DeclarationError>,
@@ -699,10 +701,10 @@ fn validate_signature(
 
 fn validate_binder_ids(
     export: &str,
-    ids: &[SymbolId],
+    ids: &[TypeParameterId],
     path: &[DeclarationPath],
     errors: &mut Vec<DeclarationError>,
-) -> HashSet<SymbolId> {
+) -> HashSet<TypeParameterId> {
     let mut scope = HashSet::new();
     for (index, id) in ids.iter().copied().enumerate() {
         if !scope.insert(id) {
@@ -721,7 +723,7 @@ fn validate_binder_ids(
 fn validate_type(
     export: &str,
     ty: &DeclaredType,
-    scope: &HashSet<SymbolId>,
+    scope: &HashSet<TypeParameterId>,
     identities: &HashMap<TypeName, usize>,
     path: &mut Vec<DeclarationPath>,
     errors: &mut Vec<DeclarationError>,

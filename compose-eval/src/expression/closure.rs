@@ -370,7 +370,7 @@ mod tests {
             r#"
             let a = 10;
             let f = { => a + 1 };
-            assert::eq(f(), 11);
+            assert((f()) == (11));
         "#,
         );
 
@@ -379,18 +379,19 @@ mod tests {
             let mut value = 1;
             let snapshot = { => value };
             value = 2;
-            assert::eq(snapshot(), 1);
+            assert((snapshot()) == (1));
         "#,
         );
 
         assert_eval(
             r#"
-            let mut a = box::new(5);
+            class Counter { value: Int }
+            let a = Counter { value: 5 };
             let f = { =>
-                *a += 1;
-                *a
+                a.value += 1;
+                a.value
             };
-            assert::eq(f(), 6);
+            assert((f()) == (6));
         "#,
         );
 
@@ -399,20 +400,21 @@ mod tests {
             let a = 2;
             let b = 3;
             let f = { => a * b };
-            assert::eq(f(), 6);
+            assert((f()) == (6));
         "#,
         );
 
         assert_eval(
             r#"
-            let mut name = box::new("Alice");
+            class Name { value: String }
+            let name = Name { value: "Alice" };
             let age = 30;
             let show = { =>
-                "Name: " + *name + ", Age: " + age.to_string()
+                name.value
             };
-            assert::eq(show(), "Name: Alice, Age: 30");
-            *name = "Bob";
-            assert::eq(show(), "Name: Bob, Age: 30");
+            assert((show()) == ("Alice"));
+            name.value = "Bob";
+            assert((show()) == ("Bob"));
         "#,
         );
     }

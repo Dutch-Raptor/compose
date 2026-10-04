@@ -5,19 +5,19 @@ use support::{Fixture, only_diagnostic};
 
 #[test]
 fn single_file_checking_does_not_silently_ignore_unlinked_module_items() {
-    for text in [
-        "mod child;",
-        "use root::child;",
-        "mod inline { fn f() -> () {} }",
-    ] {
-        let fixture = Fixture::new(text);
-        let report = compose_types::check_file(&fixture).unwrap();
+    // Direct single-file API boundary test: linked modules require check_program.
+    for text in ["mod child;", "use root::child;", "mod inline { fn f() {} }"] {
+        let world = compose_test_support::TestWorld::builder()
+            .entrypoint("main.cmps", compose_test_support::module(text))
+            .build()
+            .unwrap();
+        let report = compose_types::check_file(&world).unwrap();
         assert!(!report.is_valid());
         assert!(
             report
                 .source_diagnostics()
                 .iter()
-                .any(|diagnostic| diagnostic.message.contains("require program linking"))
+                .any(|d| d.message.contains("require program linking"))
         );
     }
 }
@@ -28,7 +28,7 @@ fn missing_type_has_a_fix_at_the_original_local_binding() {
         "let [[binding:factory]] = [[constructor:Vec::new]];\n",
         "let alias = factory;\n",
     ));
-    let report = compose_types::check_file(&fixture).expect("source exists");
+    let report = fixture.check();
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].fixes.len(), 1, "{:?}", errors[0]);
@@ -111,7 +111,7 @@ fn annotation_fix_uses_the_binding_type_and_links_equal_holes() {
         ),
     ] {
         let fixture = Fixture::new(source);
-        let report = compose_types::check_file(&fixture).expect("source exists");
+        let report = fixture.check();
         let errors = report.source_diagnostics();
         assert_eq!(errors.len(), 1, "{errors:?}");
         let fix = &errors[0].fixes[0];
@@ -137,7 +137,7 @@ fn annotation_fix_uses_the_binding_type_and_links_equal_holes() {
         *text = filled_annotation.into();
         engine.add_patches(patches);
         let filled = engine.apply_all(source).expect("apply");
-        let corrected = compose_types::check_file(&Fixture::new(&filled)).expect("source exists");
+        let corrected = Fixture::new(&filled).check();
         assert!(
             corrected.is_valid(),
             "{filled}: {:?}",
@@ -153,7 +153,17 @@ fn already_annotated_bindings_and_missing_function_annotations_get_no_insert_fix
         "fn broken(value) { value }",
         "Vec::new();",
     ] {
-        let report = compose_types::check_file(&Fixture::new(source)).expect("source exists");
+        let fixture = Fixture::new(source);
+        let report = if source.starts_with("fn broken(value)") {
+            fixture.check_with_contract(
+                compose_test_support::AnalysisContract::ordinary(
+                    compose_test_support::Stage::Check,
+                )
+                .recovering(compose_test_support::Stage::Parse, ["<uncoded>"]),
+            )
+        } else {
+            fixture.check()
+        };
         assert!(!report.is_valid());
         assert!(
             report
@@ -198,7 +208,7 @@ fn inference_requests_identify_the_missing_type_inside_the_definition() {
         ),
     ] {
         let fixture = Fixture::new(source);
-        let report = compose_types::check_file(&fixture).expect("source exists");
+        let report = fixture.check();
         let errors = report.source_diagnostics();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(
@@ -265,7 +275,7 @@ fn generic_names_render_in_messages_type_context_and_declaration_labels() {
         "}\n",
         "fn function<A, B>(f: Fn(A) -> B) -> () { let wrong: Fn(Int) -> Int = f; }\n",
     ));
-    let report = compose_types::check_file(&fixture).expect("source exists");
+    let report = fixture.check();
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 4, "{errors:?}");
     assert_eq!(errors[0].message, "expected Int, found T");
@@ -306,7 +316,7 @@ fn nested_mismatches_show_full_types_as_well_as_the_conflicting_component() {
         ),
     ] {
         let fixture = Fixture::new(source);
-        let report = compose_types::check_file(&fixture).expect("source exists");
+        let report = fixture.check();
         let errors = report.source_diagnostics();
         assert_eq!(errors.len(), 1, "{errors:?}");
         let error = &errors[0];
@@ -333,7 +343,7 @@ fn nested_mismatches_show_full_types_as_well_as_the_conflicting_component() {
 fn outer_type_mismatches_do_not_repeat_the_headline_in_notes() {
     for source in ["let wrong: Bool = 1;", "let wrong: Vec<Int> = true;"] {
         let fixture = Fixture::new(source);
-        let report = compose_types::check_file(&fixture).expect("source exists");
+        let report = fixture.check();
         let errors = report.source_diagnostics();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].notes.is_empty(), "{:?}", errors[0]);
@@ -384,7 +394,7 @@ fn method_element_requirements_point_to_the_annotation_not_the_receiver_use() {
         "let flags: Vec<Bool> = Vec::new();\n",
         "rows.[[method:push]]([[bad:flags]]);\n",
     ));
-    let report = compose_types::check_file(&fixture).expect("source exists");
+    let report = fixture.check();
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 1, "{errors:?}");
     fixture.assert_labels(&errors[0], "bad", &["annotation", "method"]);
@@ -424,7 +434,7 @@ fn declaration_evidence_survives_aliases_and_function_result_projection() {
         ),
     ] {
         let fixture = Fixture::new(source);
-        let report = compose_types::check_file(&fixture).expect("source exists");
+        let report = fixture.check();
         let errors = report.source_diagnostics();
         assert_eq!(errors.len(), 1, "{errors:?}");
         fixture.assert_labels(&errors[0], "bad", &["annotation", "method"]);
@@ -442,7 +452,7 @@ fn a_rejected_initializer_does_not_erase_the_locals_declared_type_evidence() {
         "let mut value: [[annotation:Int]] = [[initializer:false]];\n",
         "value = [[assignment:true]];\n",
     ));
-    let report = compose_types::check_file(&fixture).expect("source exists");
+    let report = fixture.check();
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 2, "{errors:?}");
     fixture.assert_labels(&errors[0], "initializer", &["annotation"]);
@@ -586,7 +596,7 @@ fn return_inference_explains_its_declaration_without_receiver_transfer_labels() 
         "    values\n",
         "}\n",
     ));
-    let report = compose_types::check_file(&fixture).expect("source exists");
+    let report = fixture.check();
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 1, "{errors:?}");
     fixture.assert_labels(&errors[0], "bad", &["return", "annotation", "method"]);
@@ -610,7 +620,7 @@ fn a_local_definition_establishes_its_type_once_across_aliases() {
         "let mut alias = initial;\n",
         "alias = [[bad:false]];\n",
     ));
-    let report = compose_types::check_file(&fixture).expect("source exists");
+    let report = fixture.check();
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 1, "{errors:?}");
     fixture.assert_labels(&errors[0], "bad", &["definition"]);
@@ -628,7 +638,7 @@ fn incorrect_function_arguments_identify_the_callee() {
         "fn accept(value: Bool) -> () {}\n",
         "[[callee:accept]]([[bad:4]]);\n",
     ));
-    let report = compose_types::check_file(&fixture).expect("source exists");
+    let report = fixture.check();
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 1, "{errors:?}");
     fixture.assert_labels(&errors[0], "bad", &["callee"]);
@@ -646,7 +656,7 @@ fn call_context_describes_argument_count_failures_but_not_non_callable_values() 
         "[[callee:accept]]();\n",
         "true();\n",
     ));
-    let report = compose_types::check_file(&fixture).expect("source exists");
+    let report = fixture.check();
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert_eq!(errors[0].labels.len(), 1);
@@ -671,7 +681,7 @@ fn compatible_uses_and_aliases_preserve_the_first_element_requirement() {
         "let mut alias = values;\n",
         "alias.[[method:push]]([[bad:false]]);\n",
     ));
-    let report = compose_types::check_file(&fixture).expect("source exists");
+    let report = fixture.check();
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 1, "{errors:?}");
     fixture.assert_labels(&errors[0], "bad", &["first", "method"]);
@@ -756,7 +766,7 @@ fn projecting_a_known_function_result_preserves_its_establishment() {
         "let mut result = f();\n",
         "result = [[bad:4]];\n",
     ));
-    let report = compose_types::check_file(&fixture).expect("source exists");
+    let report = fixture.check();
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 1, "{errors:?}");
     fixture.assert_labels(&errors[0], "bad", &["definition"]);

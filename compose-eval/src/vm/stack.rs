@@ -63,7 +63,7 @@ impl Trace for StackFrames<'_> {
 #[derive(Debug, Clone)]
 pub struct StackFrame<'a> {
     pub type_parameters: std::collections::BTreeMap<
-        compose_typeinfo::SymbolId,
+        compose_typeinfo::TypeParameterId,
         compose_typeinfo::semantic::DeclaredType,
     >,
     pub scopes: Scopes<'a>,

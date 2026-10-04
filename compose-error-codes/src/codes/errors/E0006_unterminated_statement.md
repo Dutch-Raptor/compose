@@ -7,7 +7,7 @@ consistent.
 
 ### Example
 
-```compose error(E0006)
+```compose stage(parse) error(E0006)
 let x = 1 
 let y = 2
 ```

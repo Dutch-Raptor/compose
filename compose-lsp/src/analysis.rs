@@ -117,13 +117,15 @@ impl Document {
                 return;
             }
             if let Some(item) = node.cast::<FnItem<'_>>() {
-                if let Some(symbol) = item
+                if let Some(signature) = item
                     .try_name()
                     .and_then(|name| report.expression_ids.get_expr_id(name.span()))
                     .and_then(|expr| report.resolution.expr_to_symbol.get(&expr))
-                    .and_then(|symbol| report.signatures.get(symbol))
+                    .and_then(|symbol| report.resolution.symbol_table.function_id(*symbol))
+                    .and_then(|id| report.function(id))
+                    .map(|function| function.signature)
                 {
-                    bounds.extend(symbol.bounds.clone());
+                    bounds.extend(signature.bounds.clone());
                 }
             }
             for child in node.children() {
@@ -138,10 +140,8 @@ impl Document {
             }
             let concrete_method = report.is_concrete_member(member);
             let documentation = report
-                .resolution
-                .symbol_table
-                .get(member.symbol)
-                .and_then(|symbol| symbol.documentation.as_ref())
+                .function(member.symbol)
+                .and_then(|function| function.symbol.metadata().documentation.as_ref())
                 .map(|docs| lsp_types::Documentation::String(docs.to_string()));
             items
                 .entry(member.name.clone())
@@ -408,7 +408,7 @@ impl Document {
         let contract = report
             .implementation_members
             .iter()
-            .find(|(_, member)| **member == symbol)
+            .find(|(_, member)| member.symbol() == symbol)
             .and_then(|((index, name), _)| {
                 let DeclaredType::App(interface, _) =
                     &report.implementations.get(*index)?.interface
@@ -422,7 +422,7 @@ impl Document {
                 report
                     .declared_members
                     .iter()
-                    .find(|member| member.symbol == symbol)
+                    .find(|member| member.symbol.symbol() == symbol)
             });
         let Some(contract) = contract else {
             return vec![symbol];
@@ -430,13 +430,13 @@ impl Document {
         let DeclaredType::App(owner, _) = &contract.owner else {
             return vec![symbol];
         };
-        let mut family = vec![contract.symbol];
+        let mut family = vec![contract.symbol.symbol()];
         family.extend(report.implementation_members.iter().filter_map(
             |((index, name), member)| {
                 (name == &contract.name
                     && matches!(&report.implementations.get(*index)?.interface,
                 DeclaredType::App(interface, _) if interface == owner))
-                .then_some(*member)
+                .then_some(member.symbol())
             },
         ));
         family
@@ -655,7 +655,11 @@ impl Document {
         {
             let symbol = symbols.get(symbol_id)?;
             let canonical = symbols.canonical(symbol_id);
-            let value = if let Some(signature) = report.signatures.get(&canonical) {
+            let value = if let Some(signature) = symbols
+                .function_id(canonical)
+                .and_then(|id| report.function(id))
+                .map(|function| function.signature)
+            {
                 let own_self =
                     signature
                         .bounds
@@ -670,14 +674,16 @@ impl Document {
                         });
                 struct Names<'a> {
                     symbols: &'a compose_resolve::symbol::SymbolTable,
-                    self_parameter: Option<SymbolId>,
+                    self_parameter: Option<compose_typeinfo::TypeParameterId>,
                 }
                 impl compose_typeinfo::SymbolNames for Names<'_> {
-                    fn symbol_name(&self, id: SymbolId) -> Option<&str> {
+                    fn symbol_name(&self, id: compose_typeinfo::TypeParameterId) -> Option<&str> {
                         if Some(id) == self.self_parameter {
                             Some("Self")
                         } else {
-                            self.symbols.get(id).map(|symbol| symbol.name.as_str())
+                            self.symbols
+                                .get(id)
+                                .map(|symbol| symbol.metadata().name.as_str())
                         }
                     }
                 }
@@ -689,7 +695,7 @@ impl Document {
                     .type_parameters
                     .iter()
                     .filter(|id| Some(**id) != names.self_parameter)
-                    .filter_map(|id| symbols.get(*id).map(|s| s.name.as_str()))
+                    .filter_map(|id| symbols.get(*id).map(|s| s.metadata().name.as_str()))
                     .collect();
                 let generics = if generics.is_empty() {
                     String::new()
@@ -728,7 +734,11 @@ impl Document {
                     symbol.name,
                     ty.display_with_symbols(Some(symbols))
                 )
-            } else if let Some(ty) = report.member_types.get(&symbol_id) {
+            } else if let Some(ty) = symbols
+                .field_id(symbol_id)
+                .and_then(|id| report.field(id))
+                .map(|field| field.ty)
+            {
                 format!(
                     "{}: {}",
                     symbol.name,
@@ -747,7 +757,7 @@ impl Document {
             if let Some(member) = report
                 .declared_members
                 .iter()
-                .find(|member| member.symbol == canonical)
+                .find(|member| member.symbol.symbol() == canonical)
             {
                 let evidence = report
                     .bodies
@@ -783,8 +793,8 @@ impl Document {
                             .implementation_members
                             .get(&(index, member.name.clone()))
                     })
-                    .and_then(|symbol| symbols.get(*symbol))
-                    .and_then(|symbol| symbol.documentation.as_deref())
+                    .and_then(|id| report.function(*id))
+                    .and_then(|function| function.symbol.metadata().documentation.as_deref())
                 {
                     documentation = Some(format!(
                         "{}{}Implementation:\n\n{implementation_docs}",
@@ -974,7 +984,7 @@ mod tests {
 
     #[test]
     fn rename_respects_shadowing_and_captures() {
-        let text = "let value = 1; { let value = 2; value; }; let closure = () => value; value;";
+        let text = "fn main() { let value = 1; { let value = 2; value; }; let closure = () => value; value; }";
         let document = document(text);
         let locations = document
             .rename_locations(
@@ -992,7 +1002,7 @@ mod tests {
         assert_eq!(
             starts,
             vec![
-                4,
+                text.find("value = 1").expect("outer binding") as u32,
                 text.find("=> value").expect("rename test setup or result") as u32 + 3,
                 text.rfind("value").expect("rename test setup or result") as u32
             ]
@@ -1011,7 +1021,7 @@ mod tests {
 
     #[test]
     fn rename_functions_parameters_generics_and_types() {
-        let text = "class Label {} fn identity<T>(value: T) -> T { value } let label: Label = Label{}; identity(label);";
+        let text = "fn main() { class Label {} fn identity<T>(value: T) -> T { value } let label: Label = Label{}; identity(label); }";
         let document = document(text);
         for (name, count) in [("identity", 2), ("T>", 3), ("value", 2), ("Label", 3)] {
             let locations = document
@@ -1029,7 +1039,7 @@ mod tests {
 
     #[test]
     fn rename_expands_shorthand_without_changing_keys_or_fields() {
-        let text = "class Label { value: Int } let value = 1; let label = Label{value}; let map = {value, other: value};";
+        let text = "fn main() { class Label { value: Int } class Pair { value: Int, other: Int } let value = 1; let label = Label{value}; let pair = Pair{value, other: value}; }";
         let document = document(text);
         let locations = document
             .rename_locations(
@@ -1047,18 +1057,13 @@ mod tests {
         }
         assert_eq!(
             renamed,
-            "class Label { value: Int } let renamed = 1; let label = Label{value: renamed}; let map = {value: renamed, other: renamed};"
+            "fn main() { class Label { value: Int } class Pair { value: Int, other: Int } let renamed = 1; let label = Label{value: renamed}; let pair = Pair{value: renamed, other: renamed}; }"
         );
-        // Map expressions are currently unsupported by static checking. Verify
-        // the class initializer still type-checks after expanding its shorthand.
+        // Expanded shorthand remains valid production source.
         let checked = super::Document::new(
             "untitled:renamed".parse().expect("uri"),
             1,
-            renamed
-                .split("let map")
-                .next()
-                .expect("class prefix")
-                .to_owned(),
+            renamed,
             &Library::default(),
         )
         .expect("analysis")
@@ -1068,7 +1073,7 @@ mod tests {
 
     #[test]
     fn rename_rejects_non_names() {
-        let text = "class Label { value: Int } impl Label { fn read(self) -> Int { self.value } } let label = Label{value: 1}; label.read(); missing;";
+        let text = "fn main() { class Label { value: Int } impl Label { fn read(self) -> Int { self.value } } let label = Label{value: 1}; label.read(); missing; }";
         let document = document(text);
         for needle in ["self)", "missing", "1}"] {
             assert!(
@@ -1114,11 +1119,11 @@ mod tests {
 
     #[test]
     fn field_rename_preserves_shorthand_values_and_other_classes() {
-        let text = "class Label { value: Int } class Other { value: Int } let value = 1; let label = Label{value}; let other = Other{value}; label.value; other.value;";
+        let text = "fn main() { class Label { value: Int } class Other { value: Int } let value = 1; let label = Label{value}; let other = Other{value}; label.value; other.value; }";
         let result = renamed(text, "value: Int", "count");
         assert_eq!(
             result,
-            "class Label { count: Int } class Other { value: Int } let value = 1; let label = Label{count: value}; let other = Other{value}; label.count; other.value;"
+            "fn main() { class Label { count: Int } class Other { value: Int } let value = 1; let label = Label{count: value}; let other = Other{value}; label.count; other.value; }"
         );
         assert!(document(&result).diagnostics(false).is_empty());
         assert_eq!(renamed(text, "value; other.value", "count"), result);
@@ -1126,11 +1131,11 @@ mod tests {
 
     #[test]
     fn inherent_method_rename_covers_receivers_and_qualified_calls() {
-        let text = "class Label {} impl Label { fn read(self) -> Int { 1 } } class Other {} impl Other { fn read(self) -> Int { 2 } } let label = Label{}; label.read(); Label::read(label); let other = Other{}; other.read();";
+        let text = "fn main() { class Label {} impl Label { fn read(self) -> Int { 1 } } class Other {} impl Other { fn read(self) -> Int { 2 } } let label = Label{}; label.read(); Label::read(label); let other = Other{}; other.read(); }";
         let result = renamed(text, "read(self)", "inspect");
         assert_eq!(
             result,
-            "class Label {} impl Label { fn inspect(self) -> Int { 1 } } class Other {} impl Other { fn read(self) -> Int { 2 } } let label = Label{}; label.inspect(); Label::inspect(label); let other = Other{}; other.read();"
+            "fn main() { class Label {} impl Label { fn inspect(self) -> Int { 1 } } class Other {} impl Other { fn read(self) -> Int { 2 } } let label = Label{}; label.inspect(); Label::inspect(label); let other = Other{}; other.read(); }"
         );
         assert!(document(&result).diagnostics(false).is_empty());
         assert_eq!(renamed(text, "read(); Label", "inspect"), result);
@@ -1138,7 +1143,7 @@ mod tests {
 
     #[test]
     fn interface_method_rename_coordinates_contract_implementations_and_dispatch() {
-        let text = "interface Named { fn name(self) -> String; } class A {} class B {} impl Named for A { fn name(self) -> String { \"a\" } } impl Named for B { fn name(self) -> String { \"b\" } } fn inspect<T>(x:T) where T: Named { x.name(); } let a = A{}; a.name(); let erased: Named = a; erased.name();";
+        let text = "fn main() { interface Named { fn name(self) -> String; } class A {} class B {} impl Named for A { fn name(self) -> String { \"a\" } } impl Named for B { fn name(self) -> String { \"b\" } } fn inspect<T>(x:T) where T: Named { x.name(); } let a = A{}; a.name(); let erased: Named = a; erased.name(); }";
         assert!(document(text).diagnostics(false).is_empty());
         let result = renamed(text, "name(self)", "label");
         assert_eq!(result, text.replace("name(", "label("));
@@ -1185,7 +1190,7 @@ mod tests {
 
     #[test]
     fn hover_explains_concrete_contract_and_bound() {
-        let text = "interface Named { concrete fn same(self,other:Self) -> Bool; } fn inspect<T>(x:T) where T: concrete Named {}";
+        let text = "fn main() { interface Named { concrete fn same(self,other:Self) -> Bool; } fn inspect<T>(x:T) where T: concrete Named {} }";
         let document = document(text);
         let hover = document
             .hover(positions::position(text, text.find("same").unwrap()).unwrap())
@@ -1204,7 +1209,7 @@ mod tests {
 
     #[test]
     fn implementation_documentation_requires_a_statically_selected_witness() {
-        let text = "interface Named {\n/// The name contract.\nfn name(self) -> String;\n}\nclass Label {}\nimpl Named for Label {\n/// Label-specific documentation.\nfn name(self) -> String { \"label\" }\n}\nlet label = Label{}; label.name(); let erased:Named = label; erased.name();";
+        let text = "interface Named {\n/// The name contract.\nfn name(self) -> String;\n}\nclass Label {}\nimpl Named for Label {\n/// Label-specific documentation.\nfn name(self) -> String { \"label\" }\n}\nfn main() { let label = Label{}; label.name(); let erased:Named = label; erased.name(); }";
         let document = document(text);
         let direct = document
             .hover(positions::position(text, text.find("label.name").unwrap() + 6).unwrap())

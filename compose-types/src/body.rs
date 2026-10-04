@@ -15,6 +15,7 @@ use compose_syntax::ast::{
     code_statements,
 };
 use compose_syntax::{Label, Span, SyntaxNode};
+use compose_typeinfo::{FunctionId, TypeParameterId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Capability of an expression independently of its inferred type.
@@ -74,7 +75,7 @@ struct Body<'a, 'b> {
     /// Locals keyed by resolved symbol identity.
     bindings: BTreeMap<SymbolId, Binding>,
     /// Own rigid generic binders, also used to validate local annotations.
-    generics: BTreeSet<SymbolId>,
+    generics: BTreeSet<TypeParameterId>,
     self_type: Option<crate::DeclaredType>,
     /// Expected function result; None denotes the executable module body.
     result: Option<Ty>,
@@ -184,8 +185,15 @@ impl<'a, 'b> Body<'a, 'b> {
                     .flat_map(compose_syntax::ast::ty::TypeArgs::items)
                     .map(|argument| self.lower_local_annotation(argument, owner))
                     .collect();
-                if self.generics.contains(&symbol) && arguments.is_empty() {
-                    return Ty::Param(symbol);
+                if arguments.is_empty()
+                    && let Some(parameter) = self
+                        .file
+                        .resolution
+                        .symbol_table
+                        .type_parameter_id(symbol)
+                        .filter(|id| self.generics.contains(id))
+                {
+                    return Ty::Param(parameter);
                 }
                 let Some(template) = self.file.types.get(&symbol).cloned() else {
                     return self.error(annotation.span(), "unsupported type or type arguments");
@@ -560,7 +568,11 @@ impl<'a, 'b> Body<'a, 'b> {
                     } else {
                         Access::ReadOnly
                     }
-                } else if self.file.signatures.contains_key(&symbol) {
+                } else if self
+                    .file
+                    .function(name.span())
+                    .is_some_and(|function| self.file.signatures.contains_key(&function))
+                {
                     Access::ReadOnly
                 } else {
                     Access::Unavailable
@@ -650,8 +662,10 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     /// Instantiate a library callable for this particular use.
-    fn builtin(&mut self, symbol: SymbolId, span: Span) -> Ty {
-        self.file.members.insert(self.file.id(span), symbol);
+    fn builtin(&mut self, symbol: FunctionId, span: Span) -> Ty {
+        self.file
+            .members
+            .insert(self.file.id(span), symbol.symbol());
         self.file.signatures[&symbol].instantiate(
             &mut self.solver,
             &self.file.origin(span, OriginKind::Definition),
@@ -780,7 +794,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     let member_id = self.file.id(self.obligations[id].member);
                     self.file
                         .check_member_access(field.symbol, self.obligations[id].member);
-                    self.file.members.insert(member_id, field.symbol);
+                    self.file.members.insert(member_id, field.symbol.symbol());
                     self.solver.record_expression(member_id, ty.clone());
                     let output = self.obligations[id].output.clone();
                     self.solver.compatible(
@@ -833,7 +847,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         return;
                     };
                     let access = self.obligations[id].access;
-                    self.file.members.insert(self.file.id(access), *symbol);
+                    self.file
+                        .members
+                        .insert(self.file.id(access), symbol.symbol());
                     self.file
                         .check_member_access(*symbol, self.obligations[id].member);
                     let preset = self
@@ -899,7 +915,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         method_result.clone(),
                     );
                     let member_id = self.file.id(self.obligations[id].member);
-                    self.file.members.insert(member_id, *symbol);
+                    self.file.members.insert(member_id, symbol.symbol());
                     let output = self.obligations[id].output.clone();
                     match self.solver.head(&output) {
                         Ty::Fn(supplied, supplied_result)
@@ -985,7 +1001,7 @@ impl<'a, 'b> Body<'a, 'b> {
     /// Resolve a type member; instance methods remain unbound with their receiver parameter.
     fn associated(&mut self, path: compose_syntax::ast::PathAccess<'_>, span: Span) -> Completion {
         if self.file.resolution.program.is_some()
-            && let Some(symbol) = self.file.symbol(path.span())
+            && let Some(symbol) = self.file.function(path.span())
         {
             if self.file.signatures.contains_key(&symbol) {
                 let ty = self.builtin(symbol, span);
@@ -1019,7 +1035,13 @@ impl<'a, 'b> Body<'a, 'b> {
                 .cloned()
                 .or_else(|| {
                     owner_symbol
-                        .filter(|id| self.generics.contains(id))
+                        .and_then(|symbol| {
+                            self.file
+                                .resolution
+                                .symbol_table
+                                .type_parameter_id(symbol)
+                                .filter(|id| self.generics.contains(id))
+                        })
                         .map(crate::DeclaredType::Param)
                 })
         };
@@ -1117,11 +1139,15 @@ impl<'a, 'b> Body<'a, 'b> {
                 &self.file.origin(span, OriginKind::Definition),
                 substitutions,
             );
-            self.file.members.insert(self.file.id(path.span()), symbol);
-            self.file.members.insert(self.file.id(span), symbol);
             self.file
                 .members
-                .insert(self.file.id(path.member().span()), symbol);
+                .insert(self.file.id(path.span()), symbol.symbol());
+            self.file
+                .members
+                .insert(self.file.id(span), symbol.symbol());
+            self.file
+                .members
+                .insert(self.file.id(path.member().span()), symbol.symbol());
             self.solver
                 .record_expression(self.file.id(path.span()), ty.clone());
             Completion::Value(ty)
@@ -1702,7 +1728,7 @@ impl<'a, 'b> Body<'a, 'b> {
             self.file
                 .check_member_access(declared.symbol, field.name().span());
             let field_id = self.file.id(field.name().span());
-            self.file.members.insert(field_id, declared.symbol);
+            self.file.members.insert(field_id, declared.symbol.symbol());
             self.solver.record_expression(field_id, expected.clone());
             if let Some(actual) = value.type_for_check() {
                 self.solver.compatible(
@@ -1846,7 +1872,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 } else if let Some(symbol) = self.file.symbol(name.span()) {
                     if let Some(binding) = self.bindings.get(&symbol) {
                         return binding.value.clone();
-                    } else if let Some(signature) = self.file.signatures.get(&symbol) {
+                    } else if let Some(signature) = self
+                        .file
+                        .function(name.span())
+                        .and_then(|function| self.file.signatures.get(&function))
+                    {
                         signature.instantiate(&mut self.solver, &origin)
                     } else {
                         self.error(span, "unsupported value or capture of an enclosing local")
@@ -1886,7 +1916,7 @@ pub(crate) fn check_function(
     let Some(name) = item.try_name() else {
         return;
     };
-    let Some(symbol) = file.symbol(name.span()) else {
+    let Some(symbol) = file.function(name.span()) else {
         return;
     };
     let Some(signature) = file.signatures.get(&symbol).cloned() else {

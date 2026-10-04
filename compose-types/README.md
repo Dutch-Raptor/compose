@@ -14,15 +14,23 @@ Type structure and function signatures live in `compose-typeinfo`.
 Nominal applications use `App(declaration_identity, arguments)`; names alone never
 establish equality. The solver carries inference and diagnostic state separately.
 
+Resolved symbol lookup returns a view specific to the ID: `FunctionSymbol`,
+`FieldSymbol`, or `TypeParameterSymbol`. A checked report joins declaration data
+through `function(FunctionId) -> Option<FunctionInfo>` and
+`field(FieldId) -> Option<FieldInfo>`. These views borrow the resolver metadata
+and the declared signature or field type; missing data in a partial report yields
+`None`. Callable aliases resolve to their canonical declaration.
+
 ```rust
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::{FileId, Span};
+use compose_typeinfo::{FunctionId, TypeParameterId};
 use compose_types::{Origin, OriginKind, Signature, Ty, Type, TypeResolver};
 
 let file = FileId::fake("example.cmps");
 let source = |id, range, kind| Origin::new(ExprId::new(id), Span::fake(file, range), kind);
-let new_symbol = SymbolId::new(1).expect("nonzero symbol");
-let item_parameter = SymbolId::new(2).expect("nonzero symbol");
+let new_function = FunctionId::from_symbol(SymbolId::new(1).expect("nonzero symbol"));
+let item_parameter = TypeParameterId::fresh();
 
 // fn foo() -> Vec<Int> { Vec::new() }
 fn vector_type<V, E>(element: compose_typeinfo::TypeExpr<V, E>) -> compose_typeinfo::TypeExpr<V, E> {
@@ -31,10 +39,10 @@ fn vector_type<V, E>(element: compose_typeinfo::TypeExpr<V, E>) -> compose_typei
 
 let foo = Signature::new(vec![], vec![], vector_type(Ty::Int));
 let mut body = TypeResolver::for_function(&foo);
-body.declare(new_symbol, Signature::new(
+body.declare(new_function, Signature::new(
     vec![item_parameter], vec![], vector_type(Ty::Param(item_parameter)),
 ));
-let constructor = body.reference(new_symbol, &source(1, 23..31, OriginKind::Definition));
+let constructor = body.reference(new_function.symbol(), &source(1, 23..31, OriginKind::Definition));
 let vector = body.call(&constructor, &[], &source(2, 23..33, OriginKind::Call));
 body.check_return(&vector, source(3, 23..33, OriginKind::Return));
 
@@ -46,6 +54,8 @@ assert_eq!(result.expression_types[&ExprId::new(2)], vector_type(Type::Int));
 ## Producer contract
 
 - Supply declared signatures and `compose_resolve::{SymbolId, ExprId}` identities.
+  Use `compose_typeinfo::FunctionId` for callable declarations and
+  `compose_typeinfo::TypeParameterId` for generic binders.
   Register callable signatures with `declare`, and monomorphic locals with
   `bind_symbol`. `reference` instantiates generic declarations per reference;
   referencing a local shares its existing inference variables.

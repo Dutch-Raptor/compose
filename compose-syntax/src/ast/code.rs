@@ -10,7 +10,7 @@ impl<'a> Code<'a> {
     pub fn imports(self) -> impl DoubleEndedIterator<Item = crate::ast::UseDecl<'a>> {
         self.0.children().filter_map(SyntaxNode::cast)
     }
-    pub fn items(self) -> impl DoubleEndedIterator<Item = FnItem<'a>> {
+    pub fn functions(self) -> impl DoubleEndedIterator<Item = FnItem<'a>> {
         self.0.children().filter_map(SyntaxNode::cast)
     }
 

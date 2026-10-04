@@ -29,7 +29,7 @@ This is especially useful for:
 ````markdown
 ```compose
 # let name = "World";
-println("Hello, " + name + "!");
+println("Hello,", name, "!");
 ```
 
 Output:
@@ -42,7 +42,7 @@ Output:
 ### Compose block with expected diagnostics
 
 ````markdown
-```compose error(E0004)
+```compose stage(check) error(E0004)
 let a = 3;
 a = 5; // ❌ cannot assign to immutable variable
 ```
@@ -152,7 +152,6 @@ mod block;
 mod diag;
 mod markdown;
 mod realise;
-mod world;
 
 pub use diag::Error;
 pub use markdown::*;
@@ -196,7 +195,7 @@ mod tests {
     #[test]
     fn marked_error_ok() {
         let input = indoc! {r#"
-            ```compose error(E0004)
+            ```compose stage(check) error(E0004)
             let a = 4; // immutable
             a = 5; // Error, cannot assign to immutable variable
             ```
@@ -208,7 +207,7 @@ mod tests {
         assert_eq!(
             output.trim(),
             indoc! {r#"
-        ````compose error(E0004)
+        ````compose stage(check) error(E0004)
         let a = 4; // immutable
         a = 5; // Error, cannot assign to immutable variable
         ````
@@ -236,7 +235,7 @@ mod tests {
     fn overmarked_error_fails() {
         // marked to error, but no error in the code
         let input = indoc! {r#"
-            ```compose error(E0004)
+            ```compose stage(check) error(E0004)
             let a = 4;
             ```
         "#};
@@ -250,9 +249,9 @@ mod tests {
     #[test]
     fn marked_warn_ok() {
         let input = indoc! {r#"
-            ```compose warn(W0001)
-            let a; // uninitialised
-            a; // Warn, a was uninitialised
+            ```compose stage(check) warn(W0002)
+            interface Factory { concrete fn make() -> Self; }
+            fn accept(x: Factory) {}
             ```
         "#};
 
@@ -262,9 +261,9 @@ mod tests {
         assert_eq!(
             output.trim(),
             indoc! {r#"
-            ````compose warn(W0001)
-            let a; // uninitialised
-            a; // Warn, a was uninitialised
+            ````compose stage(check) warn(W0002)
+            interface Factory { concrete fn make() -> Self; }
+            fn accept(x: Factory) {}
             ````
         "#}
             .trim()
@@ -274,7 +273,7 @@ mod tests {
     #[test]
     fn diag_output() {
         let input = indoc! {r#"
-            ```compose error(E0004)
+            ```compose stage(check) error(E0004)
             let a = 4; // immutable
             a = 5; // Error, cannot assign to immutable variable, unmarked
             ```
@@ -291,7 +290,7 @@ mod tests {
         assert_eq!(
             output.trim(),
             indoc! {"
-            ````compose error(E0004)
+            ````compose stage(check) error(E0004)
             let a = 4; // immutable
             a = 5; // Error, cannot assign to immutable variable, unmarked
             ````
@@ -322,7 +321,7 @@ mod tests {
         let input = indoc! {r#"
             ```compose
             # let name = "Bob";
-            println("Hi, " + name + "!"); // Hi, Bob!
+            print("Hi, "); print(name); println("!"); // Hi, Bob!
             ```
             
             Stdout:
@@ -339,7 +338,7 @@ mod tests {
             output.trim(),
             indoc! {r##"
             ````compose
-            println("Hi, " + name + "!"); // Hi, Bob!
+            print("Hi, "); print(name); println("!"); // Hi, Bob!
             ````
             
             Stdout:
@@ -350,5 +349,92 @@ mod tests {
             "##}
             .trim()
         );
+    }
+    #[test]
+    fn body_return_contracts_and_module_context_are_explicit() {
+        for input in [
+            "```compose returns(Int)\n42\n```",
+            "```compose returns(Vec<Int>)\n[1, 2]\n```",
+            "```compose module\nfn main() { println(1); }\n```",
+        ] {
+            transform_markdown(input, &Config::new()).unwrap();
+        }
+        assert!(
+            transform_markdown("```compose\n42\n```", &Config::new())
+                .unwrap_err()
+                .message
+                .contains("Check")
+        );
+        assert!(
+            transform_markdown("```compose module\nprintln(1);\n```", &Config::new())
+                .unwrap_err()
+                .message
+                .contains("Parse")
+        );
+    }
+
+    #[test]
+    fn named_examples_collect_files_before_evaluation_and_output_names_the_group() {
+        let input = "```compose example(answer) file(helper.cmps)\npub fn answer() -> Int { 42 }\n```\n\n```compose example(answer) entrypoint(main.cmps) module\nmod helper; fn main() { println(helper::answer()); }\n```\n\n```compose\nprintln(7);\n```\n\n```output example(answer) stdout\n```";
+        let rendered = transform_markdown(input, &Config::new()).unwrap();
+        assert!(rendered.contains("42\n"));
+        let generated = transform_markdown(
+            input,
+            &Config::new()
+                .with_code_block_error_mode(crate::ErrorHandlingMode::EmitAsTests)
+                .with_output_block_error_mode(crate::ErrorHandlingMode::EmitAsTests),
+        )
+        .unwrap();
+        assert!(generated.contains(".file(\"helper.cmps\""));
+        assert!(generated.contains("result.assert_stdout(\"42\\n\")"));
+        assert!(!generated.contains("result.assert_stdout(\"7"));
+    }
+
+    #[test]
+    fn groups_reject_missing_entries_duplicates_and_unnamed_outputs() {
+        for input in [
+            "```compose example(x) file(child.cmps)\nfn f() {}\n```",
+            "```compose example(x) entrypoint(main.cmps)\n\n```\n```compose example(x) entrypoint(other.cmps)\n\n```",
+            "```compose example(x) entrypoint(main.cmps)\n\n```\n```compose example(x) file(main.cmps)\n\n```",
+            "```compose example(x) entrypoint(main.cmps)\nprintln(1);\n```\n```output stdout\n```",
+        ] {
+            assert!(
+                transform_markdown(input, &Config::new()).is_err(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_checks_later_errors_and_ordinary_examples_stop_at_the_frontend() {
+        let input = "```compose stage(check) recovery upstream(resolve,E0011) error(E0004)\nmissing; let value = 1; value = 2;\n```";
+        transform_markdown(input, &Config::new()).unwrap();
+        let ordinary = input.replace(" recovery upstream(resolve,E0011)", "");
+        assert!(
+            transform_markdown(&ordinary, &Config::new())
+                .unwrap_err()
+                .message
+                .contains("Resolve")
+        );
+        for header in [
+            "compose recovery",
+            "compose recovery upstream(parse,E0007)",
+            "compose stage(check) upstream(resolve,E0011)",
+            "compose stage(check) recovery upstream(check,E0004)",
+            "compose stage(parse) stage(check)",
+            "compose module returns(Int)",
+            "compose example(x) file(x.cmps) returns(Int)",
+        ] {
+            assert!(transform_markdown(&format!("```{header}\n\n```"), &Config::new()).is_err());
+        }
+    }
+
+    #[test]
+    fn hidden_setup_and_unicode_diagnostics_use_authored_coordinates() {
+        let input = "```compose stage(check) error(E0004)\n# let café = 1;\ncafé = 2;\n```\n```output error(E0004)\n```";
+        let output = transform_markdown(input, &Config::new().with_no_color()).unwrap();
+        assert!(output.contains("main.comp:2:1"));
+        assert!(!output.contains("__compose_snippet"));
+        assert!(output.contains("café = 2"));
     }
 }

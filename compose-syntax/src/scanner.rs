@@ -206,6 +206,18 @@ impl<'a> Scanner<'a> {
             return Ok(Some(node));
         }
     }
+
+    /// Enters a delimeter and consume that delimiter.
+    ///
+    /// Panics if the current token is not that delimiter.
+    pub(crate) fn with_assert_consumed_delimiter(mut self, delim: Delimiter) -> Self {
+        match self.next() {
+            Ok(Some(node)) if Delimiter::from_kind(node.kind()) == Some(delim) => self,
+            Ok(Some(node)) => panic!("Node `{:?}` was not `{delim:?}`", node.kind()),
+            Ok(None) => panic!("No node to consume"),
+            Err(e) => panic!("Failed to consume a node: {e}"),
+        }
+    }
 }
 
 #[cfg(test)]

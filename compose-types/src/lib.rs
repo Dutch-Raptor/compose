@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 mod diagnostics;
+pub mod fixture;
 mod model;
 mod solver;
 mod storage;
@@ -16,5 +17,7 @@ pub use storage::{DiagnosticId, TyVarId};
 mod body;
 mod check;
 mod declared;
-pub use check::{CheckDiagnostic, FileCheckResult, Member, check_file, check_program};
+pub use check::{
+    CheckDiagnostic, FieldInfo, FileCheckResult, FunctionInfo, Member, check_file, check_program,
+};
 pub use declared::{DeclaredSignature, DeclaredType};

@@ -3,13 +3,13 @@ use crate::kind::SyntaxKind;
 use crate::parser::Parser;
 use crate::parser::classes::class_decl;
 use crate::parser::expressions::{code_expr_prec, code_expression};
-use crate::parser::funcs::fn_item;
+use crate::parser::funcs::{fn_item, interface_decl};
 use crate::parser::implementations::impl_block;
 use crate::parser::ty::parse_type;
 use crate::parser::{ExprContext, pattern};
 use crate::precedence::Precedence;
-use crate::set::{ASSIGN_OP, SyntaxSet, syntax_set};
-use crate::{PatchEngine, SyntaxNode, set};
+use crate::set::{ASSIGN_OP, MODULE_ITEMS, SyntaxSet, syntax_set};
+use crate::{SyntaxNode, set};
 use compose_error_codes::{
     E0003_EXPECTED_BINDING_AFTER_LET, E0006_UNTERMINATED_STATEMENT,
     E0007_MISSING_EQUALS_AFTER_LET_BINDING,
@@ -77,7 +77,7 @@ pub(super) fn item(p: &mut Parser) {
         return;
     }
 
-    if declaration_kind == SyntaxKind::FnKw {
+    if declaration_kind == SyntaxKind::FnKW {
         fn_item(p);
         return;
     }
@@ -101,23 +101,68 @@ fn module_decl(p: &mut Parser) {
     p.assert(SyntaxKind::ModKW);
     p.expect(SyntaxKind::Ident);
     if p.at(SyntaxKind::LeftBrace) {
-        crate::parser::expressions::block(p);
+        let open = p.marker();
+        p.assert(SyntaxKind::LeftBrace);
+
+        module_contents(p, syntax_set!(RightBrace));
+
+        p.expect_closing_delimiter(open, SyntaxKind::RightBrace);
+
+        p.wrap(open, SyntaxKind::ModuleContents);
     } else {
         p.expect(SyntaxKind::Semicolon);
     }
     p.wrap(m, SyntaxKind::ModuleDecl);
 }
 
+/// Parse the contents of a module. A module consists of static items
+///
+/// An item is:
+///   - A function declaration
+///   - An interface declaration or implementation
+///   - A class of class implementation
+///   - A use statement.
+///   - A module
+pub fn module_contents(p: &mut Parser, end_set: SyntaxSet) {
+    while !p.end() && !p.at_set(end_set) {
+        if p.eat_if(SyntaxKind::Semicolon) {
+            continue;
+        }
+
+        parse_module_item(p);
+    }
+}
+
+fn parse_module_item(p: &mut Parser) {
+    let declaration_kind = if p.at(SyntaxKind::PubKW) {
+        p.peek()
+    } else {
+        p.current()
+    };
+
+    match declaration_kind {
+        SyntaxKind::ModKW => module_decl(p),
+        SyntaxKind::UseKW => use_decl(p),
+        SyntaxKind::InterfaceKW => interface_decl(p),
+        SyntaxKind::FnKW => fn_item(p),
+        SyntaxKind::ClassKW => class_decl(p),
+        SyntaxKind::ImplKW => impl_block(p),
+        _ => {
+            p.unexpected("a module item", Some(MODULE_ITEMS));
+        }
+    }
+}
+
 fn use_decl(p: &mut Parser) {
     let m = p.before_doc_comments();
     p.eat_if(SyntaxKind::PubKW);
     p.assert(SyntaxKind::UseKW);
-    use_tree1(p, 0);
+    use_tree(p, 0);
     p.expect(SyntaxKind::Semicolon);
     p.wrap(m, SyntaxKind::UseDecl);
 }
 
-fn use_tree1(p: &mut Parser, depth: usize) {
+fn use_tree(p: &mut Parser, depth: usize) {
     let m = p.marker();
     if depth >= 256 {
         p.insert_error_here("import tree nesting exceeds 256 levels");
@@ -146,7 +191,7 @@ fn use_tree1(p: &mut Parser, depth: usize) {
     }
 
     if p.eat_if(SyntaxKind::ColonColon) {
-        use_tree1(p, depth + 1);
+        use_tree(p, depth + 1);
         p.wrap(m, SyntaxKind::UseTreePath);
         return;
     }
@@ -173,7 +218,7 @@ fn import_group_end(p: &Parser<'_>) -> bool {
     p.current().is_terminator()
         || matches!(
             p.current(),
-            SyntaxKind::FnKw
+            SyntaxKind::FnKW
                 | SyntaxKind::ClassKW
                 | SyntaxKind::ImplKW
                 | SyntaxKind::InterfaceKW
@@ -192,7 +237,7 @@ fn use_tree_group(p: &mut Parser<'_>, depth: usize) {
     while !import_group_end(p) {
         let start = p.current_end();
 
-        use_tree1(p, depth);
+        use_tree(p, depth);
 
         if p.current_end() == start && !import_group_end(p) && !p.at(SyntaxKind::Comma) {
             p.unexpected("expected an explicit import path", None);
@@ -305,34 +350,29 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
         }
 
         trace_fn!("code", "loop pos= {}", pos);
-        item(p);
+        if p.at_set(MODULE_ITEMS) {
+            parse_module_item(p);
+            continue;
+        }
 
-        // Expect the end of an expression. Either a semicolon or a newline.
+        statement(p);
+
+        // Verify the expression has clearly ended.
         let last_node = p.last_node();
-        let is_definition_item = last_node.is_some_and(|node| {
-            matches!(
-                node.kind(),
-                SyntaxKind::FnItem
-                    | SyntaxKind::ClassDecl
-                    | SyntaxKind::ImplBlock
-                    | SyntaxKind::InterfaceDecl
-                    | SyntaxKind::ModuleDecl
-                    | SyntaxKind::UseDecl
-            )
+        let is_self_terminating = last_node.is_some_and(|node| {
+            syntax_set!(ForLoop, WhileLoop, CodeBlock, Conditional, MatchExpression)
+                .contains(node.kind())
         });
-        if !is_definition_item
+
+        if !is_self_terminating
             && !p.end()
+            && !p.at_set(end_set)
             && !p.eat_if(SyntaxKind::Semicolon)
-            && !p.at_set(set::STMT_TERMINATOR)
         {
-            let mut engine = PatchEngine::new();
             let stmt_span = p
                 .last_node()
                 .map(SyntaxNode::span)
                 .expect("a node was just added");
-            engine
-                .insert_after(&stmt_span, ";")
-                .expect("only one patch will be added, so no conflicts");
 
             p.insert_error_before("expected a semicolon after a statement")
                 .with_code(&E0006_UNTERMINATED_STATEMENT)

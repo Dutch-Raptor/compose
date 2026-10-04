@@ -1,8 +1,10 @@
 ## E0304: Type patterns are not allowed in `let` bindings
 
+> Successful fences validate syntax only; pattern execution is not supported by the current static checker.
+
 This error occurs when a `let` binding uses a *type pattern*, such as:
 
-```compose error(E0304)
+```text
 let int x = 1;
 ```
 
@@ -25,13 +27,13 @@ To avoid unexpected runtime errors, type patterns are not allowed in `let` bindi
 
 If you simply want to bind a value:
 
-```compose
+```compose stage(parse)
 let x = 1;
 ```
 
 If you want to **check the type of a value**, use a `match` expression:
 
-```compose
+```compose stage(parse)
 # let value = 1;
 match (value) {
     int x => println(x),
@@ -41,7 +43,7 @@ match (value) {
 
 Or use an `is` expression:
 
-```compose
+```compose stage(parse)
 # let value = 1;
 if (value is int x) {
     println(x);

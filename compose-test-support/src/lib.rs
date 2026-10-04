@@ -1,0 +1,903 @@
+#![doc = include_str!("../README.md")]
+use compose_library::diag::{DiagnosticPolicy, FileError, FileResult, SourceDiagnostic};
+use compose_library::{Library, World};
+use compose_project::{ModuleGraph, Project, SourceStore};
+use compose_syntax::ast::AstNode;
+use compose_syntax::{FileId, FixDisplay, Patch, Source, Span};
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+
+pub const BODY_FUNCTION: &str = "__compose_snippet";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    Parse,
+    Resolve,
+    Check,
+    Run,
+}
+
+impl Stage {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "parse" => Some(Self::Parse),
+            "resolve" => Some(Self::Resolve),
+            "check" => Some(Self::Check),
+            "run" => Some(Self::Run),
+            _ => None,
+        }
+    }
+}
+
+/// Recovery declares the exact errors expected at preceding stages.
+#[derive(Clone, Debug)]
+pub struct AnalysisContract {
+    pub target: Stage,
+    pub upstream: BTreeMap<Stage, Vec<String>>,
+}
+impl AnalysisContract {
+    pub fn ordinary(target: Stage) -> Self {
+        Self {
+            target,
+            upstream: BTreeMap::new(),
+        }
+    }
+    pub fn recovering(
+        mut self,
+        stage: Stage,
+        codes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        assert!(
+            stage < self.target && self.target != Stage::Run,
+            "recovery is for later analysis, never execution"
+        );
+        assert!(
+            self.upstream
+                .insert(stage, codes.into_iter().map(Into::into).collect())
+                .is_none(),
+            "duplicate upstream expectation"
+        );
+        self
+    }
+    pub fn accepts(&self, stage: Stage, errors: &[SourceDiagnostic]) -> bool {
+        let mut actual: Vec<_> = errors
+            .iter()
+            .map(|d| d.code.map_or("<uncoded>", |c| c.code).to_owned())
+            .collect();
+        let mut expected = self.upstream.get(&stage).cloned().unwrap_or_default();
+        actual.sort();
+        expected.sort();
+        actual == expected
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum FixtureSource {
+    Module(String),
+    Body { text: String, returns: String },
+}
+
+pub fn body(text: impl Into<String>) -> FixtureSource {
+    FixtureSource::Body {
+        text: text.into(),
+        returns: "()".into(),
+    }
+}
+
+pub fn module(text: impl Into<String>) -> FixtureSource {
+    FixtureSource::Module(text.into())
+}
+
+impl FixtureSource {
+    pub fn returns(mut self, ty: impl Into<String>) -> Self {
+        let Self::Body { returns, .. } = &mut self else {
+            panic!("a module fixture declares its own return types");
+        };
+        *returns = ty.into();
+        self
+    }
+}
+
+impl From<&str> for FixtureSource {
+    fn from(text: &str) -> Self {
+        module(text)
+    }
+}
+impl From<String> for FixtureSource {
+    fn from(text: String) -> Self {
+        module(text)
+    }
+}
+
+/// Bidirectional byte provenance. Expression IDs remain owned by analysis.
+#[derive(Clone, Debug)]
+pub struct SourceMap {
+    pub authored: Source,
+    pub generated: Source,
+    body_range: Option<std::ops::Range<usize>>,
+}
+
+impl SourceMap {
+    pub fn generated_span(&self, span: Span) -> Option<Span> {
+        if span.id()? != self.authored.id() {
+            return None;
+        }
+        let range = span.range()?;
+        self.authored.text().get(range.clone())?;
+        let offset = self.body_range.as_ref().map_or(0, |r| r.start);
+        Some(Span::fake(
+            self.generated.id(),
+            range.start + offset..range.end + offset,
+        ))
+    }
+
+    pub fn authored_span(&self, span: Span) -> Option<Span> {
+        if span.id()? != self.generated.id() {
+            return None;
+        }
+        let range = span.range()?;
+        let offset = self.body_range.as_ref().map_or(0, |r| r.start);
+        let start = range.start.checked_sub(offset)?;
+        let end = range.end.checked_sub(offset)?;
+        self.authored.text().get(start..end)?;
+        Some(Span::fake(self.authored.id(), start..end))
+    }
+
+    pub fn generated_diagnostic(&self, mut diagnostic: SourceDiagnostic) -> SourceDiagnostic {
+        let offset = self.body_range.as_ref().map_or(0, |r| r.start);
+        let map = |span: Span| self.generated_span(span).unwrap_or(span);
+        diagnostic.span = map(diagnostic.span);
+        for label in diagnostic.labels.make_mut() {
+            label.span = map(label.span);
+        }
+        for point in diagnostic.trace.make_mut() {
+            point.span = map(point.span);
+        }
+        for fix in diagnostic.fixes.make_mut() {
+            fix.span = map(fix.span);
+            if let FixDisplay::Inline { span } = &mut fix.display {
+                *span = map(*span);
+            }
+            for patch in fix.patches.make_mut() {
+                match patch {
+                    Patch::Insert { at, .. } => *at += offset,
+                    Patch::Replace { range, .. } | Patch::Delete { range } => {
+                        range.start += offset;
+                        range.end += offset;
+                    }
+                }
+            }
+        }
+        diagnostic
+    }
+
+    fn diagnostic_span(&self, span: Span) -> Option<Span> {
+        self.authored_span(span).or_else(|| {
+            let body = self.body_range.as_ref()?;
+            let range = span.range()?;
+            if range.start <= body.start && range.end >= body.end {
+                // Return-contract errors can blame the whole enclosing function.
+                Some(Span::fake(
+                    self.authored.id(),
+                    0..self.authored.text().len(),
+                ))
+            } else if (body.end..=body.end + 1).contains(&range.start) && range.start == range.end {
+                let end = self.authored.text().len();
+                Some(Span::fake(self.authored.id(), end..end))
+            } else {
+                None
+            }
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TestWorld {
+    pub graph: ModuleGraph,
+    pub library: Library,
+    pub policy: DiagnosticPolicy,
+    boundary: PathBuf,
+    entry: PathBuf,
+    maps: BTreeMap<FileId, SourceMap>,
+    markers: BTreeMap<(String, String), Span>,
+    output: Arc<Mutex<Vec<u8>>>,
+    input: Arc<Mutex<Cursor<Vec<u8>>>>,
+    body: bool,
+    fragment_errors: Vec<SourceDiagnostic>,
+    store: SourceStore,
+    marked: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct TestWorldBuilder {
+    entry: Option<(String, FixtureSource)>,
+    files: BTreeMap<String, String>,
+    library: Library,
+    input: Vec<u8>,
+    policy: DiagnosticPolicy,
+    marked: bool,
+}
+
+impl TestWorldBuilder {
+    pub fn entrypoint(mut self, path: impl Into<String>, source: impl Into<FixtureSource>) -> Self {
+        assert!(self.entry.is_none(), "duplicate fixture entrypoint");
+        self.entry = Some((path.into(), source.into()));
+        self
+    }
+    pub fn file(mut self, path: impl Into<String>, text: impl Into<String>) -> Self {
+        let path = path.into();
+        assert!(
+            self.files.insert(path, text.into()).is_none(),
+            "duplicate fixture file"
+        );
+        self
+    }
+    pub fn library(mut self, library: Library) -> Self {
+        self.library = library;
+        self
+    }
+    pub fn input(mut self, input: impl Into<Vec<u8>>) -> Self {
+        self.input = input.into();
+        self
+    }
+    pub fn markers(mut self) -> Self {
+        self.marked = true;
+        self
+    }
+    pub fn policy(mut self, policy: DiagnosticPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    pub fn build(self) -> std::io::Result<TestWorld> {
+        let (entry_name, entry_source) = self
+            .entry
+            .ok_or_else(|| std::io::Error::other("fixture needs an entrypoint"))?;
+        if self.files.contains_key(&entry_name) {
+            return Err(std::io::Error::other("duplicate entry file"));
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let boundary = std::env::temp_dir().canonicalize()?.join(format!(
+            "compose-fixture-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let project = Project {
+            boundary: boundary.clone(),
+            manifest: None,
+        };
+        let mut store = SourceStore::default();
+        let mut maps = BTreeMap::new();
+        let mut markers = BTreeMap::new();
+        let mut fragment_errors = Vec::new();
+        let is_body = matches!(entry_source, FixtureSource::Body { .. });
+        let files = std::iter::once((entry_name.clone(), entry_source))
+            .chain(self.files.into_iter().map(|(p, t)| (p, module(t))));
+        for (name, source) in files {
+            let relative = Path::new(&name);
+            if relative.as_os_str().is_empty()
+                || relative
+                    .components()
+                    .any(|c| !matches!(c, Component::Normal(_)))
+            {
+                return Err(std::io::Error::other(
+                    "fixture paths must be relative, without parent components",
+                ));
+            }
+            let path = project.checked_path(&boundary.join(relative))?;
+            let id = FileId::new(&path);
+            if maps.contains_key(&id) {
+                return Err(std::io::Error::other("duplicate normalized fixture file"));
+            }
+            let (raw, returns) = match source {
+                FixtureSource::Module(text) => (text, None),
+                FixtureSource::Body { text, returns } => (text, Some(returns)),
+            };
+            let (text, ranges) = if self.marked {
+                strip_markers(&raw)?
+            } else {
+                (raw, BTreeMap::new())
+            };
+            for (marker, range) in ranges {
+                markers.insert((name.clone(), marker), Span::fake(id, range));
+            }
+            let authored = Source::new(id, text.clone());
+            let (generated_text, body_range) = if let Some(returns) = returns {
+                // Validate contract syntax separately: arbitrary metadata cannot inject items.
+                let signature = Source::new(id, format!("fn {BODY_FUNCTION}() -> {returns} {{}}"));
+                let functions: Vec<_> = signature.module().functions().collect();
+                let valid_return =
+                    functions
+                        .first()
+                        .and_then(|f| f.return_type())
+                        .is_some_and(|ty| {
+                            signature
+                                .span_text(ty.to_untyped().span())
+                                .is_some_and(|text| text.trim() == returns.trim())
+                        });
+                if !signature.root_node().errors().is_empty()
+                    || functions.len() != 1
+                    || !valid_return
+                {
+                    return Err(std::io::Error::other("invalid fixture return type"));
+                }
+                let prefix = format!("fn {BODY_FUNCTION}() -> {returns} {{\n");
+                let range = prefix.len()..prefix.len() + text.len();
+                // The extra newline protects the closing brace from a final line comment.
+                (
+                    format!("{prefix}{text}\n}}\nfn main() {{ {BODY_FUNCTION}(); }}"),
+                    Some(range),
+                )
+            } else {
+                (text, None)
+            };
+            store.set_overlay(&path, generated_text)?;
+            let generated = store.load(&path)?.source;
+            let map = SourceMap {
+                authored,
+                generated,
+                body_range,
+            };
+            if map.body_range.is_some() {
+                fragment_errors.extend(
+                    compose_syntax::parse_body(map.authored.text(), id)
+                        .errors()
+                        .into_iter()
+                        .map(|d| map.generated_diagnostic(d.into())),
+                );
+            }
+            maps.insert(id, map);
+        }
+        let entry = project.checked_path(&boundary.join(&entry_name))?;
+        let graph = ModuleGraph::build(&project, &mut store, &entry)?;
+        Ok(TestWorld {
+            graph,
+            library: self.library,
+            policy: self.policy,
+            boundary,
+            entry,
+            maps,
+            markers,
+            output: Arc::new(Mutex::new(vec![])),
+            input: Arc::new(Mutex::new(Cursor::new(self.input))),
+            body: is_body,
+            fragment_errors,
+            store,
+            marked: self.marked,
+        })
+    }
+}
+
+impl TestWorld {
+    pub fn builder() -> TestWorldBuilder {
+        TestWorldBuilder::default()
+    }
+    pub fn from_body(text: &str) -> Self {
+        Self::builder()
+            .entrypoint("main.comp", body(text))
+            .build()
+            .expect("valid fixture")
+    }
+    pub fn new() -> Self {
+        Self::from_body("")
+    }
+    pub fn is_body(&self) -> bool {
+        self.body
+    }
+    pub fn entrypoint_src(&self) -> Source {
+        self.maps[&self.entry_point()].generated.clone()
+    }
+    pub fn authored_source(&self, id: FileId) -> FileResult<Source> {
+        self.maps
+            .get(&id)
+            .map(|m| m.authored.clone())
+            .ok_or_else(|| FileError::NotFound(id.path().0.clone()))
+    }
+    pub fn source_map(&self, id: FileId) -> Option<&SourceMap> {
+        self.maps.get(&id)
+    }
+    pub fn marker(&self, file: &str, name: &str) -> Span {
+        self.markers[&(file.to_owned(), name.to_owned())]
+    }
+    pub fn stdout(&self) -> String {
+        String::from_utf8(self.output.lock().expect("output lock").clone()).expect("UTF-8 output")
+    }
+    pub fn syntax_errors(&self) -> Vec<SourceDiagnostic> {
+        let mut errors = self.fragment_errors.clone();
+        for error in self
+            .maps
+            .values()
+            .filter(|map| {
+                self.graph
+                    .modules
+                    .iter()
+                    .any(|m| m.source.id() == map.generated.id())
+            })
+            .filter(|map| {
+                !self
+                    .fragment_errors
+                    .iter()
+                    .any(|d| d.span.id() == Some(map.generated.id()))
+            })
+            .flat_map(|map| {
+                map.generated
+                    .root_node()
+                    .errors()
+                    .into_iter()
+                    .map(SourceDiagnostic::from)
+            })
+        {
+            if !errors
+                .iter()
+                .any(|d| d.span == error.span && d.message == error.message)
+            {
+                errors.push(error);
+            }
+        }
+        errors
+    }
+    pub fn syntax_warnings(&self) -> Vec<SourceDiagnostic> {
+        self.maps
+            .values()
+            .filter(|map| {
+                self.graph
+                    .modules
+                    .iter()
+                    .any(|m| m.source.id() == map.generated.id())
+            })
+            .flat_map(|map| {
+                map.generated
+                    .warnings()
+                    .into_iter()
+                    .map(SourceDiagnostic::from)
+            })
+            .collect()
+    }
+    pub fn authored_span(&self, span: Span) -> Option<Span> {
+        self.source_map(span.id()?)?.authored_span(span)
+    }
+    pub fn generated_span(&self, span: Span) -> Option<Span> {
+        self.source_map(span.id()?)?.generated_span(span)
+    }
+    pub fn map_diagnostic(&self, mut diagnostic: SourceDiagnostic) -> SourceDiagnostic {
+        let map_span = |span: Span| {
+            self.source_map(span.id()?)
+                .and_then(|m| m.diagnostic_span(span))
+        };
+        if let Some(span) = map_span(diagnostic.span) {
+            diagnostic.span = span;
+        } else if diagnostic.span.id().is_some() {
+            diagnostic.span = Span::detached();
+            diagnostic
+                .notes
+                .push("diagnostic originates in generated fixture context".into());
+        }
+        for label in diagnostic.labels.make_mut() {
+            if let Some(span) = map_span(label.span) {
+                label.span = span;
+            } else if label.span.id().is_some() {
+                diagnostic
+                    .notes
+                    .push(format!("generated context: {}", label.message).into());
+                label.span = Span::detached();
+            }
+        }
+        for point in diagnostic.trace.make_mut() {
+            point.span = map_span(point.span).unwrap_or_else(Span::detached);
+        }
+        for fix in diagnostic.fixes.make_mut() {
+            let Some(id) = fix.span.id() else {
+                continue;
+            };
+            let Some(map) = self.source_map(id) else {
+                continue;
+            };
+            // Edits must fit authored text exactly; never clamp generated edits.
+            let offset = map.body_range.as_ref().map_or(0, |r| r.start);
+            let map_range = |range: std::ops::Range<usize>| {
+                map.authored_span(Span::fake(id, range))
+                    .and_then(Span::range)
+            };
+            let mut patches = Vec::new();
+            let mut valid = true;
+            for patch in &fix.patches {
+                let mapped = match patch {
+                    Patch::Insert { at, text } => map_range(*at..*at).map(|r| Patch::Insert {
+                        at: r.start,
+                        text: text.clone(),
+                    }),
+                    Patch::Replace { range, text } => {
+                        map_range(range.clone()).map(|r| Patch::Replace {
+                            range: r,
+                            text: text.clone(),
+                        })
+                    }
+                    Patch::Delete { range } => {
+                        map_range(range.clone()).map(|range| Patch::Delete { range })
+                    }
+                };
+                if let Some(mapped) = mapped {
+                    patches.push(mapped);
+                } else {
+                    valid = false;
+                }
+            }
+            if let Some(span) = map.authored_span(fix.span) {
+                fix.span = span;
+            } else {
+                valid = false;
+            }
+            if let FixDisplay::Inline { span } = &mut fix.display {
+                if let Some(mapped) = map.authored_span(*span) {
+                    *span = mapped;
+                } else {
+                    valid = false;
+                }
+            }
+            if valid {
+                fix.patches = patches.into_iter().collect();
+            } else {
+                fix.span = Span::detached();
+                fix.patches.clear();
+                fix.snippet = None;
+                diagnostic.notes.push(
+                    format!("fix crosses generated fixture context (offset {offset})").into(),
+                );
+            }
+        }
+        diagnostic
+    }
+    pub fn authored_world(&self) -> AuthoredWorld<'_> {
+        AuthoredWorld(self)
+    }
+
+    /// Replace one authored source and rebuild fresh project snapshots.
+    /// Machines and analysis reports borrowing this world must be dropped first.
+    pub fn edit(&mut self, path: &str, text: &str) -> std::io::Result<()> {
+        let project = Project {
+            boundary: self.boundary.clone(),
+            manifest: None,
+        };
+        let relative = Path::new(path);
+        if relative.as_os_str().is_empty()
+            || relative
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return Err(std::io::Error::other("invalid fixture path"));
+        }
+        let absolute = project.checked_path(&self.boundary.join(relative))?;
+        let id = FileId::new(&absolute);
+        let (text, markers) = if self.marked {
+            strip_markers(text)?
+        } else {
+            (text.to_owned(), BTreeMap::new())
+        };
+        self.markers.retain(|(file, _), _| file != path);
+        for (name, range) in markers {
+            self.markers
+                .insert((path.to_owned(), name), Span::fake(id, range));
+        }
+        let old = self.maps.get(&id);
+        let (generated, body_range) = if let Some(old) = old.filter(|m| m.body_range.is_some()) {
+            let range = old.body_range.as_ref().expect("body range");
+            let prefix = &old.generated.text()[..range.start];
+            let suffix = &old.generated.text()[range.end..];
+            (
+                format!("{prefix}{text}{suffix}"),
+                Some(prefix.len()..prefix.len() + text.len()),
+            )
+        } else {
+            (text.clone(), None)
+        };
+        self.store.set_overlay(&absolute, generated)?;
+        let map = SourceMap {
+            authored: Source::new(id, text),
+            generated: self.store.load(&absolute)?.source,
+            body_range,
+        };
+        self.fragment_errors.retain(|d| d.span.id() != Some(id));
+        if map.body_range.is_some() {
+            self.fragment_errors.extend(
+                compose_syntax::parse_body(map.authored.text(), id)
+                    .errors()
+                    .into_iter()
+                    .map(|d| map.generated_diagnostic(d.into())),
+            );
+        }
+        self.maps.insert(id, map);
+        self.graph = ModuleGraph::build(&project, &mut self.store, &self.entry)?;
+        Ok(())
+    }
+}
+
+impl Default for TestWorld {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl World for TestWorld {
+    fn diagnostic_policy(&self) -> DiagnosticPolicy {
+        self.policy.clone()
+    }
+    fn entry_point(&self) -> FileId {
+        FileId::new(&self.entry)
+    }
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        self.maps
+            .get(&id)
+            .map(|m| m.generated.clone())
+            .ok_or_else(|| FileError::NotFound(id.path().0.clone()))
+    }
+    fn library(&self) -> &Library {
+        &self.library
+    }
+    fn name(&self, id: FileId) -> String {
+        id.path()
+            .0
+            .strip_prefix(&self.boundary)
+            .unwrap_or(&id.path().0)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+    fn write(
+        &self,
+        f: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        f(&mut *self.output.lock().expect("output lock"))
+    }
+    fn read(&self, f: &mut dyn FnMut(&mut dyn Read) -> std::io::Result<()>) -> std::io::Result<()> {
+        f(&mut *self.input.lock().expect("input lock"))
+    }
+}
+
+/// Diagnostic rendering uses authored text; analysis uses the generated world.
+pub struct AuthoredWorld<'a>(&'a TestWorld);
+impl World for AuthoredWorld<'_> {
+    fn diagnostic_policy(&self) -> DiagnosticPolicy {
+        self.0.diagnostic_policy()
+    }
+    fn entry_point(&self) -> FileId {
+        self.0.entry_point()
+    }
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        self.0.authored_source(id)
+    }
+    fn library(&self) -> &Library {
+        self.0.library()
+    }
+    fn name(&self, id: FileId) -> String {
+        self.0.name(id)
+    }
+    fn write(
+        &self,
+        f: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.0.write(f)
+    }
+    fn read(&self, f: &mut dyn FnMut(&mut dyn Read) -> std::io::Result<()>) -> std::io::Result<()> {
+        self.0.read(f)
+    }
+}
+
+fn strip_markers(
+    input: &str,
+) -> std::io::Result<(String, BTreeMap<String, std::ops::Range<usize>>)> {
+    let mut text = String::new();
+    let mut remaining = input;
+    let mut markers = BTreeMap::new();
+    while let Some((before, tail)) = remaining.split_once("[[") {
+        text.push_str(before);
+        let (marked, after) = tail
+            .split_once("]]")
+            .ok_or_else(|| std::io::Error::other("unclosed fixture marker"))?;
+        let (name, content) = marked
+            .split_once(':')
+            .ok_or_else(|| std::io::Error::other("marker needs name:source"))?;
+        if name.is_empty() || content.contains("[[") {
+            return Err(std::io::Error::other("invalid nested marker"));
+        }
+        let start = text.len();
+        text.push_str(content);
+        if markers.insert(name.into(), start..text.len()).is_some() {
+            return Err(std::io::Error::other("duplicate fixture marker"));
+        }
+        remaining = after;
+    }
+    text.push_str(remaining);
+    Ok((text, markers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn documented_module_items_and_local_types_parse() {
+        let text = "class Rect {\n    /// Horizontal size.\n    width: Int,\n}\nimpl Rect {\n    /// Returns the horizontal size.\n    pub fn get_width(self) -> Int { self.width }\n} fn main() {\nlet rect = Rect { width: 3 };\nclass Box<T> { value: T }\nlet boxed: Box<Int> = Box { value: 4 };\n} ";
+        let world = TestWorld::builder()
+            .entrypoint("main.comp", module(text))
+            .build()
+            .unwrap();
+        assert!(
+            world.syntax_errors().is_empty(),
+            "{:?}\n{:#?}",
+            world.syntax_errors(),
+            world.entrypoint_src().root_node()
+        );
+        assert!(
+            world
+                .entrypoint_src()
+                .module()
+                .classes()
+                .all(|c| c.try_name().is_some()),
+            "{:#?}",
+            world.entrypoint_src().root_node()
+        );
+    }
+    #[test]
+    fn module_and_body_are_distinct_and_malformed_bodies_cannot_escape() {
+        let module = TestWorld::builder()
+            .entrypoint("main.comp", module("let n = 1;"))
+            .build()
+            .unwrap();
+        assert!(!module.syntax_errors().is_empty());
+        assert!(
+            TestWorld::from_body("let n = 1;")
+                .syntax_errors()
+                .is_empty()
+        );
+        for text in ["{ let n = 1;", "} fn escaped() {}", "let n = ("] {
+            let world = TestWorld::from_body(text);
+            assert!(!world.syntax_errors().is_empty(), "{text}");
+            assert!(
+                world
+                    .syntax_errors()
+                    .iter()
+                    .all(|d| world.authored_span(d.span).is_some())
+            );
+        }
+        assert!(
+            TestWorld::from_body("// final comment")
+                .syntax_errors()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unicode_markers_eof_fixes_and_placeholders_round_trip() {
+        use compose_syntax::{FixBuilder, Label, Snippet};
+        use std::num::NonZeroU32;
+        let world = TestWorld::builder()
+            .entrypoint(
+                "main.comp",
+                body("// 😀\r\nlet [[binding:café]] = 1;\r\n[[eof:]]"),
+            )
+            .markers()
+            .build()
+            .unwrap();
+        let marker = world.marker("main.comp", "binding");
+        let generated = world.generated_span(marker).unwrap();
+        assert_eq!(world.authored_span(generated), Some(marker));
+        let eof = world.marker("main.comp", "eof");
+        assert_eq!(
+            world.authored_span(world.generated_span(eof).unwrap()),
+            Some(eof)
+        );
+        assert!(
+            world
+                .generated_span(Span::fake(marker.id().unwrap(), 4..5))
+                .is_none(),
+            "split UTF-8 is invalid"
+        );
+        let mut snippet = Snippet::default();
+        snippet.push_text(": ");
+        snippet.push_placeholder(NonZeroU32::new(1).unwrap(), "Int");
+        let mut builder = FixBuilder::new("annotate", marker);
+        builder.insert_snippet_after(&marker, snippet).unwrap();
+        let mut diagnostic = SourceDiagnostic::error(marker, "example");
+        diagnostic.labels.push(Label::secondary(eof, "end"));
+        diagnostic.fixes.push(builder.build());
+        let mapped = world.map_diagnostic(
+            world
+                .source_map(marker.id().unwrap())
+                .unwrap()
+                .generated_diagnostic(diagnostic.clone()),
+        );
+        assert_eq!(mapped, diagnostic);
+        let mut generated = world
+            .source_map(marker.id().unwrap())
+            .unwrap()
+            .generated_diagnostic(diagnostic);
+        generated.fixes.make_mut()[0].patches.push(Patch::Insert {
+            at: 0,
+            text: "bad".into(),
+        });
+        let mapped = world.map_diagnostic(generated);
+        assert!(mapped.fixes[0].patches.is_empty());
+        assert!(mapped.fixes[0].snippet.is_none());
+        assert!(!mapped.notes.is_empty());
+    }
+
+    #[test]
+    fn overlays_follow_production_modules_and_rebuild_after_missing_files_appear() {
+        let mut world = TestWorld::builder()
+            .entrypoint(
+                "src/main.comp",
+                module("mod child; fn main() { child::value(); }"),
+            )
+            .build()
+            .unwrap();
+        let entry_id = world.entry_point();
+        let revision = world.graph.source_revision;
+        assert!(!world.graph.diagnostics.is_empty());
+        world
+            .edit("src/child.cmps", "pub fn value() -> Int { 1 }")
+            .unwrap();
+        assert!(
+            world.graph.diagnostics.is_empty(),
+            "{:?}",
+            world.graph.diagnostics
+        );
+        assert_eq!(world.graph.modules.len(), 2);
+        assert_eq!(world.entry_point(), entry_id);
+        assert!(world.graph.source_revision > revision);
+        assert!(
+            !world.boundary.exists(),
+            "overlay fixtures need no physical directory"
+        );
+        let other = TestWorld::from_body("");
+        assert_ne!(other.entry_point(), world.entry_point());
+    }
+
+    #[test]
+    fn invalid_paths_markers_and_return_contracts_are_rejected() {
+        for path in ["", "../outside.comp", "C:/outside.comp"] {
+            assert!(
+                TestWorld::builder()
+                    .entrypoint(path, body(""))
+                    .build()
+                    .is_err()
+            );
+        }
+        for ty in ["", "Int {} fn injected()", "Int { 1 }"] {
+            assert!(
+                TestWorld::builder()
+                    .entrypoint("main.comp", body("").returns(ty))
+                    .build()
+                    .is_err(),
+                "{ty}"
+            );
+        }
+        for text in ["[[a:x]] [[a:y]]", "[[a:x", "[[a:[[b:x]]]]"] {
+            assert!(
+                TestWorld::builder()
+                    .entrypoint("main.comp", body(text))
+                    .markers()
+                    .build()
+                    .is_err()
+            );
+        }
+        assert!(
+            TestWorld::from_body("let xs = [[1], [2]];")
+                .syntax_errors()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unreferenced_files_do_not_change_the_production_analysis_scope() {
+        let world = TestWorld::builder()
+            .entrypoint("main.cmps", module("fn main() {}"))
+            .file("unreferenced.cmps", "let broken = (")
+            .build()
+            .unwrap();
+        assert!(world.syntax_errors().is_empty());
+        assert_eq!(world.graph.modules.len(), 1);
+    }
+}

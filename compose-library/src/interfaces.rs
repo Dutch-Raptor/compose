@@ -9,7 +9,7 @@ use compose_typeinfo::semantic::DeclaredType as T;
 use compose_typeinfo::{
     CallableSignature, DeclarationError, DeclarationErrorKind, DefinitionKind, EvidenceMode,
     FunctionParameter, GenericParameter, InterfaceImplementation, MethodDefinition, Receiver,
-    SymbolId, TypeDefinition, TypeName,
+    TypeDefinition, TypeName, TypeParameterId,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
@@ -406,22 +406,22 @@ mod tests {
 struct ConversionDeclarations {
     from: TypeName,
     into: TypeName,
-    source: SymbolId,
-    target: SymbolId,
-    from_self: SymbolId,
-    into_self: SymbolId,
-    argument: SymbolId,
+    source: TypeParameterId,
+    target: TypeParameterId,
+    from_self: TypeParameterId,
+    into_self: TypeParameterId,
+    argument: TypeParameterId,
 }
 static CONVERSIONS: LazyLock<ConversionDeclarations> = LazyLock::new(|| ConversionDeclarations {
     from: TypeName::new("From"),
     into: TypeName::new("Into"),
-    source: SymbolId::fresh(),
-    target: SymbolId::fresh(),
-    from_self: SymbolId::fresh(),
-    into_self: SymbolId::fresh(),
-    argument: SymbolId::fresh(),
+    source: TypeParameterId::fresh(),
+    target: TypeParameterId::fresh(),
+    from_self: TypeParameterId::fresh(),
+    into_self: TypeParameterId::fresh(),
+    argument: TypeParameterId::fresh(),
 });
-fn binder(id: SymbolId, name: &str) -> GenericParameter {
+fn binder(id: TypeParameterId, name: &str) -> GenericParameter {
     GenericParameter {
         id,
         name: name.into(),
