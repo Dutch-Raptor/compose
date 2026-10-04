@@ -12,17 +12,29 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+/// Name of the generated function that contains a body fixture.
+///
+/// Later analysis stages may use this name to invoke the fixture. Authored code
+/// must not define an item with this reserved name.
 pub const BODY_FUNCTION: &str = "__compose_snippet";
 
+/// Furthest production pipeline stage a fixture is expected to reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
+    /// Parse source and collect syntax diagnostics.
     Parse,
+    /// Resolve names after parsing succeeds or satisfies a recovery contract.
     Resolve,
+    /// Type-check the resolved program.
     Check,
+    /// Execute a statically valid program.
     Run,
 }
 
 impl Stage {
+    /// Parses the lowercase metadata spelling of a pipeline stage.
+    ///
+    /// Returns `None` for unknown spellings rather than choosing a default.
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "parse" => Some(Self::Parse),
@@ -37,16 +49,26 @@ impl Stage {
 /// Recovery declares the exact errors expected at preceding stages.
 #[derive(Clone, Debug)]
 pub struct AnalysisContract {
+    /// Stage whose result the test or documentation example intends to inspect.
     pub target: Stage,
+    /// Exact diagnostic-code multiset accepted from each preceding stage.
     pub upstream: BTreeMap<Stage, Vec<String>>,
 }
 impl AnalysisContract {
+    /// Requires every stage before `target` to complete without errors.
     pub fn ordinary(target: Stage) -> Self {
         Self {
             target,
             upstream: BTreeMap::new(),
         }
     }
+    /// Permits exactly `codes` at an upstream analysis stage.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `stage` is not before the target, when the target is
+    /// execution, or when an expectation for `stage` already exists. Recovery
+    /// is analysis-only: statically invalid programs are never executed.
     pub fn recovering(
         mut self,
         stage: Stage,
@@ -64,6 +86,10 @@ impl AnalysisContract {
         );
         self
     }
+    /// Returns whether `errors` exactly match the contract for `stage`.
+    ///
+    /// Comparison is order-independent and includes duplicate codes. Uncoded
+    /// diagnostics are represented by the literal `"<uncoded>"`.
     pub fn accepts(&self, stage: Stage, errors: &[SourceDiagnostic]) -> bool {
         let mut actual: Vec<_> = errors
             .iter()
@@ -76,12 +102,21 @@ impl AnalysisContract {
     }
 }
 
+/// Authored source form accepted for a fixture entrypoint.
 #[derive(Clone, Debug)]
 pub enum FixtureSource {
+    /// Complete module source, analysed without generated syntax.
     Module(String),
-    Body { text: String, returns: String },
+    /// Statements/items placed in a generated function with a declared result.
+    Body {
+        /// Statements and local items authored inside the generated function.
+        text: String,
+        /// Compose return-type annotation applied to the generated function.
+        returns: String,
+    },
 }
 
+/// Creates a body fixture with the default Unit (`()`) return contract.
 pub fn body(text: impl Into<String>) -> FixtureSource {
     FixtureSource::Body {
         text: text.into(),
@@ -89,11 +124,20 @@ pub fn body(text: impl Into<String>) -> FixtureSource {
     }
 }
 
+/// Creates a complete module fixture.
 pub fn module(text: impl Into<String>) -> FixtureSource {
     FixtureSource::Module(text.into())
 }
 
 impl FixtureSource {
+    /// Sets the declared return type of a body fixture.
+    ///
+    /// The string must parse as exactly one Compose type; [`TestWorldBuilder::build`]
+    /// rejects invalid contracts.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called on module source, which declares its own functions.
     pub fn returns(mut self, ty: impl Into<String>) -> Self {
         let Self::Body { returns, .. } = &mut self else {
             panic!("a module fixture declares its own return types");
@@ -117,12 +161,18 @@ impl From<String> for FixtureSource {
 /// Bidirectional byte provenance. Expression IDs remain owned by analysis.
 #[derive(Clone, Debug)]
 pub struct SourceMap {
+    /// Source text supplied by the fixture author.
     pub authored: Source,
+    /// Module source consumed by production analysis.
     pub generated: Source,
     body_range: Option<std::ops::Range<usize>>,
 }
 
 impl SourceMap {
+    /// Maps an authored span into generated analysis coordinates.
+    ///
+    /// Returns `None` for a different file, a detached span, or an invalid UTF-8
+    /// byte range. Module fixtures map identically.
     pub fn generated_span(&self, span: Span) -> Option<Span> {
         if span.id()? != self.authored.id() {
             return None;
@@ -136,6 +186,9 @@ impl SourceMap {
         ))
     }
 
+    /// Maps a generated span wholly contained in authored text back to the fixture.
+    ///
+    /// Generated wrapper syntax deliberately has no authored span.
     pub fn authored_span(&self, span: Span) -> Option<Span> {
         if span.id()? != self.generated.id() {
             return None;
@@ -148,6 +201,10 @@ impl SourceMap {
         Some(Span::fake(self.authored.id(), start..end))
     }
 
+    /// Translates an authored parser diagnostic into generated coordinates.
+    ///
+    /// All labels, traces, fix display spans, and patch byte offsets are moved
+    /// together so downstream stages see one internally consistent diagnostic.
     pub fn generated_diagnostic(&self, mut diagnostic: SourceDiagnostic) -> SourceDiagnostic {
         let offset = self.body_range.as_ref().map_or(0, |r| r.start);
         let map = |span: Span| self.generated_span(span).unwrap_or(span);
@@ -196,10 +253,18 @@ impl SourceMap {
     }
 }
 
+/// Isolated, in-memory implementation of [`World`] for source-based tests.
+///
+/// The world builds a production [`ModuleGraph`] from overlays beneath a unique
+/// project boundary. Its analysis sources may contain a generated body wrapper;
+/// use [`TestWorld::authored_world`] when rendering diagnostics to users.
 #[derive(Clone, Debug)]
 pub struct TestWorld {
+    /// Production module graph reachable from the fixture entrypoint.
     pub graph: ModuleGraph,
+    /// Library registrations visible during analysis and execution.
     pub library: Library,
+    /// Diagnostic policy returned through the [`World`] implementation.
     pub policy: DiagnosticPolicy,
     boundary: PathBuf,
     entry: PathBuf,
@@ -213,6 +278,10 @@ pub struct TestWorld {
     marked: bool,
 }
 
+/// Builder for an isolated [`TestWorld`].
+///
+/// Exactly one entrypoint is required. Additional files are always complete
+/// module source; only the entrypoint may be a body fixture.
 #[derive(Debug, Default)]
 pub struct TestWorldBuilder {
     entry: Option<(String, FixtureSource)>,
@@ -224,11 +293,22 @@ pub struct TestWorldBuilder {
 }
 
 impl TestWorldBuilder {
+    /// Defines the fixture entrypoint and its source context.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an entrypoint was already configured.
     pub fn entrypoint(mut self, path: impl Into<String>, source: impl Into<FixtureSource>) -> Self {
         assert!(self.entry.is_none(), "duplicate fixture entrypoint");
         self.entry = Some((path.into(), source.into()));
         self
     }
+    /// Adds an auxiliary module file.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the exact path was already added. Normalized path collisions
+    /// are reported by [`Self::build`].
     pub fn file(mut self, path: impl Into<String>, text: impl Into<String>) -> Self {
         let path = path.into();
         assert!(
@@ -237,23 +317,35 @@ impl TestWorldBuilder {
         );
         self
     }
+    /// Replaces the default language library used by the fixture.
     pub fn library(mut self, library: Library) -> Self {
         self.library = library;
         self
     }
+    /// Supplies deterministic bytes consumed by [`World::read`].
     pub fn input(mut self, input: impl Into<Vec<u8>>) -> Self {
         self.input = input.into();
         self
     }
+    /// Enables `[[name:source]]` markers and removes marker syntax from source.
+    ///
+    /// Marker spans can be retrieved with [`TestWorld::marker`].
     pub fn markers(mut self) -> Self {
         self.marked = true;
         self
     }
+    /// Sets the diagnostic policy exposed to production analysis.
     pub fn policy(mut self, policy: DiagnosticPolicy) -> Self {
         self.policy = policy;
         self
     }
 
+    /// Builds the isolated project, generated source maps, and module graph.
+    ///
+    /// Returns an error for missing/duplicate entrypoints, unsafe or colliding
+    /// relative paths, malformed markers, invalid body return types, or source
+    /// loading failures. Invalid Compose program text remains a successful
+    /// fixture build and is reported later as a language diagnostic.
     pub fn build(self) -> std::io::Result<TestWorld> {
         let (entry_name, entry_source) = self
             .entry
@@ -328,7 +420,8 @@ impl TestWorldBuilder {
                 }
                 let prefix = format!("fn {BODY_FUNCTION}() -> {returns} {{\n");
                 let range = prefix.len()..prefix.len() + text.len();
-                // The extra newline protects the closing brace from a final line comment.
+                // Compose's parser treats a final line comment as extending to the
+                // newline, so the separator prevents it from consuming our wrapper.
                 (
                     format!("{prefix}{text}\n}}\nfn main() {{ {BODY_FUNCTION}(); }}"),
                     Some(range),
@@ -374,39 +467,67 @@ impl TestWorldBuilder {
 }
 
 impl TestWorld {
+    /// Starts a fixture builder with the default library and diagnostic policy.
     pub fn builder() -> TestWorldBuilder {
         TestWorldBuilder::default()
     }
+    /// Builds a Unit-returning body fixture at `main.comp`.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the harness cannot construct its fixed valid configuration;
+    /// syntax errors in `text` are retained as diagnostics.
     pub fn from_body(text: &str) -> Self {
         Self::builder()
             .entrypoint("main.comp", body(text))
             .build()
             .expect("valid fixture")
     }
+    /// Creates an empty body fixture.
     pub fn new() -> Self {
         Self::from_body("")
     }
+    /// Returns whether the entrypoint was supplied as a body fixture.
     pub fn is_body(&self) -> bool {
         self.body
     }
+    /// Returns the generated entrypoint consumed by production analysis.
+    ///
+    /// For a body fixture this includes its function and `main` wrappers.
     pub fn entrypoint_src(&self) -> Source {
         self.maps[&self.entry_point()].generated.clone()
     }
+    /// Returns authored text for `id`, without any generated wrapper.
     pub fn authored_source(&self, id: FileId) -> FileResult<Source> {
         self.maps
             .get(&id)
             .map(|m| m.authored.clone())
             .ok_or_else(|| FileError::NotFound(id.path().0.clone()))
     }
+    /// Returns the authored/generated provenance map for `id`.
     pub fn source_map(&self, id: FileId) -> Option<&SourceMap> {
         self.maps.get(&id)
     }
+    /// Returns a named marker span in authored coordinates.
+    ///
+    /// # Panics
+    ///
+    /// Panics if markers were not enabled or `(file, name)` does not exist.
     pub fn marker(&self, file: &str, name: &str) -> Span {
         self.markers[&(file.to_owned(), name.to_owned())]
     }
+    /// Returns all bytes written by the program as UTF-8 text.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a runtime writer emitted invalid UTF-8.
     pub fn stdout(&self) -> String {
         String::from_utf8(self.output.lock().expect("output lock").clone()).expect("UTF-8 output")
     }
+    /// Collects syntax errors for reachable modules in generated coordinates.
+    ///
+    /// Body fragments are parsed independently before their wrapper is parsed so
+    /// an unmatched delimiter cannot be repaired by generated closing syntax.
     pub fn syntax_errors(&self) -> Vec<SourceDiagnostic> {
         let mut errors = self.fragment_errors.clone();
         for error in self
@@ -441,6 +562,7 @@ impl TestWorld {
         }
         errors
     }
+    /// Collects syntax warnings for every reachable generated module.
     pub fn syntax_warnings(&self) -> Vec<SourceDiagnostic> {
         self.maps
             .values()
@@ -458,12 +580,18 @@ impl TestWorld {
             })
             .collect()
     }
+    /// Maps a span from generated analysis coordinates to authored coordinates.
     pub fn authored_span(&self, span: Span) -> Option<Span> {
         self.source_map(span.id()?)?.authored_span(span)
     }
+    /// Maps a span from authored coordinates to generated analysis coordinates.
     pub fn generated_span(&self, span: Span) -> Option<Span> {
         self.source_map(span.id()?)?.generated_span(span)
     }
+    /// Rewrites a production diagnostic for display against authored source.
+    ///
+    /// Spans and edits that cross generated wrapper syntax are detached rather
+    /// than clamped to unrelated authored text. A note records that provenance.
     pub fn map_diagnostic(&self, mut diagnostic: SourceDiagnostic) -> SourceDiagnostic {
         let map_span = |span: Span| {
             self.source_map(span.id()?)
@@ -552,6 +680,10 @@ impl TestWorld {
         }
         diagnostic
     }
+    /// Returns a read-only world view backed by authored rather than generated text.
+    ///
+    /// Use this view only for diagnostic rendering; production analysis must use
+    /// `self` so its spans agree with the generated module graph.
     pub fn authored_world(&self) -> AuthoredWorld<'_> {
         AuthoredWorld(self)
     }
@@ -689,6 +821,8 @@ impl World for AuthoredWorld<'_> {
 fn strip_markers(
     input: &str,
 ) -> std::io::Result<(String, BTreeMap<String, std::ops::Range<usize>>)> {
+    // Markers are removed in one left-to-right pass. Recording offsets after
+    // appending `before` makes every range refer to the returned, authored text.
     let mut text = String::new();
     let mut remaining = input;
     let mut markers = BTreeMap::new();

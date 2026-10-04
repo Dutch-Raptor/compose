@@ -1,6 +1,10 @@
 use compose_test_support::{AnalysisContract, Stage};
 use std::collections::VecDeque;
 
+/// Parsed metadata attached to a fenced Markdown block.
+///
+/// The parser validates combinations that would make fixture ownership or
+/// expectations ambiguous, so consumers may treat these fields as one contract.
 #[derive(Clone, Debug)]
 pub(crate) struct BlockHeader {
     pub example: Option<String>,
@@ -15,6 +19,10 @@ pub(crate) struct BlockHeader {
     pub stdout: bool,
 }
 
+/// Parses and validates the token language used in fenced-block info strings.
+///
+/// Returns an error for duplicate options, invalid source-context combinations,
+/// incomplete recovery contracts, or unexpected tokens.
 pub(crate) fn parse_block_header(header: &str) -> Result<BlockHeader, String> {
     let mut tokens = tokenize(header);
     let mut lang = None;
@@ -183,7 +191,9 @@ fn tokenize(header: &str) -> VecDeque<String> {
     header
         .split_whitespace()
         .flat_map(|chunk| {
-            // tokenize parentheses and commas too
+            // Whitespace alone is insufficient because metadata commonly writes
+            // lists without spaces (`error(E0001,E0002)`). Keep punctuation as
+            // tokens so the validator does not need to know original spacing.
             let mut tokens = Vec::new();
             let mut buf = String::new();
             for ch in chunk.chars() {

@@ -24,6 +24,7 @@ mod snippets;
 pub use compose_test_support::TestWorld;
 pub use compose_test_support::{AnalysisContract, Stage, body, module};
 
+/// Renders fixture diagnostics against authored source on standard output.
 pub fn print_diagnostics(
     world: &TestWorld,
     errors: &[SourceDiagnostic],
@@ -40,16 +41,24 @@ pub fn print_diagnostics(
     .expect("failed to print diagnostics");
 }
 
+/// Result of analysing or executing a source fixture.
 pub struct TestResult {
+    /// Stage requested by the caller.
     pub target: Stage,
+    /// Last stage completed under the fixture's analysis contract.
     pub reached: Stage,
+    /// Authored-coordinate errors captured after each attempted stage.
     pub stages: Vec<(Stage, Vec<SourceDiagnostic>)>,
+    /// Runtime value, or errors from the last reached stage.
     pub value: SourceResult<Value>,
+    /// Deduplicated warnings accumulated across all reached stages.
     pub warnings: EcoVec<SourceDiagnostic>,
+    /// World that owns sources, captured I/O, and diagnostic provenance.
     pub world: TestWorld,
 }
 
 impl TestResult {
+    /// Asserts that the target stage was reached without errors and returns `self`.
     #[track_caller]
     pub fn assert_no_errors(self) -> Self {
         assert_eq!(
@@ -68,6 +77,7 @@ impl TestResult {
         self
     }
 
+    /// Returns errors from the last reached stage, if any.
     pub fn errors(&self) -> &[SourceDiagnostic] {
         match &self.value {
             Ok(_) => &[],
@@ -75,10 +85,12 @@ impl TestResult {
         }
     }
 
+    /// Returns warnings accumulated across the reached stages.
     pub fn warnings(&self) -> &[SourceDiagnostic] {
         &self.warnings
     }
 
+    /// Asserts that analysis and execution emitted no warnings and returns `self`.
     #[track_caller]
     pub fn assert_no_warnings(self) -> Self {
         if !self.warnings.is_empty() {
@@ -88,6 +100,10 @@ impl TestResult {
         self
     }
 
+    /// Asserts an order-independent, exact multiset of diagnostic codes.
+    ///
+    /// The target stage must have been reached; this prevents an upstream error
+    /// from accidentally satisfying a downstream assertion.
     #[track_caller]
     pub fn assert_errors(self, expected_errors: &[&ErrorCode]) -> Self {
         assert_eq!(
@@ -114,6 +130,7 @@ impl TestResult {
         self
     }
 
+    /// Asserts an order-independent, exact multiset of warning codes.
     #[track_caller]
     pub fn assert_warnings(self, expected_warnings: &[&ErrorCode]) -> Self {
         let mut expected: Vec<_> = expected_warnings.iter().map(|e| e.code).collect();
@@ -134,15 +151,18 @@ impl TestResult {
         self
     }
 
+    /// Returns the successful value or panics with the captured diagnostics.
     pub fn get_value(self) -> Value {
         self.value.expect("code failed to evaluate")
     }
 
+    /// Clones all captured warnings.
     #[allow(unused)]
     pub fn get_warnings(&self) -> EcoVec<SourceDiagnostic> {
         self.warnings.clone()
     }
 
+    /// Clones all captured errors, returning an empty vector on success.
     #[allow(unused)]
     pub fn get_errors(&self) -> EcoVec<SourceDiagnostic> {
         match &self.value {
@@ -151,11 +171,13 @@ impl TestResult {
         }
     }
 
+    /// Asserts the exact UTF-8 text written by the fixture.
     pub fn assert_stdout(&self, expected: &str) {
         let stdout = self.world.stdout();
         assert_eq!(stdout, expected);
     }
 
+    /// Asserts that captured UTF-8 output satisfies `predicate`.
     pub fn assert_stdout_predicate(&self, predicate: impl FnOnce(&str) -> bool) {
         let stdout = self.world.stdout();
         assert!(predicate(&stdout));
@@ -240,11 +262,13 @@ pub fn analyse_fixture(world: TestWorld, contract: AnalysisContract) -> TestResu
 }
 
 #[must_use]
+/// Executes a fixture under the ordinary no-upstream-errors contract.
 pub fn eval_fixture(world: TestWorld) -> TestResult {
     analyse_fixture(world, AnalysisContract::ordinary(Stage::Run))
 }
 
 #[must_use]
+/// Analyses a Unit-returning body snippet through `stage` without executing it.
 pub fn analyse_code(code: &str, stage: Stage) -> TestResult {
     analyse_fixture(
         TestWorld::from_body(code),
@@ -253,11 +277,16 @@ pub fn analyse_code(code: &str, stage: Stage) -> TestResult {
 }
 
 #[must_use]
+/// Executes an independent Unit-returning body snippet.
 pub fn eval_code(code: &str) -> TestResult {
     eval_fixture(TestWorld::from_body(code))
 }
 
 #[must_use]
+/// Executes a body snippet whose generated function declares `returns`.
+///
+/// The returned [`TestResult`] contains a harness error only if `returns` is not
+/// exactly one valid Compose type; language errors in `code` remain diagnostics.
 pub fn eval_value(code: &str, returns: &str) -> TestResult {
     eval_fixture(
         TestWorld::builder()
@@ -268,6 +297,7 @@ pub fn eval_value(code: &str, returns: &str) -> TestResult {
 }
 
 #[track_caller]
+/// Executes a Unit-returning body and returns its value after asserting success.
 pub fn assert_eval(code: &str) -> Value {
     eval_code(code)
         .assert_no_warnings()
@@ -276,6 +306,7 @@ pub fn assert_eval(code: &str) -> Value {
 }
 
 #[track_caller]
+/// Executes a typed body and returns its value after asserting clean success.
 pub fn assert_eval_value(code: &str, returns: &str) -> Value {
     eval_value(code, returns)
         .assert_no_warnings()

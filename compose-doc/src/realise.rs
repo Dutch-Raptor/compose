@@ -4,6 +4,7 @@ use compose_library::diag::SourceDiagnostic;
 use compose_test_support::{AnalysisContract, Stage};
 
 #[derive(Clone, Debug)]
+/// Complete fixture definition shared by eager rendering and generated doctests.
 pub(crate) struct FixtureDefinition {
     pub entrypoint: String,
     pub text: String,
@@ -13,6 +14,7 @@ pub(crate) struct FixtureDefinition {
     pub contract: AnalysisContract,
 }
 impl FixtureDefinition {
+    /// Creates a definition from one entry fence and its validated metadata.
     pub(crate) fn new(text: &str, meta: &BlockHeader) -> Self {
         Self {
             entrypoint: meta
@@ -26,6 +28,10 @@ impl FixtureDefinition {
             contract: meta.contract.clone(),
         }
     }
+    /// Runs the fixture to its requested stage and captures authored diagnostics.
+    ///
+    /// Builder/configuration failures are returned separately from Compose
+    /// diagnostics, which remain inside [`EvalResult`].
     pub(crate) fn evaluate(&self) -> Result<EvalResult, String> {
         let source = if self.module {
             module(&self.text)
@@ -50,6 +56,7 @@ impl FixtureDefinition {
 }
 
 #[derive(Debug, Clone)]
+/// Evaluation data consumed by Markdown validation and rendering.
 pub(crate) struct EvalResult {
     pub world: TestWorld,
     pub stdout: String,

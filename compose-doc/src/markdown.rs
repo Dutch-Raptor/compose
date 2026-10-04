@@ -8,7 +8,9 @@ use std::cmp::PartialEq;
 use std::collections::BTreeMap;
 use std::iter::Peekable;
 
+/// Controls diagnostic rendering and validation during Markdown transformation.
 pub struct Config {
+    /// Whether generated diagnostics contain terminal colour escapes.
     pub diag_mode: DiagMode,
     /// How to handle unexpected warnings and errors in code blocks
     pub code_block_error_mode: ErrorHandlingMode,
@@ -16,14 +18,19 @@ pub struct Config {
     pub output_block_error_mode: ErrorHandlingMode,
 }
 
+/// Policy for diagnostics associated with a Markdown code or output block.
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
 pub enum ErrorHandlingMode {
+    /// Generate Rust assertions for later execution as doctests.
     EmitAsTests,
+    /// Validate expectations immediately and fail the transformation on mismatch.
     Error,
+    /// Preserve the block without validating diagnostic expectations.
     Ignore,
 }
 
 impl Config {
+    /// Creates strict configuration with ANSI-coloured diagnostic output.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -33,24 +40,28 @@ impl Config {
         }
     }
 
+    /// Enables ANSI colour escapes in generated diagnostics.
     #[must_use]
     pub const fn with_ansi(mut self) -> Self {
         self.diag_mode = DiagMode::Ansi;
         self
     }
 
+    /// Disables colour escapes for stable plain-text output.
     #[must_use]
     pub const fn with_no_color(mut self) -> Self {
         self.diag_mode = DiagMode::NoColor;
         self
     }
 
+    /// Sets how unexpected or missing code-block diagnostics are handled.
     #[must_use]
     pub const fn with_code_block_error_mode(mut self, mode: ErrorHandlingMode) -> Self {
         self.code_block_error_mode = mode;
         self
     }
 
+    /// Sets how unexpected or missing output-block diagnostics are handled.
     #[must_use]
     pub const fn with_output_block_error_mode(mut self, mode: ErrorHandlingMode) -> Self {
         self.output_block_error_mode = mode;
@@ -64,11 +75,15 @@ impl Default for Config {
     }
 }
 
+/// Colour mode used when rendering diagnostics into output blocks.
 pub enum DiagMode {
+    /// Include ANSI terminal colour escapes.
     Ansi,
+    /// Render stable plain text.
     NoColor,
 }
 
+/// Intermediate representation of Markdown events and evaluated special blocks.
 pub struct Ir<'a> {
     events: Vec<DocIr<'a>>,
 }
@@ -105,6 +120,7 @@ enum DocIr<'a> {
     Other(Vec<Event<'a>>),
 }
 
+/// Evaluated Compose fence retained until its associated output blocks are known.
 pub struct ComposeBlock {
     display: String,
     line: usize,
@@ -115,13 +131,19 @@ pub struct ComposeBlock {
     auxiliary: bool,
 }
 
+/// Expectations contributed by one output block.
 pub struct OutputBlockDiags {
+    /// Error codes the output block renders or asserts.
     pub errors: Vec<&'static ErrorCode>,
+    /// Warning codes the output block renders or asserts.
     pub warnings: Vec<&'static ErrorCode>,
+    /// One-based Markdown line used when reporting an expectation failure.
     pub line_number: usize,
+    /// Captured standard output when the block requested it.
     pub stdout: Option<String>,
 }
 
+/// Rendered contents of an output fence.
 pub struct OutputBlock {
     contents: String,
 }
@@ -240,6 +262,8 @@ pub fn transform_markdown(input: &str, config: &Config) -> Result<String, Error>
 }
 
 fn collect_example_groups(input: &str) -> Result<BTreeMap<String, FixtureDefinition>, Error> {
+    // Group collection is a separate pass because auxiliary files may appear
+    // after their entrypoint. Evaluation must always see the complete fixture.
     let starts: Vec<_> = line_starts(input, 0).collect();
     let mut parser = Parser::new_ext(input, Options::all())
         .into_offset_iter()
@@ -319,6 +343,8 @@ fn rewrite_code_blocks<'a>(
                             FixtureDefinition::new(&raw, &meta)
                         };
                         let eval = if let Some(name) = &meta.example {
+                            // Each named fixture executes once even though every
+                            // source fence is emitted at its original location.
                             if let Some(eval) = evaluations.get(name) {
                                 eval.clone()
                             } else {
@@ -456,7 +482,9 @@ fn rewrite_code_blocks<'a>(
     Ok(events)
 }
 
-/// returns (expected_errors, expected_warnings)
+/// Resolves error and warning names, returning them in that order.
+///
+/// Unknown names are rejected instead of being deferred to evaluation.
 pub(crate) fn parse_expected_errors_and_warnings(
     meta: &BlockHeader,
 ) -> Result<(Vec<&ErrorCode>, Vec<&ErrorCode>), String> {
@@ -542,6 +570,8 @@ fn verify_warnings_and_errors(
     expected_errors: &[&ErrorCode],
     expected_warnings: &[&ErrorCode],
 ) -> Result<(), String> {
+    // Check the reached stage before code equality: an upstream diagnostic may
+    // use the same registered code as the target layer but proves less.
     if eval_result.reached != eval_result.target {
         return Err(format!(
             "unexpected {:?} failure before {:?}: {}",
@@ -597,6 +627,8 @@ fn code_block_as_rust_test(
     meta: &BlockHeader,
     line: usize,
 ) -> Result<String, Error> {
+    // Generate through the same FixtureDefinition used by eager rendering. This
+    // keeps doctest source contexts, recovery, and auxiliary files in lockstep.
     let (expected_errors, expected_warnings) = parse_expected_errors_and_warnings(meta).at(line)?;
 
     let mut code = String::new();
@@ -647,7 +679,10 @@ fn code_block_as_rust_test(
     Ok(code)
 }
 
-/// Parses a code block into a display and raw code
+/// Splits a code fence into visible text and executable raw source.
+///
+/// Lines whose first non-whitespace characters are `# ` are omitted from display
+/// after removing that prefix, but retain their indentation in raw source.
 fn parse_code_block(parser: &mut Peekable<OffsetIter<'_>>) -> (String /*display*/, String /*raw*/) {
     let mut display = String::new();
     let mut raw = String::new();
@@ -690,6 +725,8 @@ fn parse_output_block(
     line: usize,
     config: &Config,
 ) -> Result<(OutputBlock, OutputBlockDiags), Error> {
+    // Existing fence contents are generated output and never input. Re-rendering
+    // therefore stays idempotent and cannot preserve stale diagnostics.
     let mut content = String::new();
 
     while let Some((Event::Text(_), _)) = parser.peek() {

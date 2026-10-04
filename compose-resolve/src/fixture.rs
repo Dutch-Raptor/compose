@@ -5,14 +5,26 @@ use compose_test_support::{AnalysisContract, Stage, TestWorld};
 
 /// Reports retain canonical spans and IDs; use the world's source map for assertions.
 pub struct ResolvedFixture {
+    /// Last pipeline stage that completed under the supplied contract.
     pub reached: Stage,
+    /// Error snapshot produced by each stage that was attempted.
     pub stages: Vec<(Stage, Vec<SourceDiagnostic>)>,
+    /// Errors produced by the most recently reached stage.
     pub errors: Vec<SourceDiagnostic>,
+    /// Accumulated parser and resolver warnings.
     pub warnings: Vec<SourceDiagnostic>,
+    /// Stable expression identities shared with the resolution report.
     pub expression_ids: ExprIdTable,
+    /// Partial or complete resolver output when resolution was attempted.
     pub report: Option<ResolutionResult>,
 }
 
+/// Runs parsing and, when allowed by `contract`, production name resolution.
+///
+/// The function stops before resolution when parse diagnostics do not exactly
+/// satisfy the contract. Resolution still returns its partial report for explicit
+/// recovery tests. Unresolved-symbol records are materialized as `E0011`
+/// diagnostics so every failure participates in the same stage contract.
 pub fn resolve_fixture(world: &TestWorld, contract: &AnalysisContract) -> ResolvedFixture {
     assert!(
         contract.target != Stage::Run || contract.upstream.is_empty(),

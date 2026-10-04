@@ -4,19 +4,29 @@ use compose_library::diag::{FileResult, SourceDiagnostic};
 use compose_resolve::fixture::{ResolvedFixture, resolve_fixture};
 use compose_test_support::{AnalysisContract, Stage, TestWorld};
 
+/// Result of running the source fixture through type checking.
 pub struct CheckedFixture {
+    /// Parser/resolver result, updated with the checker stage when reached.
     pub frontend: ResolvedFixture,
+    /// Partial or complete checker report when checking was attempted.
     pub report: Option<FileCheckResult>,
 }
 impl CheckedFixture {
+    /// Returns the last stage completed under the analysis contract.
     pub fn reached(&self) -> Stage {
         self.frontend.reached
     }
+    /// Returns errors from the most recently reached stage.
     pub fn errors(&self) -> &[SourceDiagnostic] {
         &self.frontend.errors
     }
 }
 
+/// Runs production checking after the fixture satisfies preceding-stage contracts.
+///
+/// Earlier diagnostics retained by the production checker are filtered from the
+/// checker stage snapshot, while genuinely new type errors remain. This lets
+/// recovery tests distinguish an accepted upstream failure from a downstream one.
 pub fn check_fixture(world: &TestWorld, contract: &AnalysisContract) -> FileResult<CheckedFixture> {
     let mut frontend = resolve_fixture(world, contract);
     if contract.target <= Stage::Resolve
