@@ -404,12 +404,16 @@ impl TypeResolver {
         // Discovery chooses declarations, not an overload for each applied argument.
         // The instantiated signature submits the complete applied obligation.
         let actual = self.head(actual);
-        matches!(&actual, Ty::App(name, _) if name == interface)
-            || self.bounds.iter().any(|(ty, applied, _)| self.head(ty) == actual && matches!(applied, Ty::App(name, _) if name == interface))
-            || self.implementations.iter().any(|implementation| {
+        let is_interface_value = matches!(&actual, Ty::App(name, _) if name == interface);
+        let has_declared_bound = self.bounds.iter().any(|(subject, applied, _)| {
+            self.head(subject) == actual && matches!(applied, Ty::App(name, _) if name == interface)
+        });
+        let has_matching_implementation = self.implementations.iter().any(|implementation| {
                 matches!(&implementation.interface, crate::DeclaredType::App(name, _) if name == interface)
                     && self.matches_template(&implementation.target, &actual, &mut BTreeMap::new())
-            })
+            });
+
+        is_interface_value || has_declared_bound || has_matching_implementation
     }
 
     pub(crate) fn declares_interface(
@@ -418,10 +422,11 @@ impl TypeResolver {
         interface: &compose_typeinfo::TypeName,
     ) -> bool {
         let actual = self.head(actual);
-        matches!(&actual,Ty::App(name,_) if name == interface)
-            || self.bounds.iter().any(|(ty, applied, _)| {
-                self.head(ty) == actual && matches!(applied,Ty::App(name,_) if name == interface)
-            })
+        let is_interface_value = matches!(&actual, Ty::App(name, _) if name == interface);
+        let has_declared_bound = self.bounds.iter().any(|(subject, applied, _)| {
+            self.head(subject) == actual && matches!(applied, Ty::App(name, _) if name == interface)
+        });
+        is_interface_value || has_declared_bound
     }
 
     pub(crate) fn known_interface(

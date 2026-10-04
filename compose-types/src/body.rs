@@ -729,6 +729,125 @@ impl<'a, 'b> Body<'a, 'b> {
         self.obligations[id].complete = true;
     }
 
+    fn method_candidates(&self, name: &str, receiver: &Ty, access: Span) -> Vec<FunctionId> {
+        let candidates: Vec<_> = self
+            .file
+            .library_members
+            .iter()
+            .filter(|member| {
+                member.name == name
+                    && member.receiver != compose_typeinfo::Receiver::Associated
+                    && self.method_owner_applies(&member.owner, receiver, access)
+            })
+            .map(|member| member.symbol)
+            .collect();
+
+        let inherent: Vec<_> = candidates
+            .iter()
+            .copied()
+            .filter(|symbol| !self.method_is_interface_member(*symbol))
+            .collect();
+        if inherent.is_empty() {
+            candidates
+        } else {
+            inherent
+        }
+    }
+
+    fn method_owner_applies(
+        &self,
+        owner: &crate::DeclaredType,
+        receiver: &Ty,
+        access: Span,
+    ) -> bool {
+        match (owner, receiver) {
+            (crate::DeclaredType::App(identity, _), _)
+                if self.file.interfaces.contains(identity) =>
+            {
+                let visible = self.solver.declares_interface(receiver, identity)
+                    || self.file.interface_visible(identity, access);
+                visible && self.solver.supports_interface(receiver, identity)
+            }
+            (crate::DeclaredType::App(owner, _), Ty::App(receiver, _)) => owner == receiver,
+            (crate::DeclaredType::Str, Ty::Str)
+            | (crate::DeclaredType::Int, Ty::Int)
+            | (crate::DeclaredType::Bool, Ty::Bool) => true,
+            _ => false,
+        }
+    }
+
+    fn method_is_interface_member(&self, symbol: FunctionId) -> bool {
+        self.file
+            .library_members
+            .iter()
+            .find(|member| member.symbol == symbol)
+            .is_some_and(|member| {
+                matches!(
+                    &member.owner,
+                    crate::DeclaredType::App(identity, _)
+                        if self.file.interfaces.contains(identity)
+                )
+            })
+    }
+
+    fn interface_evidence_mode(
+        &self,
+        symbol: FunctionId,
+        identity: &compose_typeinfo::TypeName,
+    ) -> compose_typeinfo::EvidenceMode {
+        self.file.signatures[&symbol]
+            .bounds
+            .iter()
+            .find_map(|(subject, interface, mode)| {
+                let subject_is_self = matches!(
+                    subject,
+                    crate::DeclaredType::Param(parameter)
+                        if self.file.interface_self.get(identity) == Some(parameter)
+                );
+                let bound_is_owner = matches!(
+                    interface,
+                    crate::DeclaredType::App(name, _) if name == identity
+                );
+                (subject_is_self && bound_is_owner).then_some(*mode)
+            })
+            .unwrap_or(compose_typeinfo::EvidenceMode::Dynamic)
+    }
+
+    fn method_type_arguments(
+        &self,
+        symbol: FunctionId,
+        receiver: &Ty,
+    ) -> BTreeMap<TypeParameterId, Ty> {
+        let Some(member) = self
+            .file
+            .library_members
+            .iter()
+            .find(|member| member.symbol == symbol)
+        else {
+            return BTreeMap::new();
+        };
+        let crate::DeclaredType::App(identity, parameters) = &member.owner else {
+            return BTreeMap::new();
+        };
+        if !self.file.interfaces.contains(identity) {
+            return BTreeMap::new();
+        }
+
+        let mode = self.interface_evidence_mode(symbol, identity);
+        let Some(Ty::App(_, arguments)) = self.solver.known_interface(receiver, identity, mode)
+        else {
+            return BTreeMap::new();
+        };
+        parameters
+            .iter()
+            .zip(arguments)
+            .filter_map(|(parameter, argument)| match parameter {
+                crate::DeclaredType::Param(id) => Some((*id, argument)),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn resolve_member_obligation(&mut self, id: usize) {
         let head = self.solver.head(&self.obligations[id].receiver);
         match head {
@@ -807,36 +926,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
                 MemberObligationKind::Method => {
                     let name = self.obligations[id].name.clone();
-                    let mut candidates: Vec<_> = self
-                        .file
-                        .library_members
-                        .iter()
-                        .filter(|member| {
-                            member.name == name
-                                && member.receiver != compose_typeinfo::Receiver::Associated
-                                && match (&member.owner, &head) {
-                                    (crate::DeclaredType::App(a, _), _)
-                                        if self.file.interfaces.contains(a) =>
-                                    {
-                                        (self.solver.declares_interface(&head, a)
-                                            || self
-                                                .file
-                                                .interface_visible(a, self.obligations[id].access))
-                                            && self.solver.supports_interface(&head, a)
-                                    }
-                                    (crate::DeclaredType::App(a, _), Ty::App(b, _)) => a == b,
-                                    (crate::DeclaredType::Str, Ty::Str) => true,
-                                    (crate::DeclaredType::Int, Ty::Int) => true,
-                                    (crate::DeclaredType::Bool, Ty::Bool) => true,
-                                    _ => false,
-                                }
-                        })
-                        .map(|member| member.symbol)
-                        .collect();
-                    let inherent: Vec<_> = candidates.iter().copied().filter(|symbol| self.file.library_members.iter().find(|member| member.symbol == *symbol).is_some_and(|member| !matches!(&member.owner, crate::DeclaredType::App(name,_) if self.file.interfaces.contains(name)))).collect();
-                    if !inherent.is_empty() {
-                        candidates = inherent;
-                    }
+                    let candidates =
+                        self.method_candidates(&name, &head, self.obligations[id].access);
                     let [symbol] = candidates.as_slice() else {
                         let span = self.obligations[id].member;
                         self.fail_obligation(
@@ -852,37 +943,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         .insert(self.file.id(access), symbol.symbol());
                     self.file
                         .check_member_access(*symbol, self.obligations[id].member);
-                    let preset = self
-                        .file
-                        .library_members
-                        .iter()
-                        .find(|member| member.symbol == *symbol)
-                        .and_then(|member| match &member.owner {
-                            crate::DeclaredType::App(identity, parameters)
-                                if self.file.interfaces.contains(identity) =>
-                            {
-                                self.solver
-                                    .known_interface(&head, identity, self.file.signatures[symbol].bounds.iter().find_map(|(subject,interface,mode)| (matches!(subject,crate::DeclaredType::Param(parameter) if self.file.interface_self.get(identity) == Some(parameter)) && matches!(interface,crate::DeclaredType::App(name,_) if name == identity)).then_some(*mode)).unwrap_or(compose_typeinfo::EvidenceMode::Dynamic))
-                                    .and_then(|interface| match interface {
-                                        Ty::App(_, arguments) => Some(
-                                            parameters
-                                                .iter()
-                                                .zip(arguments)
-                                                .filter_map(|(parameter, argument)| match parameter
-                                                {
-                                                    crate::DeclaredType::Param(id) => {
-                                                        Some((*id, argument))
-                                                    }
-                                                    _ => None,
-                                                })
-                                                .collect(),
-                                        ),
-                                        _ => None,
-                                    })
-                            }
-                            _ => None,
-                        })
-                        .unwrap_or_default();
+                    let preset = self.method_type_arguments(*symbol, &head);
                     let Ty::Fn(parameters, result) = self.file.signatures[symbol].instantiate_with(
                         &mut self.solver,
                         &self.file.origin(access, OriginKind::Definition),
@@ -1045,8 +1106,18 @@ impl<'a, 'b> Body<'a, 'b> {
                         .map(crate::DeclaredType::Param)
                 })
         };
-        if qualifier.as_ref().is_some_and(|ty| !matches!(ty,crate::DeclaredType::App(identity,_) if self.file.interfaces.contains(identity))) {
-            return Completion::Value(self.error(path.target().span(), "qualified implementation path requires an interface after `as`"));
+        let qualifier_is_interface = qualifier.as_ref().is_none_or(|ty| {
+            matches!(
+                ty,
+                crate::DeclaredType::App(identity, _)
+                    if self.file.interfaces.contains(identity)
+            )
+        });
+        if !qualifier_is_interface {
+            return Completion::Value(self.error(
+                path.target().span(),
+                "qualified implementation path requires an interface after `as`",
+            ));
         }
         let mut members: Vec<_> = self
             .file
@@ -1081,9 +1152,11 @@ impl<'a, 'b> Body<'a, 'b> {
             })
             .map(|member| member.symbol)
             .collect();
-        let inherent: Vec<_> = members.iter().copied().filter(|symbol| {
-            self.file.library_members.iter().find(|m| m.symbol == *symbol).is_some_and(|m| !matches!(&m.owner, crate::DeclaredType::App(name, _) if self.file.interfaces.contains(name)))
-        }).collect();
+        let inherent: Vec<_> = members
+            .iter()
+            .copied()
+            .filter(|symbol| !self.method_is_interface_member(*symbol))
+            .collect();
         if !inherent.is_empty() {
             members = inherent;
         }
