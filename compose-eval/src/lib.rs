@@ -149,14 +149,21 @@ impl Eval for ast::Statement<'_> {
 ```
 */
 
+/// Evaluates one syntax node using `vm` and returns its value plus value-discard state.
 pub trait Eval {
+    /// Performs the node's runtime effects or returns source diagnostics.
     fn eval(self, vm: &mut Machine) -> SourceResult<Evaluated>;
 }
 
+/// Statically validates and evaluates every root node in `source`.
+///
+/// `source` must be the current entrypoint snapshot owned by the machine's world.
+/// Syntax/type failures produce diagnostics and no statements are executed.
 pub fn eval_source(source: &Source, vm: &mut Machine) -> Warned<SourceResult<Value>> {
     eval_source_range(source, 0..usize::MAX, vm)
 }
 
+/// Loads and evaluates the entrypoint from the machine's world.
 pub fn eval(vm: &mut Machine) -> Warned<SourceResult<Value>> {
     let entry_point = vm.engine().world.entry_point();
     let source = match vm.engine().world.source(entry_point) {
@@ -169,9 +176,10 @@ pub fn eval(vm: &mut Machine) -> Warned<SourceResult<Value>> {
     eval_source(&source, vm)
 }
 
-/// Eval a source file.
+/// Statically validates a source and evaluates a half-open range of root nodes.
 ///
-/// eval_range: eval these nodes
+/// Range bounds are clamped to the number of root children. The returned value
+/// is the final selected statement's value, or Unit for an empty range.
 pub fn eval_source_range(
     source: &Source,
     eval_range: Range<usize>,
@@ -287,6 +295,9 @@ pub fn eval_source_range(
     Warned::new(Ok(result)).with_warnings(warnings)
 }
 
+/// Combines runtime errors with pending VM and syntax warnings.
+///
+/// Taking the VM warnings drains them from the machine.
 pub fn build_err(
     syntax_warnings: &[SourceDiagnostic],
     vm: &mut Machine,

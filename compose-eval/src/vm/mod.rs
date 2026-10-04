@@ -25,6 +25,10 @@ pub use stack::TrackedContainer;
 use std::fmt::Debug;
 use std::ops::DerefMut;
 
+/// Mutable runtime state for one Compose evaluation session.
+///
+/// A machine owns scopes, control flow, diagnostics, and its GC heap while
+/// borrowing I/O, source, and library services from a [`World`].
 pub struct Machine<'a> {
     pub(crate) checked_interfaces: interfaces::CheckedInterfaces,
     pub(crate) linked_symbols: std::collections::HashMap<Span, compose_resolve::SymbolId>,
@@ -32,17 +36,25 @@ pub struct Machine<'a> {
     pub(crate) linked_names: std::collections::HashMap<Span, String>,
     pub(crate) linked_owners: std::collections::HashMap<Span, compose_resolve::SymbolId>,
     pub(crate) program_mode: bool,
+    /// Checked coercion selected at each source span.
     pub coercions: std::collections::HashMap<Span, String>,
+    /// Checked interface dispatch selected at each member-access span.
     pub interface_dispatch: std::collections::HashMap<Span, String>,
+    /// Runtime interface specialization metadata keyed by interface name.
     pub interface_specs: std::collections::HashMap<String, Vec<String>>,
+    /// Dynamically registered interface scopes and their concrete types.
     pub interface_witnesses: Vec<(
         String,
         compose_library::foundations::types::Type,
         compose_library::foundations::scope::Scope,
     )>,
+    /// Active call frames and their lexical/flow scopes.
     pub frames: StackFrames<'a>,
+    /// Pending non-local control-flow event.
     pub flow: Option<FlowEvent>,
+    /// Borrowed world services and diagnostic sink.
     pub engine: Engine<'a>,
+    /// Garbage-collected storage for runtime reference values.
     pub heap: Heap,
 }
 
@@ -223,6 +235,7 @@ impl<'a> Vm<'a> for Machine<'a> {
 }
 
 impl<'a> Machine<'a> {
+    /// Creates a fresh evaluation session borrowing `world`.
     pub fn new(world: &'a dyn World) -> Self {
         Self {
             checked_interfaces: Default::default(),
@@ -258,6 +271,9 @@ impl<'a> Machine<'a> {
         result
     }
 
+    /// Runs garbage collection when the heap's allocation policy requests it.
+    ///
+    /// Frames, linked values, checked evidence, and witnesses are all roots.
     pub fn maybe_gc(&mut self) {
         let roots = VmRoots {
             checked: &self.checked_interfaces,
@@ -269,6 +285,7 @@ impl<'a> Machine<'a> {
         self.heap.maybe_gc(&roots);
     }
 
+    /// Returns the diagnostic sink used by this evaluation session.
     pub fn sink_mut(&mut self) -> &mut Sink {
         &mut self.engine.sink
     }
@@ -391,10 +408,12 @@ impl<'a> Machine<'a> {
         })
     }
 
+    /// Returns the world supplying sources, I/O, and library registrations.
     pub fn world(&self) -> &dyn World {
         self.engine.world
     }
 
+    /// Creates the library-facing syntax context for the current world and heap.
     pub fn syntax_ctx<'w>(&self) -> SyntaxContext<'w>
     where
         'a: 'w,
@@ -404,11 +423,12 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Adds references reachable from `value` to the current frame's GC roots.
     pub fn track_tmp_root(&mut self, value: &impl Trace) {
         self.frames.top.track(value);
     }
 
-    // TODO: remove
+    /// Prints current roots and their heap values through Rust's `dbg!` output.
     pub fn debug_tracked(&self, from: &str) {
         let mut tracked = Vec::new();
         self.frames
@@ -417,15 +437,19 @@ impl<'a> Machine<'a> {
         dbg!(from, &tracked);
     }
 
+    /// Captures a checkpoint for the current frame's temporary roots.
     pub fn temp_root_marker(&mut self) -> TrackMarker {
         self.frames.top.marker()
     }
 
+    /// Removes current-frame roots registered after `marker`.
     pub fn pop_temp_roots(&mut self, marker: TrackMarker) {
         self.frames.top.forget(marker);
     }
 
-    /// Automatically forgets any tracked values during `f` after f is finished
+    /// Runs `f` and forgets every temporary root it registers before returning.
+    ///
+    /// Cleanup occurs for both `Ok` and `Err`, but not if `f` panics.
     pub fn temp_root_scope<T>(
         &mut self,
         f: impl FnOnce(&mut Machine<'a>) -> SourceResult<T>,
@@ -436,6 +460,7 @@ impl<'a> Machine<'a> {
         result
     }
 
+    /// Returns a guard that removes subsequently registered roots when dropped.
     pub fn temp_root_guard(&mut self) -> impl DerefMut<Target = Self> {
         let marker = self.temp_root_marker();
         // trace_log!("pushing temp roots: {:?}", marker);
@@ -445,6 +470,7 @@ impl<'a> Machine<'a> {
         })
     }
 
+    /// Defines a converted source binding in the current lexical scope.
     pub fn define(
         &mut self,
         var: ast::Ident,
@@ -460,6 +486,7 @@ impl<'a> Machine<'a> {
         )
     }
 
+    /// Inserts `binding` into the current scope, diagnosing name conflicts.
     pub fn try_bind(&mut self, name: EcoString, binding: Binding) -> SourceResult<&mut Binding> {
         let span = binding.span();
         self.scopes_mut()
@@ -468,6 +495,7 @@ impl<'a> Machine<'a> {
             .at(span)
     }
 
+    /// Inserts through the scope's unchecked binding contract.
     pub fn bind(&mut self, name: EcoString, binding: Binding) -> &mut Binding {
         self.scopes_mut().top_lexical_mut().bind(name, binding)
     }
@@ -479,6 +507,7 @@ impl<'a> Machine<'a> {
         &mut self.frames.top.scopes
     }
 
+    /// Looks up a binding visible in the current frame.
     pub fn get(&self, name: &str) -> Result<&Binding, VariableAccessError> {
         self.scopes().get(name)
     }
@@ -503,6 +532,7 @@ impl<'a> Machine<'a> {
             .cloned()
     }
 
+    /// Mutably looks up a binding visible in the current frame.
     pub fn get_mut(&mut self, name: &str) -> Result<&mut Binding, VariableAccessError> {
         self.scopes_mut().get_mut(name)
     }
@@ -520,9 +550,13 @@ impl Debug for Machine<'_> {
 }
 
 #[derive(Debug, Clone)]
+/// Non-local control flow awaiting handling by an enclosing construct.
 pub enum FlowEvent {
+    /// Continue the nearest loop; contains the originating span.
     Continue(Span),
+    /// Break the nearest loop with an optional value.
     Break(Span, Option<Value>),
+    /// Return from the current callable with an optional value.
     Return(Span, Option<Value>),
 }
 
@@ -555,15 +589,20 @@ impl FlowEvent {
 }
 
 #[derive(Debug)]
+/// Aggregate heap roots held outside ordinary lexical bindings.
 pub struct VmRoots<'a> {
     pub(crate) checked: &'a interfaces::CheckedInterfaces,
+    /// Values linked to program symbols.
     pub linked: &'a std::collections::HashMap<compose_resolve::SymbolId, Value>,
+    /// Runtime scopes retained as interface witnesses.
     pub witnesses: &'a [(
         String,
         compose_library::foundations::types::Type,
         compose_library::foundations::scope::Scope,
     )],
+    /// Active and suspended call frames.
     pub frames: &'a StackFrames<'a>,
+    /// Value carried by pending non-local control flow, when any.
     pub flow: &'a Option<FlowEvent>,
 }
 

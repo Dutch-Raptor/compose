@@ -5,6 +5,7 @@ use compose_library::gc::{Trace, UntypedRef};
 use std::fmt::{Debug, Formatter};
 
 #[derive(Clone)]
+/// Call-frame stack with one directly accessible current frame.
 pub struct StackFrames<'a> {
     pub(crate) top: StackFrame<'a>,
     frames: Vec<StackFrame<'a>>,
@@ -21,6 +22,7 @@ impl Debug for StackFrames<'_> {
 }
 
 impl<'a> StackFrames<'a> {
+    /// Creates a root frame whose scopes can fall back to `library`.
     pub fn new(library: Option<&'a Library>) -> Self {
         Self {
             top: StackFrame::new(library),
@@ -29,20 +31,28 @@ impl<'a> StackFrames<'a> {
         }
     }
 
+    /// Pushes the current frame and installs a fresh, isolated frame.
     pub fn enter(&mut self) {
         let new_frame = StackFrame::new(self.library);
         self.frames
             .push(std::mem::replace(&mut self.top, new_frame))
     }
 
+    /// Restores the most recently pushed frame.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no matching [`Self::enter`] is active.
     pub fn exit(&mut self) {
         self.top = self.frames.pop().expect("Frame stack underflow");
     }
 
+    /// Looks up a binding in the current frame's scope stack.
     pub fn get(&self, name: &str) -> Result<&Binding, VariableAccessError> {
         self.top.scopes.get(name)
     }
 
+    /// Mutably looks up a binding in the current frame's scope stack.
     pub fn get_mut(&mut self, name: &str) -> Result<&mut Binding, VariableAccessError> {
         self.top.scopes.get_mut(name)
     }
@@ -61,11 +71,14 @@ impl Trace for StackFrames<'_> {
 }
 
 #[derive(Debug, Clone)]
+/// Runtime state isolated to one call frame.
 pub struct StackFrame<'a> {
+    /// Concrete substitutions for generic binders in this invocation.
     pub type_parameters: std::collections::BTreeMap<
         compose_typeinfo::TypeParameterId,
         compose_typeinfo::semantic::DeclaredType,
     >,
+    /// Lexical and flow scopes visible inside the frame.
     pub scopes: Scopes<'a>,
     tracked: Vec<UntypedRef>,
 }
@@ -81,17 +94,23 @@ impl<'a> StackFrame<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Opaque checkpoint into a frame's temporary GC roots.
 pub struct TrackMarker(usize);
 
 impl<'a> StackFrame<'a> {
+    /// Adds every heap reference reachable from `value` as a temporary GC root.
     pub fn track(&mut self, value: &impl Trace) {
         value.visit_refs(&mut |key| self.tracked.push(key));
     }
 
+    /// Captures the current end of the temporary-root list.
     pub fn marker(&self) -> TrackMarker {
         TrackMarker(self.tracked.len())
     }
 
+    /// Removes roots added after `marker`.
+    ///
+    /// The marker must originate from this frame.
     pub fn forget(&mut self, marker: TrackMarker) {
         self.tracked.truncate(marker.0);
     }
@@ -106,6 +125,7 @@ impl Trace for StackFrame<'_> {
     }
 }
 
+/// Fluent extension for temporarily rooting a traceable value in a machine.
 pub trait Tracked {
     /// Temporarily track this value as a GC Root
     fn track_tmp_root(self, vm: &mut Machine) -> Self;
@@ -121,7 +141,9 @@ where
     }
 }
 
+/// Applies [`Tracked::track_tmp_root`] to a successful optional/result value.
 pub trait TrackedContainer {
+    /// Roots the contained success value and preserves the container shape.
     fn track_tmp_root(self, vm: &mut Machine) -> Self;
 }
 
