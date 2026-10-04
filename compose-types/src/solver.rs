@@ -55,9 +55,13 @@ pub struct TypingResult {
 /// A checked relationship retained for interpreter/backend lowering.
 #[derive(Debug, Clone)]
 pub struct CheckedEvidence {
+    /// Type that supplies the implementation evidence.
     pub target: Type,
+    /// Interface application proven for `target`.
     pub interface: Type,
+    /// Dispatch capability guaranteed by the proof.
     pub mode: compose_typeinfo::EvidenceMode,
+    /// Selected source implementation index, if evidence came from one.
     pub implementation: Option<usize>,
 }
 

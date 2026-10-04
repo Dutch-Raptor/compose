@@ -11,52 +11,101 @@ use compose_syntax::{Span, SyntaxKind, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Index into [`ProgramIndex::declarations`].
 pub struct DeclarationId(pub usize);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Namespace role and downstream semantic kind of a declaration.
 pub enum DeclarationKind {
+    /// Module declaration targeting the identified graph module.
     Module(ModuleId),
+    /// Function declaration.
     Function,
+    /// Nominal class declaration.
     Class,
+    /// Interface declaration.
     Interface,
 }
 
 #[derive(Clone, Debug)]
+/// One canonical declaration collected before import resolution.
 pub struct Declaration {
+    /// Declared source name.
     pub name: String,
+    /// Module where the declaration originates.
     pub home: ModuleId,
+    /// Whether callers outside the home module's descendants may access it.
     pub public: bool,
+    /// Declaration's semantic namespace role.
     pub kind: DeclarationKind,
+    /// Full declaration span.
     pub span: Span,
+    /// Span of the declared name.
     pub name_span: Span,
 }
 
 #[derive(Clone, Debug)]
+/// Name route in one module, possibly introduced by an import or alias.
 pub struct ImportBinding {
+    /// Canonical declaration reached by this route.
     pub declaration: DeclarationId,
     /// The module owning this route, independent of the declaration's home.
     pub home: ModuleId,
+    /// Visibility of this route, independent of the target declaration.
     pub public: bool,
+    /// Name span that introduced the route.
     pub span: Span,
+    /// Whether this route has its own explicit alias identity.
     pub explicit_alias: bool,
+    /// Previous alias route in a re-export chain, when one must be preserved.
     pub target_binding: Option<Span>,
 }
 
 #[derive(Clone, Debug)]
+/// Linked namespace information for one module graph node.
 pub struct LinkedModule {
+    /// Parent module, or `None` for the graph root.
     pub parent: Option<ModuleId>,
+    /// Fully qualified diagnostic path.
     pub path: String,
+    /// Unambiguous local names and import routes.
     pub bindings: BTreeMap<String, ImportBinding>,
+    /// Names removed from `bindings` because distinct declarations conflict.
     pub ambiguous: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Failure to resolve a qualified declaration path.
 pub enum PathError {
+    /// No path components were supplied.
     Empty,
-    Missing { module: ModuleId, name: String },
-    Private { module: ModuleId, name: String },
-    Ambiguous { module: ModuleId, name: String },
-    NotModule { name: String },
+    /// A module contains no accessible binding with `name`.
+    Missing {
+        /// Module in which lookup failed.
+        module: ModuleId,
+        /// Missing source name.
+        name: String,
+    },
+    /// The binding exists but is not visible from the querying module.
+    Private {
+        /// Module that owns the inaccessible route.
+        module: ModuleId,
+        /// Inaccessible source name.
+        name: String,
+    },
+    /// Multiple declarations/imports compete for the same name.
+    Ambiguous {
+        /// Module containing the conflicting routes.
+        module: ModuleId,
+        /// Ambiguous source name.
+        name: String,
+    },
+    /// A non-final path component denotes a non-module declaration.
+    NotModule {
+        /// Non-module component encountered before the end of the path.
+        name: String,
+    },
+    /// `super` was applied at the graph root.
     NoParent,
 }
 
@@ -501,10 +550,14 @@ impl NameResolver<'_, '_> {
 /// declaration identities, while the editor uses the same access/path queries.
 #[derive(Clone, Debug)]
 pub struct ProgramIndex {
+    /// Linked namespace for every graph module, indexed by [`ModuleId`].
     pub modules: Vec<LinkedModule>,
+    /// Canonical modules, functions, classes, and interfaces.
     pub declarations: Vec<Declaration>,
+    /// Project/link errors retained alongside partial index data.
     pub diagnostics: Vec<ProjectDiagnostic>,
     module_declarations: Vec<DeclarationId>,
+    /// Import/path syntax span to its canonical target declaration.
     pub imports: BTreeMap<Span, DeclarationId>,
 }
 
@@ -529,6 +582,11 @@ impl ProgramIndex {
         self.resolve_path(from, components).ok()?;
         self.modules[owner.0].bindings.get(*last)
     }
+    /// Collects declarations and resolves imports for a production module graph.
+    ///
+    /// All declarations are allocated before imports, permitting forward and
+    /// mutually recursive references. Alias/re-export chains are resolved to a
+    /// bounded fixed point; cycles remain diagnostics in the returned index.
     pub fn link(graph: &ModuleGraph) -> Self {
         let mut index = Self {
             modules: Vec::new(),
@@ -766,6 +824,7 @@ impl ProgramIndex {
         }
     }
 
+    /// Returns whether `module` is `ancestor` or lies beneath it.
     pub fn is_descendant(&self, mut module: ModuleId, ancestor: ModuleId) -> bool {
         loop {
             if module == ancestor {
@@ -778,10 +837,12 @@ impl ProgramIndex {
         }
     }
 
+    /// Returns whether `binding` is visible from `from`.
     pub fn accessible(&self, from: ModuleId, binding: &ImportBinding) -> bool {
         binding.public || self.is_descendant(from, binding.home)
     }
 
+    /// Resolves one member of `owner`, enforcing ambiguity and visibility rules.
     pub fn member(
         &self,
         from: ModuleId,
@@ -832,6 +893,9 @@ impl ProgramIndex {
         self.resolve_from(from, target, tail)
     }
 
+    /// Continues resolution from an already resolved declaration.
+    ///
+    /// Every component in `tail` requires the current target to be a module.
     pub fn resolve_from(
         &self,
         from: ModuleId,
@@ -856,6 +920,7 @@ impl ProgramIndex {
         Ok(target)
     }
 
+    /// Returns the root-qualified diagnostic name of `declaration`.
     pub fn qualified_name(&self, declaration: DeclarationId) -> String {
         let declaration = &self.declarations[declaration.0];
         if let DeclarationKind::Module(module) = declaration.kind {

@@ -43,9 +43,13 @@ pub struct FileCheckResult {
     prelude_interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
     /// Member declarations, including their owning contract and receiver kind.
     pub declared_members: Vec<Member>,
+    /// Synthetic `Self` binder belonging to each declared interface.
     pub interface_self: std::collections::HashMap<compose_typeinfo::TypeName, TypeParameterId>,
+    /// Portable declared type of each source type symbol.
     pub type_templates: BTreeMap<SymbolId, DeclaredType>,
+    /// Coherent implementation templates visible to this file.
     pub implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
+    /// Maps each implementation's source span to its index in `implementations`.
     pub implementation_sources: BTreeMap<Span, usize>,
     /// Interface contracts selected for member dispatch, keyed by source use.
     pub interface_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
@@ -71,14 +75,18 @@ pub struct FileCheckResult {
 /// A callable's validated resolver metadata and portable declared signature.
 #[derive(Debug, Clone, Copy)]
 pub struct FunctionInfo<'a> {
+    /// Validated resolver metadata for the callable declaration.
     pub symbol: FunctionSymbol<'a>,
+    /// Portable signature owned by the file report.
     pub signature: &'a DeclaredSignature,
 }
 
 /// A field's validated resolver metadata and portable declared type.
 #[derive(Debug, Clone, Copy)]
 pub struct FieldInfo<'a> {
+    /// Validated resolver metadata for the field declaration.
     pub symbol: FieldSymbol<'a>,
+    /// Portable field type owned by the file report.
     pub ty: &'a DeclaredType,
 }
 

@@ -1,8 +1,16 @@
+//! Name resolution, lexical/flow scopes, and declaration-first module linking.
+
+/// Stable expression identities shared with downstream analysis.
 pub mod expr_id;
+/// Source-fixture adapter for staged resolution tests and documentation.
 pub mod fixture;
+/// Resolver-local module namespaces.
 pub mod module;
+/// Cross-module declaration indexing and path resolution.
 pub mod program;
+/// Lexical and flow-scope representation.
 pub mod scope;
+/// Resolved symbol metadata and role-checked identities.
 pub mod symbol;
 
 use crate::module::{Module, ModuleId};
@@ -27,23 +35,37 @@ use fxhash::{FxHashMap, FxHashSet};
 use std::ops::DerefMut;
 pub use symbol::{Symbol, SymbolUsage};
 
+/// Partial or complete output of name resolution.
+///
+/// Tables remain useful after errors so type checking and editor features can
+/// recover independent symbols.
 pub struct ResolutionResult {
     /// Program-owned declaration routes, absent for explicit standalone checking.
     pub program: Option<ProgramResolution>,
+    /// Resolver-local modules, with the library/global module first.
     pub modules: Vec<Module>,
+    /// Metadata for every allocated binding identity.
     pub symbol_table: SymbolTable,
+    /// Resolution diagnostics and warnings.
     pub sink: Sink,
+    /// Successfully resolved source uses.
     pub usages: Vec<SymbolUsage>,
+    /// Uses retained for diagnostics or later recovery.
     pub unresolved_symbols: Vec<UnresolvedSymbol>,
+    /// Completed lexical and flow scopes.
     pub scopes: Vec<Scope>,
+    /// Binding selected for each resolved expression.
     pub expr_to_symbol: FxHashMap<ExprId, SymbolId>,
     /// Synthetic capture bindings introduced for each lambda expression.
     pub lambda_captures: FxHashMap<ExprId, Vec<SymbolId>>,
 }
 
 #[derive(Clone)]
+/// Declaration index and symbol identities for a linked module graph.
 pub struct ProgramResolution {
+    /// Immutable declaration and import routes.
     pub index: program::ProgramIndex,
+    /// Symbol identity corresponding to each indexed declaration.
     pub symbols: Vec<SymbolId>,
     /// Distinct explicit alias bindings, keyed by their declaration name span.
     pub alias_symbols: std::collections::BTreeMap<Span, SymbolId>,
@@ -56,6 +78,7 @@ struct LambdaFrame {
     captures: FxHashMap<SymbolId, SymbolId>,
 }
 
+/// Stateful resolver for one expression table and world snapshot.
 pub struct NameResolver<'a, 'w> {
     symbol_table: SymbolTable,
     expr_id_table: &'a ExprIdTable,
@@ -81,6 +104,10 @@ pub struct NameResolver<'a, 'w> {
 }
 
 impl<'a, 'w> NameResolver<'a, 'w> {
+    /// Creates a resolver and seeds its global scope from the world's library.
+    ///
+    /// Every syntax node that will be resolved must already have an identity in
+    /// `expr_id_table`.
     pub fn new(expr_id_table: &'a ExprIdTable, world: &'w dyn World) -> Self {
         let mut module_ids = IdStore::new();
         let mut scope_ids = IdStore::new();
@@ -209,6 +236,9 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         compose_typeinfo::FunctionId::from_symbol(id)
     }
 
+    /// Enables or suppresses immediate unbound-name diagnostics.
+    ///
+    /// Unresolved records are retained in either mode.
     pub fn set_emit_diagnostics(&mut self, emit_diagnostics: bool) {
         self.emit_diagnostics = emit_diagnostics;
     }
@@ -418,6 +448,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
     }
 
+    /// Resolves a standalone entrypoint source and returns all partial tables.
     pub fn resolve(&mut self) -> ResolutionResult {
         let source = self
             .world
@@ -632,6 +663,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
     }
 
+    /// Resolves names used by `pat`, invoking `bind` for each introduced binding.
     pub fn resolve_pattern(&mut self, pat: Pattern<'_>, bind: &mut impl Fn(&mut Self, Ident<'_>)) {
         match pat {
             Pattern::Single(e) => {
@@ -663,6 +695,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
     }
 
+    /// Resolves all names and nested scopes in one expression.
     pub fn resolve_expression(&mut self, expression: Expr<'_>) {
         trace_fn!("resolve expression", "expression: {}", expression.to_text());
         match expression {
@@ -1181,6 +1214,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         self_.capture_floors.pop();
     }
 
+    /// Resolves declarations and expressions contained in one statement.
     pub fn resolve_statement(&mut self, statement: Statement<'_>) {
         match statement {
             Statement::Expr(expr) => self.resolve_expression(expr),

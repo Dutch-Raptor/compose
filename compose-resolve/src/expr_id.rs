@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use std::num::NonZeroU64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// Stable identity assigned to a syntax node within one analysis snapshot.
 pub struct ExprId(NonZeroU64);
 
 impl ExprId {
@@ -22,6 +23,7 @@ impl ExprId {
         Self(NonZeroU64::new(id).expect("ExprId must be non-zero"))
     }
 
+    /// Returns the numerically following identity, saturating at `u64::MAX`.
     pub fn next(&self) -> Self {
         Self(self.0.saturating_add(1))
     }
@@ -33,7 +35,10 @@ impl From<NonZeroU64> for ExprId {
     }
 }
 
-/// maps from Spans to ExprIds and vice versa
+/// Bidirectional mapping between syntax spans and expression identities.
+///
+/// One table belongs to one immutable source snapshot. Reusing it after source
+/// changes would associate semantic results with stale syntax.
 #[derive(Debug)]
 pub struct ExprIdTable {
     span_to_expr_id: IndexMap<Span, ExprId>,
@@ -42,6 +47,7 @@ pub struct ExprIdTable {
 }
 
 impl ExprIdTable {
+    /// Creates an empty expression-identity table.
     pub fn new() -> Self {
         Self {
             span_to_expr_id: IndexMap::new(),
@@ -50,6 +56,7 @@ impl ExprIdTable {
         }
     }
 
+    /// Returns the existing identity for `span` or allocates one.
     pub fn get_or_insert(&mut self, span: Span) -> ExprId {
         self.span_to_expr_id
             .entry(span)
@@ -61,16 +68,19 @@ impl ExprIdTable {
             .clone()
     }
 
+    /// Returns the syntax span assigned to `expr_id`.
     pub fn get_span(&self, expr_id: ExprId) -> Option<Span> {
         self.expr_id_to_span.get(&expr_id).copied()
     }
 
+    /// Returns the identity previously assigned to `span`.
     pub fn get_expr_id(&self, span: Span) -> Option<ExprId> {
         self.span_to_expr_id.get(&span).copied()
     }
 }
 
 impl ExprIdTable {
+    /// Assigns identities to `node` and all descendants in preorder.
     pub fn visit_node(&mut self, node: &SyntaxNode) {
         self.get_or_insert(node.span());
         for child in node.children() {

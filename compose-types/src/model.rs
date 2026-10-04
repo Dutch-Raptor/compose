@@ -89,9 +89,13 @@ pub enum DiagnosticKind {
 pub enum DiagnosticPayload {
     /// No direct witness satisfies a required interface.
     MissingImplementation {
+        /// Type that must provide the implementation.
         actual: Type,
+        /// Interface contract requested by the operation.
         interface: Type,
+        /// Whether selection required concrete rather than dynamic evidence.
         concrete: bool,
+        /// Why evidence search could not establish the relationship.
         failure: compose_typeinfo::EvidenceFailure,
     },
     /// Incompatible types, including their full enclosing structure.
@@ -136,6 +140,7 @@ pub enum DiagnosticPayload {
 /// Source location for an annotation on an unannotated local binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnnotationSite {
+    /// Binding name shown in the suggested annotation.
     pub name: String,
     /// Identifier after which `: Type` can be inserted.
     pub name_span: Span,
@@ -147,7 +152,9 @@ pub struct AnnotationSite {
 /// the type of an inner constructor that originally owned the missing hole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnnotationSuggestion {
+    /// Source location at which the annotation can be inserted.
     pub site: AnnotationSite,
+    /// Fully resolved type to write in the annotation.
     pub ty: Type,
 }
 
@@ -323,6 +330,7 @@ impl SignatureValidity for Signature {
 /// An already checked argument expression and its call-site provenance.
 #[derive(Debug, Clone)]
 pub struct Argument {
+    /// Supplied argument name, or `None` for a positional argument.
     pub name: Option<String>,
     /// Available type, which may still contain inference variables or Unknowns.
     pub ty: Ty,

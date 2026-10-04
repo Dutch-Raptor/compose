@@ -9,6 +9,7 @@ use std::fmt::Debug;
 use std::num::NonZeroU64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Stable identity of a lexical or flow scope.
 pub struct ScopeId(NonZeroU64);
 
 impl From<NonZeroU64> for ScopeId {
@@ -24,9 +25,20 @@ enum ScopeKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Syntax location that created a scope.
 pub enum ScopeSource {
-    ModuleRoot { module: ModuleId },
-    Expr { module: ModuleId, expr: ExprId },
+    /// Root lexical scope of a module.
+    ModuleRoot {
+        /// Module whose body owns the root scope.
+        module: ModuleId,
+    },
+    /// Scope introduced by an expression in a module.
+    Expr {
+        /// Module containing the expression.
+        module: ModuleId,
+        /// Expression that introduced the scope.
+        expr: ExprId,
+    },
 }
 
 impl ScopeSource {
@@ -40,6 +52,7 @@ impl ScopeSource {
 }
 
 #[derive(Debug, Clone)]
+/// Immutable resolver scope retained for semantic/editor queries.
 pub struct Scope {
     scope_source: ScopeSource,
     id: ScopeId,
@@ -50,12 +63,15 @@ pub struct Scope {
 }
 
 impl Scope {
+    /// Returns this scope's stable identity.
     pub fn id(&self) -> ScopeId {
         self.id
     }
+    /// Returns the enclosing scope identity, or `None` for a frame root.
     pub fn parent(&self) -> Option<ScopeId> {
         self.parent
     }
+    /// Iterates names bound directly in this scope.
     pub fn bindings(&self) -> impl Iterator<Item = (&str, SymbolId)> {
         self.map.iter().map(|(name, id)| (name.as_str(), *id))
     }
@@ -83,14 +99,17 @@ impl Scope {
         }
     }
 
+    /// Binds `name` directly in this scope, replacing an existing local binding.
     pub fn bind(&mut self, name: EcoString, symbol_id: SymbolId) {
         self.map.insert(name, symbol_id);
     }
 
+    /// Looks up a name bound directly in this scope.
     pub fn get(&self, name: impl AsRef<str>) -> Option<SymbolId> {
         self.map.get(name.as_ref()).copied()
     }
 
+    /// Returns the syntax/module origin of this scope.
     pub fn source(&self) -> &ScopeSource {
         &self.scope_source
     }
@@ -102,6 +121,7 @@ pub(crate) struct Scopes {
 }
 
 #[derive(Debug)]
+/// Indicates that flow binding was requested while the active scope was lexical.
 pub struct TopScopeNotFlowError;
 
 impl std::fmt::Display for TopScopeNotFlowError {
