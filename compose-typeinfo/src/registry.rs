@@ -245,6 +245,22 @@ impl TypeInfoBuilder {
     /// indexed. No partial registry is produced.
     pub fn finish(self) -> Result<TypeInfoRegistry, Vec<DeclarationError>> {
         let mut errors = Vec::new();
+        let identities = self.index_declarations(&mut errors);
+
+        self.validate_declarations(&identities, &mut errors);
+        self.validate_implementations(&identities, &mut errors);
+        self.validate_vector(&identities, &mut errors);
+
+        if errors.is_empty() {
+            Ok(self.into_registry())
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Index names and nominal identities before validating references, allowing
+    /// declarations to refer to definitions that appear later in the builder.
+    fn index_declarations(&self, errors: &mut Vec<DeclarationError>) -> HashMap<TypeName, usize> {
         let mut exports = BTreeSet::new();
         let mut identities = HashMap::new();
 
@@ -271,19 +287,34 @@ impl TypeInfoBuilder {
             }
         }
 
+        identities
+    }
+
+    fn validate_declarations(
+        &self,
+        identities: &HashMap<TypeName, usize>,
+        errors: &mut Vec<DeclarationError>,
+    ) {
         for draft in &self.types {
-            validate_type_draft(draft, &identities, &mut errors);
+            validate_type_draft(draft, identities, errors);
         }
         for draft in &self.functions {
             validate_signature(
                 &draft.name,
                 &draft.signature,
                 &HashSet::new(),
-                &identities,
+                identities,
                 &mut Vec::new(),
-                &mut errors,
+                errors,
             );
         }
+    }
+
+    fn validate_implementations(
+        &self,
+        identities: &HashMap<TypeName, usize>,
+        errors: &mut Vec<DeclarationError>,
+    ) {
         let interfaces: HashSet<_> = self
             .types
             .iter()
@@ -296,54 +327,34 @@ impl TypeInfoBuilder {
             {
                 errors.push(error(&export, DeclarationErrorKind::InvalidInterface));
             }
-            fn parameters(ty: &DeclaredType, scope: &mut HashSet<TypeParameterId>) {
-                match ty {
-                    DeclaredType::Param(id) => {
-                        scope.insert(*id);
-                    }
-                    DeclaredType::App(_, args) => {
-                        for ty in args {
-                            parameters(ty, scope);
-                        }
-                    }
-                    _ => {}
-                }
-            }
             let mut scope = HashSet::new();
-            parameters(&implementation.target, &mut scope);
-            parameters(&implementation.interface, &mut scope);
+            collect_parameters(&implementation.target, &mut scope);
+            collect_parameters(&implementation.interface, &mut scope);
             validate_type(
                 &export,
                 &implementation.interface,
                 &scope,
-                &identities,
+                identities,
                 &mut Vec::new(),
-                &mut errors,
+                errors,
             );
             validate_type(
                 &export,
                 &implementation.target,
                 &scope,
-                &identities,
+                identities,
                 &mut Vec::new(),
-                &mut errors,
+                errors,
             );
             for (ty, interface, _) in &implementation.bounds {
-                validate_type(
-                    &export,
-                    ty,
-                    &scope,
-                    &identities,
-                    &mut Vec::new(),
-                    &mut errors,
-                );
+                validate_type(&export, ty, &scope, identities, &mut Vec::new(), errors);
                 validate_type(
                     &export,
                     interface,
                     &scope,
-                    &identities,
+                    identities,
                     &mut Vec::new(),
-                    &mut errors,
+                    errors,
                 );
                 if !matches!(interface, DeclaredType::App(name, _) if interfaces.contains(name)) {
                     errors.push(error(&export, DeclarationErrorKind::InvalidInterface));
@@ -375,6 +386,13 @@ impl TypeInfoBuilder {
             };
             errors.push(error(&interface.to_string(), kind));
         }
+    }
+
+    fn validate_vector(
+        &self,
+        identities: &HashMap<TypeName, usize>,
+        errors: &mut Vec<DeclarationError>,
+    ) {
         if let Some(vector) = self
             .vector
             .as_ref()
@@ -386,11 +404,10 @@ impl TypeInfoBuilder {
                 kind: DeclarationErrorKind::InvalidVectorIntrinsic,
             });
         }
-        if !errors.is_empty() {
-            return Err(errors);
-        }
+    }
 
-        Ok(TypeInfoRegistry {
+    fn into_registry(self) -> TypeInfoRegistry {
+        TypeInfoRegistry {
             types: self
                 .types
                 .into_iter()
@@ -411,7 +428,23 @@ impl TypeInfoBuilder {
                 .collect(),
             vector: self.vector,
             implementations: self.implementations,
-        })
+        }
+    }
+}
+
+/// Collects the rigid binders mentioned by an implementation head. Bounds may
+/// only use parameters introduced by the target or applied interface.
+fn collect_parameters(ty: &DeclaredType, parameters: &mut HashSet<TypeParameterId>) {
+    match ty {
+        DeclaredType::Param(id) => {
+            parameters.insert(*id);
+        }
+        DeclaredType::App(_, arguments) => {
+            for argument in arguments {
+                collect_parameters(argument, parameters);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -824,21 +857,33 @@ fn receiver_matches(
     signature: &CallableSignature,
     receiver: &DeclaredType,
 ) -> bool {
-    if matches!(draft.definition.kind,DefinitionKind::Interface) && signature.bounds.iter().any(|(target,interface,_)| target == receiver && matches!(interface,DeclaredType::App(identity,_) if identity == &draft.definition.identity)) {
+    let receiver_is_bounded_self = matches!(draft.definition.kind, DefinitionKind::Interface)
+        && signature.bounds.iter().any(|(target, interface, _)| {
+            target == receiver
+                && matches!(
+                    interface,
+                    DeclaredType::App(identity, _) if identity == &draft.definition.identity
+                )
+        });
+    if receiver_is_bounded_self {
         return true;
     }
+
     match (&draft.ty, receiver) {
         (DeclaredType::Int, DeclaredType::Int)
         | (DeclaredType::Bool, DeclaredType::Bool)
         | (DeclaredType::Str, DeclaredType::Str)
         | (DeclaredType::Unit, DeclaredType::Unit) => true,
-        (DeclaredType::App(left, template_args), DeclaredType::App(right, receiver_args)) => {
+        (
+            DeclaredType::App(owner_identity, owner_arguments),
+            DeclaredType::App(receiver_identity, receiver_arguments),
+        ) => {
             let binders: HashSet<_> = signature
                 .type_parameters
                 .iter()
                 .map(|parameter| parameter.id)
                 .collect();
-            let receiver_parameters: Option<HashSet<_>> = receiver_args
+            let receiver_parameters: Option<HashSet<_>> = receiver_arguments
                 .iter()
                 .map(|argument| match argument {
                     DeclaredType::Param(parameter) if binders.contains(parameter) => {
@@ -847,10 +892,10 @@ fn receiver_matches(
                     _ => None,
                 })
                 .collect();
-            left == right
-                && template_args.len() == receiver_args.len()
+            owner_identity == receiver_identity
+                && owner_arguments.len() == receiver_arguments.len()
                 && receiver_parameters
-                    .is_some_and(|parameters| parameters.len() == receiver_args.len())
+                    .is_some_and(|parameters| parameters.len() == receiver_arguments.len())
         }
         _ => false,
     }

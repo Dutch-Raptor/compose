@@ -135,8 +135,8 @@ impl<T> FunctionParameter<T> {
 
 /// Validate the ordered positional, variadic, then optional-named regions.
 pub fn validate_parameters<T>(parameters: &[FunctionParameter<T>]) -> Result<(), String> {
-    let mut variadic = false;
-    let mut named = false;
+    let mut saw_variadic = false;
+    let mut saw_named = false;
     let mut names = std::collections::BTreeSet::new();
     for parameter in parameters {
         if let Some(name) = &parameter.name {
@@ -145,19 +145,19 @@ pub fn validate_parameters<T>(parameters: &[FunctionParameter<T>]) -> Result<(),
             }
         }
         match parameter.mode {
-            ParameterMode::Positional if variadic || named => {
+            ParameterMode::Positional if saw_variadic || saw_named => {
                 return Err(
                     "positional parameters must precede variadic and named parameters".into(),
                 );
             }
-            ParameterMode::Variadic if variadic || named => {
+            ParameterMode::Variadic if saw_variadic || saw_named => {
                 return Err(
                     "at most one variadic parameter is allowed, before named parameters".into(),
                 );
             }
-            ParameterMode::Variadic => variadic = true,
+            ParameterMode::Variadic => saw_variadic = true,
             ParameterMode::OptionalNamed => {
-                named = true;
+                saw_named = true;
                 parameter
                     .name
                     .as_ref()
@@ -175,54 +175,57 @@ pub fn match_arguments<T>(
     arguments: &[Option<String>],
 ) -> Result<Vec<usize>, String> {
     validate_parameters(parameters)?;
-    let fixed: Vec<_> = parameters
+    let positional_parameters: Vec<_> = parameters
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.mode == ParameterMode::Positional)
-        .map(|(i, _)| i)
+        .filter(|(_, parameter)| parameter.mode == ParameterMode::Positional)
+        .map(|(index, _)| index)
         .collect();
-    let variadic = parameters
+    let variadic_parameter = parameters
         .iter()
-        .position(|p| p.mode == ParameterMode::Variadic);
-    let mut position = 0;
-    let mut named = false;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut matched = Vec::new();
+        .position(|parameter| parameter.mode == ParameterMode::Variadic);
+    let mut positional_count = 0;
+    let mut saw_named = false;
+    let mut seen_names = std::collections::BTreeSet::new();
+    let mut parameter_indices = Vec::with_capacity(arguments.len());
+
     for argument in arguments {
         if let Some(name) = argument {
-            named = true;
-            if !seen.insert(name) {
+            saw_named = true;
+            if !seen_names.insert(name) {
                 return Err(format!("duplicate named argument `{name}`"));
             }
-            matched.push(
+            parameter_indices.push(
                 parameters
                     .iter()
-                    .position(|p| {
-                        p.mode == ParameterMode::OptionalNamed && p.name.as_ref() == Some(name)
+                    .position(|parameter| {
+                        parameter.mode == ParameterMode::OptionalNamed
+                            && parameter.name.as_ref() == Some(name)
                     })
                     .ok_or_else(|| format!("unknown named argument `{name}`"))?,
             );
         } else {
-            if named {
+            if saw_named {
                 return Err("positional arguments must precede named arguments".into());
             }
-            matched.push(
-                fixed
-                    .get(position)
+            parameter_indices.push(
+                positional_parameters
+                    .get(positional_count)
                     .copied()
-                    .or(variadic)
+                    .or(variadic_parameter)
                     .ok_or("too many positional arguments")?,
             );
-            position += 1;
+            positional_count += 1;
         }
     }
-    if position < fixed.len() {
+
+    if positional_count < positional_parameters.len() {
         return Err(format!(
-            "expected {} positional arguments, found {position}",
-            fixed.len()
+            "expected {} positional arguments, found {positional_count}",
+            positional_parameters.len()
         ));
     }
-    Ok(matched)
+    Ok(parameter_indices)
 }
 
 /// Recovery information retained when a type cannot be determined.
