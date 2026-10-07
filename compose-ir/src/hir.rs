@@ -132,6 +132,11 @@ pub enum NodeKind {
     Store { place: Place, value: NodeId },
     /// Allocates an identity-bearing class value from fields in layout order.
     AllocateClass { fields: Vec<NodeId> },
+    /// Applies a language-core primitive to prior values.
+    Intrinsic {
+        operation: crate::Intrinsic,
+        arguments: Vec<NodeId>,
+    },
     /// Calls a normalized target with one operand per declared slot.
     Call {
         target: CallTarget,

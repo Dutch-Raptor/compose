@@ -126,6 +126,10 @@ pub enum OperationKind {
         ty: TypeId,
         fields: Vec<ValueId>,
     },
+    Intrinsic {
+        operation: crate::Intrinsic,
+        arguments: Vec<ValueId>,
+    },
     Call {
         target: CallTarget,
         arguments: Vec<CallArgument>,

@@ -6,7 +6,8 @@ use crate::source_map::SourceOrigin;
 use crate::{HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId};
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::ast::{
-    Arg, AssignOp, AstNode, Expr, FnItem, ParamKind, Pattern, Statement, code_statements,
+    Arg, AssignOp, AstNode, BinOp, Expr, FnItem, ParamKind, Pattern, Statement, UnOp,
+    code_statements,
 };
 use compose_syntax::{Span, SyntaxNode};
 use compose_typeinfo::{FieldId, FunctionId};
@@ -501,6 +502,68 @@ impl BodyEmitter<'_, '_> {
                     })
                     .collect::<Result<_, _>>()?;
                 hir::NodeKind::AllocateClass { fields }
+            }
+            Expr::Unary(unary) => {
+                let argument = self.emit_expr(unary.expr())?;
+                let operation = match unary.op() {
+                    UnOp::Plus => {
+                        self.values.insert(id, argument);
+                        return Ok(argument);
+                    }
+                    UnOp::Minus => crate::Intrinsic::IntNeg,
+                    UnOp::Bang => crate::Intrinsic::BoolNot,
+                    UnOp::Tilde | UnOp::Star => {
+                        return Err(Error::Unsupported {
+                            span: expression.span(),
+                            construct: "unary operator",
+                        });
+                    }
+                };
+                hir::NodeKind::Intrinsic {
+                    operation,
+                    arguments: vec![argument],
+                }
+            }
+            Expr::Binary(binary) => {
+                let operation = match binary.op() {
+                    BinOp::Add => crate::Intrinsic::IntAdd,
+                    BinOp::Sub => crate::Intrinsic::IntSub,
+                    BinOp::Mul => crate::Intrinsic::IntMul,
+                    BinOp::Div => crate::Intrinsic::IntDiv,
+                    BinOp::Mod => crate::Intrinsic::IntRem,
+                    BinOp::And | BinOp::Or => {
+                        return Err(Error::Unsupported {
+                            span: expression.span(),
+                            construct: "short-circuit boolean expression",
+                        });
+                    }
+                    BinOp::Eq | BinOp::Neq => {
+                        return Err(Error::Unsupported {
+                            span: expression.span(),
+                            construct: "interface-dispatched equality",
+                        });
+                    }
+                    BinOp::Lt
+                    | BinOp::Lte
+                    | BinOp::Gt
+                    | BinOp::Gte
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::BitShl
+                    | BinOp::BitShr => {
+                        return Err(Error::Unsupported {
+                            span: expression.span(),
+                            construct: "binary operator",
+                        });
+                    }
+                };
+                let lhs = self.emit_expr(binary.lhs())?;
+                let rhs = self.emit_expr(binary.rhs())?;
+                hir::NodeKind::Intrinsic {
+                    operation,
+                    arguments: vec![lhs, rhs],
+                }
             }
             _ => {
                 return Err(Error::Unsupported {

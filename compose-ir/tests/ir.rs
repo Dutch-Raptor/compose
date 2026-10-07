@@ -585,3 +585,62 @@ fn verifier_rejects_field_types_that_disagree_with_their_class_layout() {
     let error = verify_hir(&program).unwrap_err();
     assert!(error.message.contains("allocation field"), "{error}");
 }
+
+#[test]
+fn emits_language_core_primitives_as_typed_intrinsics() {
+    let world = compose_test_support::TestWorld::builder()
+        .entrypoint(
+            "main.cmps",
+            "fn main() { let value = -(1 + 2) * 3 / 4 % 5; let flag = !false; let same = +value; }",
+        )
+        .build()
+        .unwrap();
+    let checked = compose_types::check_checked_program(&world, world.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+
+    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let text = print::hir(&program).to_string();
+    for operation in ["IntAdd", "IntNeg", "IntMul", "IntDiv", "IntRem", "BoolNot"] {
+        assert!(text.contains(operation), "missing {operation} in {text}");
+    }
+}
+
+#[test]
+fn verifier_rejects_intrinsics_with_the_wrong_operand_type() {
+    let mut program = hir::Program::default();
+    let unit = program.types.intern(TypeKind::Unit);
+    let boolean = program.types.intern(TypeKind::Bool);
+    let int = program.types.intern(TypeKind::Int);
+    program.functions.push(hir::Function {
+        name: "broken".into(),
+        type_parameters: vec![],
+        locals: vec![],
+        parameters: vec![],
+        result: unit,
+        entry: RegionId::from_index(0).unwrap(),
+        regions: vec![hir::Region {
+            nodes: vec![
+                hir::Node {
+                    ty: boolean,
+                    kind: hir::NodeKind::Bool(true),
+                    source: None,
+                },
+                hir::Node {
+                    ty: int,
+                    kind: hir::NodeKind::Intrinsic {
+                        operation: compose_ir::Intrinsic::IntNeg,
+                        arguments: vec![NodeId::from_index(0).unwrap()],
+                    },
+                    source: None,
+                },
+            ],
+            terminator: hir::Terminator::Return(None),
+            source: None,
+        }],
+        source: None,
+    });
+
+    let error = verify_hir(&program).unwrap_err();
+    assert!(error.message.contains("intrinsic operand"), "{error}");
+}

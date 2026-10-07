@@ -7,6 +7,7 @@
 //! [`verify::verify_mir`] whenever an adapter constructs or transforms IR.
 
 mod ids;
+mod operation;
 mod types;
 
 pub mod emit;
@@ -18,4 +19,5 @@ pub mod source_map;
 pub mod verify;
 
 pub use ids::*;
+pub use operation::Intrinsic;
 pub use types::{FunctionParameter, ParameterMode, TypeKind, TypeTable};

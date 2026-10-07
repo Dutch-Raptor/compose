@@ -68,6 +68,34 @@ fn require_kind(
     }
 }
 
+fn verify_intrinsic(
+    types: &crate::TypeTable,
+    operation: crate::Intrinsic,
+    arguments: &[TypeId],
+    result: TypeId,
+    path: &str,
+) -> Result<(), Error> {
+    if arguments.len() != operation.arity() {
+        return Err(Error::new(
+            path,
+            "intrinsic operand count differs from its operation",
+        ));
+    }
+    let expected = match operation {
+        crate::Intrinsic::BoolNot => crate::TypeKind::Bool,
+        crate::Intrinsic::IntNeg
+        | crate::Intrinsic::IntAdd
+        | crate::Intrinsic::IntSub
+        | crate::Intrinsic::IntMul
+        | crate::Intrinsic::IntDiv
+        | crate::Intrinsic::IntRem => crate::TypeKind::Int,
+    };
+    for argument in arguments {
+        require_kind(types, *argument, &expected, path, "intrinsic operand")?;
+    }
+    require_kind(types, result, &expected, path, "intrinsic result")
+}
+
 fn require_substituted_type(
     types: &crate::TypeTable,
     actual: TypeId,
@@ -639,6 +667,19 @@ fn verify_hir_node(
                 )?;
             }
         }
+        hir::NodeKind::Intrinsic {
+            operation,
+            arguments,
+        } => {
+            let argument_types = arguments
+                .iter()
+                .map(|argument| {
+                    prior_node(*argument, node_index, path)?;
+                    Ok(node_type(*argument).expect("prior nodes exist"))
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            verify_intrinsic(&program.types, *operation, &argument_types, node.ty, path)?;
+        }
         hir::NodeKind::Call {
             target,
             type_arguments,
@@ -1154,6 +1195,10 @@ fn verify_mir_operation(
         | mir::OperationKind::Bool(_)
         | mir::OperationKind::Int(_)
         | mir::OperationKind::String(_) => mir::Impact::Pure,
+        mir::OperationKind::Intrinsic { operation, .. } if operation.may_fail() => {
+            mir::Impact::Failing
+        }
+        mir::OperationKind::Intrinsic { .. } => mir::Impact::Pure,
         mir::OperationKind::Load(_) => mir::Impact::Read,
         mir::OperationKind::Initialize { .. } | mir::OperationKind::Store { .. } => {
             mir::Impact::Write
@@ -1183,6 +1228,9 @@ fn verify_mir_operation(
         mir::OperationKind::AllocateClass { fields, .. }
         | mir::OperationKind::Closure {
             captures: fields, ..
+        }
+        | mir::OperationKind::Intrinsic {
+            arguments: fields, ..
         } => {
             for value in fields {
                 prior_value(*value, block_start, current, path)?;
@@ -1265,6 +1313,22 @@ fn verify_mir_operation(
         mir::OperationKind::AllocateClass { ty, .. } => {
             type_exists(&program.types, *ty, path)?;
             require_type(operation.ty, *ty, path, "allocation result")
+        }
+        mir::OperationKind::Intrinsic {
+            operation: intrinsic,
+            arguments,
+        } => {
+            let argument_types = arguments
+                .iter()
+                .map(|argument| value_types[argument.index()])
+                .collect::<Vec<_>>();
+            verify_intrinsic(
+                &program.types,
+                *intrinsic,
+                &argument_types,
+                operation.ty,
+                path,
+            )
         }
         mir::OperationKind::Call { target, arguments } => match target {
             mir::CallTarget::Direct(function) => {
