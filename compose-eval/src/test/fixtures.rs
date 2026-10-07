@@ -89,9 +89,10 @@ fn recovery_preserves_symbols_and_types_but_requires_exact_upstream_errors() {
     let span = world
         .generated_span(world.marker("main.comp", "literal"))
         .unwrap();
-    let id = checked.expression_ids.get_expr_id(span).unwrap();
+    let id = checked.source.expression_ids.get_expr_id(span).unwrap();
     assert!(
         checked
+            .expressions
             .bodies
             .values()
             .any(|body| body.expression_types.get(&id) == Some(&compose_types::Type::Int))
