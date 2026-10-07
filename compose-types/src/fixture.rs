@@ -1,4 +1,8 @@
 //! Source-based checking with ordinary or explicitly declared recovery contracts.
+//!
+//! Call [`check_fixture`] with the same [`TestWorld`] used by parser and resolver
+//! fixtures. Check [`CheckedFixture::reached`] before reading the optional report;
+//! recovery contracts may intentionally expose partial semantic information.
 use crate::FileCheckResult;
 use compose_library::diag::{FileResult, SourceDiagnostic};
 use compose_resolve::fixture::{ResolvedFixture, resolve_fixture};
@@ -52,7 +56,7 @@ pub fn check_fixture(world: &TestWorld, contract: &AnalysisContract) -> FileResu
             })
         })
         .collect();
-    for warning in &report.warnings {
+    for warning in &report.messages.warnings {
         if !frontend.warnings.contains(warning) {
             frontend.warnings.push(warning.clone());
         }

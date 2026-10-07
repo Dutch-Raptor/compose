@@ -166,7 +166,7 @@ editor, as described by the [LSP snippet edit contract](https://github.com/micro
 
 `Unknown::causes` contains opaque
 `DiagnosticId`s. Follow local causes with `result.diagnostics[id]`, or use
-`FileCheckResult::diagnostics` for file-wide lookup, including declaration errors
+`FileCheckResult::messages.errors` for file-wide lookup, including declaration errors
 imported into multiple bodies. `TypingResult::external_errors` identifies those
 imported causes. An imported error makes a body invalid without re-emitting it.
 Use `.iter()` or `.as_slice()` to inspect body diagnostics in emission order. IDs
@@ -193,9 +193,8 @@ Counts and positional argument/branch indices remain documented `usize` values.
 
 ## Source checking and CLI
 
-`FileCheckResult` retains the expression-ID table, name-resolution output,
-portable `DeclaredSignature`s, builtin member resolutions, per-body `TypingResult`s,
-and a file-wide diagnostic table. `DeclaredType::Unknown` refers to an existing
+`FileCheckResult` groups source identity and resolution, portable declarations,
+per-expression checking output, and diagnostic messages. `DeclaredType::Unknown` refers to an existing
 error without transferring live inference variables between bodies. Only the
 invalid annotation leaf becomes unavailable; surrounding `Vec`/`Fn` structure
 and valid sibling annotations survive.

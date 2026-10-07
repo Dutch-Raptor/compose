@@ -1,3 +1,5 @@
+//! `compose check` and `compose infer` execution and diagnostic presentation.
+
 use crate::{FileArgs, error::CliError, world::SystemWorld};
 use compose_library::SourceDiagnostic;
 use compose_types::check_program;
@@ -14,14 +16,25 @@ pub fn check(args: FileArgs, show_types: bool) -> Result<(), CliError> {
     }
     let graph = world.module_graph()?;
     let report = check_program(&world, &graph)?;
-    crate::print_diagnostics(&world, &report.source_diagnostics(), &report.warnings)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    crate::print_diagnostics(
+        &world,
+        &report.source_diagnostics(),
+        &report.messages.warnings,
+    )
+    .map_err(|error| std::io::Error::other(error.to_string()))?;
     if show_types {
         let mut entries: Vec<_> = report
+            .expressions
             .bodies
             .values()
             .flat_map(|body| &body.expression_types)
-            .filter_map(|(id, ty)| report.expression_ids.get_span(*id).map(|span| (span, ty)))
+            .filter_map(|(id, ty)| {
+                report
+                    .source
+                    .expression_ids
+                    .get_span(*id)
+                    .map(|span| (span, ty))
+            })
             .collect();
         entries.sort_by_key(|(span, _)| span.range().map(|r| (r.start, r.end)));
         let notes: Vec<_> = entries
@@ -31,7 +44,7 @@ pub fn check(args: FileArgs, show_types: bool) -> Result<(), CliError> {
                     span,
                     format!(
                         "type `{}`",
-                        ty.display_with_symbols(Some(&report.resolution.symbol_table))
+                        ty.display_with_symbols(Some(&report.source.resolution.symbol_table))
                     ),
                 )
             })

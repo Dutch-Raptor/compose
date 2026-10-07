@@ -33,9 +33,10 @@ pub fn eval_function(
     };
     if !report.is_valid() {
         return Warned::new(Err(report.source_diagnostics().into_iter().collect()))
-            .with_warnings(report.warnings.into_iter().collect());
+            .with_warnings(report.messages.warnings.into_iter().collect());
     }
     let program = report
+        .source
         .resolution
         .program
         .as_ref()
@@ -52,10 +53,10 @@ pub fn eval_function(
     vm.checked_interfaces = Default::default();
     vm.load_checked_interfaces(&report);
     let symbols: std::collections::HashSet<_> = program.symbols.iter().copied().collect();
-    for (expr, symbol) in &report.resolution.expr_to_symbol {
-        let symbol = report.resolution.symbol_table.canonical(*symbol);
+    for (expr, symbol) in &report.source.resolution.expr_to_symbol {
+        let symbol = report.source.resolution.symbol_table.canonical(*symbol);
         if symbols.contains(&symbol) {
-            if let Some(span) = report.expression_ids.get_span(*expr) {
+            if let Some(span) = report.source.expression_ids.get_span(*expr) {
                 vm.linked_symbols.insert(span, symbol);
             }
         }
@@ -66,14 +67,14 @@ pub fn eval_function(
             program.index.qualified_name(DeclarationId(id)),
         );
     }
-    for (expr, interface) in &report.interface_dispatch {
-        if let Some(span) = report.expression_ids.get_span(*expr) {
+    for (expr, interface) in &report.expressions.interface_dispatch {
+        if let Some(span) = report.source.expression_ids.get_span(*expr) {
             vm.interface_dispatch.insert(span, interface.to_string());
         }
     }
-    for body in report.bodies.values() {
+    for body in report.expressions.bodies.values() {
         for (expr, (_, interface, _)) in &body.coercions {
-            if let Some(span) = report.expression_ids.get_span(*expr) {
+            if let Some(span) = report.source.expression_ids.get_span(*expr) {
                 vm.coercions.insert(span, interface.to_string());
             }
         }
@@ -186,10 +187,10 @@ pub fn eval_function(
     });
     vm.program_mode = false;
     match result {
-        Err(errors) => build_err(&report.warnings, vm, errors),
+        Err(errors) => build_err(&report.messages.warnings, vm, errors),
         Ok(value) => {
             let mut warnings = vm.sink_mut().take_warnings();
-            warnings.extend(report.warnings);
+            warnings.extend(report.messages.warnings);
             Warned::new(Ok(value)).with_warnings(warnings)
         }
     }

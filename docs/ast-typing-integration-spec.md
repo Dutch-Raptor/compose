@@ -174,11 +174,11 @@ malformed bodies and definite-initialization checking are later milestones.
 entry Source, resolves names silently and checks the agreed subset. File access
 failures return `Err`; language errors produce an ordinary partial result.
 
-`FileCheckResult` contains the `ExprIdTable`, `ResolutionResult`, portable
-`DeclaredSignature`s keyed by `SymbolId`, resolved builtin member uses, per-body
-`TypingResult`s keyed by the module/function's `ExprId`, structured diagnostics
-keyed by `DiagnosticId`, and warnings. `source_diagnostics()` converts and sorts
-errors for presentation. It does not suppress or merge them.
+`FileCheckResult` groups its output by phase: `source` contains the `ExprIdTable`
+and `ResolutionResult`; `declarations` contains portable declaration data;
+`expressions` contains resolved member uses and per-body `TypingResult`s; and
+`messages` contains structured errors and warnings. `source_diagnostics()`
+converts and sorts errors for presentation. It does not suppress or merge them.
 
 `DeclaredType` preserves Int, Bool, Unit, Vec, Fn and rigid parameter structure;
 an erroneous leaf is `Error(DiagnosticId)`. Instantiation imports that cause into

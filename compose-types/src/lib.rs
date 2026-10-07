@@ -18,6 +18,7 @@ mod body;
 mod check;
 mod declared;
 pub use check::{
-    CheckDiagnostic, FieldInfo, FileCheckResult, FunctionInfo, Member, check_file, check_program,
+    CheckDiagnostic, FieldInfo, FileCheckResult, FileDeclarations, FileDiagnostics,
+    FileExpressions, FileSource, FunctionInfo, Member, check_file, check_program,
 };
 pub use declared::{DeclaredSignature, DeclaredType};

@@ -201,6 +201,7 @@ fn checks_declared_functions_and_module_bindings() {
     assert!(report.is_valid(), "{:?}", report.source_diagnostics());
     assert!(
         report
+            .expressions
             .bodies
             .values()
             .any(|body| body.binding_types.values().any(|ty| *ty == Type::Int))
@@ -236,7 +237,7 @@ fn output_callables_defaults_and_never() {
         assert!(!report.is_valid(), "accepted {source}");
     }
     let report = check("fn f() -> Int { panic(\"x\"); return 4; return 5; }");
-    assert_eq!(report.warnings.len(), 1);
+    assert_eq!(report.messages.warnings.len(), 1);
 }
 
 #[test]
@@ -250,6 +251,7 @@ fn source_interface_witnesses_and_coercions() {
     assert!(report.is_valid(), "{:?}", report.source_diagnostics());
     assert!(
         report
+            .expressions
             .bodies
             .values()
             .any(|body| !body.coercions.is_empty())
@@ -442,6 +444,7 @@ fn declaration_views_join_metadata_and_types_and_handle_partial_reports() {
     assert!(report.is_valid(), "{:?}", report.source_diagnostics());
     let find_symbol = |name: &str| {
         *report
+            .source
             .resolution
             .symbol_table
             .iter()
@@ -450,11 +453,13 @@ fn declaration_views_join_metadata_and_types_and_handle_partial_reports() {
             .0
     };
     let function_id = report
+        .source
         .resolution
         .symbol_table
         .function_id(find_symbol("read"))
         .expect("callable identity");
     let field_id = report
+        .source
         .resolution
         .symbol_table
         .field_id(find_symbol("value"))
@@ -477,8 +482,8 @@ fn declaration_views_join_metadata_and_types_and_handle_partial_reports() {
             .field(FieldId::from_symbol(function_id.symbol()))
             .is_none()
     );
-    report.signatures.remove(&function_id);
-    report.member_types.remove(&field_id);
+    report.declarations.signatures.remove(&function_id);
+    report.declarations.member_types.remove(&field_id);
     assert!(report.function(function_id).is_none());
     assert!(report.field(field_id).is_none());
 }
@@ -561,11 +566,13 @@ fn expression_type(report: &compose_types::FileCheckResult, text: &str, snippet:
     let prefix = source.text().find(text).expect("authored body");
     let start = prefix + text.rfind(snippet).expect("snippet exists");
     report
+        .expressions
         .bodies
         .values()
         .flat_map(|body| &body.expression_types)
         .find(|(id, _)| {
             report
+                .source
                 .expression_ids
                 .get_span(**id)
                 .and_then(compose_syntax::Span::range)
@@ -621,7 +628,7 @@ fn branch_joining_discard_and_return_precedence_follow_source_order() {
     for text in ["let a = if (true) { 4 } else { false };", "if (true) { 4 }"] {
         let report = check(text);
         assert_eq!(
-            report.diagnostics.len(),
+            report.messages.errors.len(),
             1,
             "{:?}",
             report.source_diagnostics()
@@ -725,7 +732,7 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
         "fn make(x: Missing) -> Vec<Int> { Vec::new() } let a = make(4); let b = make(true);";
     let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);
     assert_eq!(
-        report.diagnostics.len(),
+        report.messages.errors.len(),
         1,
         "{:?}",
         report.source_diagnostics()
@@ -737,7 +744,7 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
     let text = "fn make() -> Vec<Missing> { Vec::new() } let a = make();";
     let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);
     assert_eq!(
-        report.diagnostics.len(),
+        report.messages.errors.len(),
         1,
         "{:?}",
         report.source_diagnostics()
@@ -755,7 +762,7 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
         unknown
             .causes()
             .iter()
-            .all(|cause| report.diagnostics.contains_key(cause))
+            .all(|cause| report.messages.errors.contains_key(cause))
     );
     for text in [
         "fn missing(x) -> Int { 4 } let a = missing(true);",
@@ -770,7 +777,7 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
             check(text)
         };
         assert_eq!(
-            report.diagnostics.len(),
+            report.messages.errors.len(),
             1,
             "{text}: {:?}",
             report.source_diagnostics()
@@ -807,17 +814,17 @@ fn unknown_values_block_cascades_without_hiding_independent_errors() {
     let text = "let x = missing; let y = x; y(1); fn bad() -> Bool { 4 }";
     let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);
     assert_eq!(
-        report.diagnostics.len(),
+        report.messages.errors.len(),
         2,
         "{:?}",
         report.source_diagnostics()
     );
     let text = "fn known(x: Int) -> Bool { true } let out = known(false);";
     let report = check(text);
-    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.messages.errors.len(), 1);
     assert_eq!(expression_type(&report, text, "known(false)"), Type::Bool);
     let report = check("let v = Vec::new();");
-    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.messages.errors.len(), 1);
     assert!(
         report.source_diagnostics()[0]
             .message
@@ -840,7 +847,7 @@ fn completion_propagates_through_conditions_and_call_operands() {
         "fn take(a: Int, b: Int) -> Bool { true } fn f() -> Int { take({ return 4; }, missing) }";
     let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);
     assert_eq!(
-        report.diagnostics.len(),
+        report.messages.errors.len(),
         1,
         "{:?}",
         report.source_diagnostics()
@@ -860,7 +867,7 @@ fn unresolved_receivers_do_not_produce_mutability_cascades() {
         &["E0011"],
     );
     assert_eq!(
-        report.diagnostics.len(),
+        report.messages.errors.len(),
         1,
         "{:?}",
         report.source_diagnostics()
@@ -883,7 +890,7 @@ fn function_items_are_not_assignment_places() {
 fn unsupported_binding_forms_keep_their_originating_error() {
     let report = check("let [a, b] = 4; let x = a; let y = b;");
     assert_eq!(
-        report.diagnostics.len(),
+        report.messages.errors.len(),
         1,
         "{:?}",
         report.source_diagnostics()
@@ -895,7 +902,7 @@ fn nested_signature_errors_do_not_discard_the_enclosing_body() {
     let text = "let n = { fn f(x) -> Int { 4 } f(true) };";
     let report = check_recovering(text, compose_test_support::Stage::Parse, &["<uncoded>"]);
     assert_eq!(
-        report.diagnostics.len(),
+        report.messages.errors.len(),
         1,
         "{:?}",
         report.source_diagnostics()
@@ -1085,16 +1092,17 @@ fn empty_existential_advisory_is_suppressible_and_concrete_bounds_are_quiet() {
     assert!(report.is_valid(), "{:?}", report.source_diagnostics());
     assert!(
         report
+            .messages
             .warnings
             .iter()
             .any(|warning| warning.code.is_some_and(|code| code.code == "W0002"))
     );
     world.policy.suppressed_warnings.push("W0002".into());
-    assert!(check_file(&world).unwrap().warnings.is_empty());
+    assert!(check_file(&world).unwrap().messages.warnings.is_empty());
     let report = check(
         "interface Named { fn name(self) -> String; } fn accept<T>(x:T) where T: concrete Named {}",
     );
-    assert!(report.warnings.is_empty());
+    assert!(report.messages.warnings.is_empty());
 }
 
 #[test]

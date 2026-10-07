@@ -55,11 +55,12 @@ fn aliases_have_binding_identity_and_modules_have_source_destinations() {
     let root_id = fixture.entry_point();
     let symbol_at = |offset: usize| {
         report
+            .source
             .resolution
             .expr_to_symbol
             .iter()
             .find_map(|(expr, symbol)| {
-                let span = report.expression_ids.get_span(*expr)?;
+                let span = report.source.expression_ids.get_span(*expr)?;
                 (span.id() == Some(root_id) && span.range()?.start == offset).then_some(*symbol)
             })
             .unwrap()
@@ -68,7 +69,7 @@ fn aliases_have_binding_identity_and_modules_have_source_destinations() {
     let again = symbol_at(root.find("as Again").unwrap() + 3);
     let local = symbol_at(root.find("as Local").unwrap() + 3);
     let counter = symbol_at(root.find("::Counter").unwrap() + 2);
-    let symbols = &report.resolution.symbol_table;
+    let symbols = &report.source.resolution.symbol_table;
     assert_ne!(count, counter);
     assert_eq!(symbols.get(count).unwrap().alias_of, Some(counter));
     assert_eq!(symbols.get(again).unwrap().alias_of, Some(count));
@@ -105,8 +106,8 @@ fn reexport_aliases_and_module_aliases_retain_target_links() {
         ("facade.cmps", "pub use root::definitions::Item as Renamed;"),
     ]);
     let report = fixture.valid();
-    let symbols = &report.resolution.symbol_table;
-    let program = report.resolution.program.as_ref().unwrap();
+    let symbols = &report.source.resolution.symbol_table;
+    let program = report.source.resolution.program.as_ref().unwrap();
     let find = |name: &str| {
         symbols
             .iter()
@@ -144,7 +145,7 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
         ("helpers.cmps", "pub fn value() -> Int { 4 }"),
     ]);
     let report = fixture.valid();
-    let program = report.resolution.program.as_ref().unwrap();
+    let program = report.source.resolution.program.as_ref().unwrap();
     let actual = program
         .index
         .resolve_path(compose_project::ModuleId(0), &["helpers", "value"])
@@ -155,12 +156,14 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
         .unwrap();
     assert_eq!(actual, alias);
     let function = report
+        .source
         .resolution
         .symbol_table
         .function_id(program.symbols[actual.0])
         .expect("resolved callable");
-    assert!(report.signatures.contains_key(&function));
+    assert!(report.declarations.signatures.contains_key(&function));
     let alias_symbol = *report
+        .source
         .resolution
         .symbol_table
         .iter()
@@ -168,6 +171,7 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
         .expect("import alias")
         .0;
     let alias_function = report
+        .source
         .resolution
         .symbol_table
         .function_id(alias_symbol)
@@ -178,7 +182,7 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
     assert_eq!(declaration.symbol.id(), function);
     assert!(std::ptr::eq(
         declaration.signature,
-        &report.signatures[&function]
+        &report.declarations.signatures[&function]
     ));
 }
 
@@ -407,7 +411,7 @@ fn conflicting_imports_have_no_order_dependent_export_winner() {
     ]);
     let report = fixture.check();
     assert!(!report.is_valid());
-    let program = report.resolution.program.as_ref().unwrap();
+    let program = report.source.resolution.program.as_ref().unwrap();
     assert!(matches!(
         program
             .index
@@ -426,13 +430,14 @@ fn source_docs_and_relative_paths_survive_program_resolution() {
         ),
     ]);
     let report = fixture.valid();
-    let program = report.resolution.program.as_ref().unwrap();
+    let program = report.source.resolution.program.as_ref().unwrap();
     let declaration = program
         .index
         .resolve_path(compose_project::ModuleId(0), &["a", "read"])
         .unwrap();
     assert_eq!(
         report
+            .source
             .resolution
             .symbol_table
             .get(program.symbols[declaration.0])

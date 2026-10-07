@@ -1,8 +1,19 @@
-/*!
-The Compose Interpreter
-
-
-*/
+//! Static-checking evaluation for Compose source and linked programs.
+//!
+//! Create a [`Machine`] from the embedding [`World`](compose_library::World).
+//! Use [`eval_program`] for a discovered module graph, [`eval_source`] for an
+//! already loaded standalone source, or [`eval_source_range`] for an authored
+//! expression range. Program evaluation runs the checker before executing the
+//! selected entry point and returns warnings separately from errors.
+//!
+//! The [`mod@test`] module provides the shortest path for executable examples:
+//!
+//! ```
+//! use compose_eval::test::assert_eval_value;
+//! use compose_library::Value;
+//!
+//! assert_eq!(assert_eval_value("1 + 2", "Int"), Value::Int(3));
+//! ```
 
 mod access;
 mod evaluated;
@@ -236,18 +247,18 @@ pub fn eval_source_range(
     let errors = report.source_diagnostics();
     if !errors.is_empty() {
         return Warned::new(Err(errors.into_iter().collect()))
-            .with_warnings(report.warnings.into());
+            .with_warnings(report.messages.warnings.into());
     }
     {
         vm.load_checked_interfaces(&report);
-        for (expr, interface) in &report.interface_dispatch {
-            if let Some(span) = report.expression_ids.get_span(*expr) {
+        for (expr, interface) in &report.expressions.interface_dispatch {
+            if let Some(span) = report.source.expression_ids.get_span(*expr) {
                 vm.interface_dispatch.insert(span, interface.to_string());
             }
         }
-        for body in report.bodies.values() {
+        for body in report.expressions.bodies.values() {
             for (expr, (_, interface, _)) in &body.coercions {
-                if let Some(span) = report.expression_ids.get_span(*expr) {
+                if let Some(span) = report.source.expression_ids.get_span(*expr) {
                     vm.coercions.insert(span, interface.to_string());
                 }
             }

@@ -59,8 +59,8 @@ impl Machine<'_> {
             .iter()
             .map(|(i, s)| (*i, s.clone()))
             .collect();
-        checked.interface_self = report.interface_self.clone();
-        for ty in report.type_templates.values() {
+        checked.interface_self = report.declarations.interface_self.clone();
+        for ty in report.declarations.type_templates.values() {
             if let compose_types::DeclaredType::App(identity, args) = ty {
                 checked.interface_parameters.insert(
                     identity.clone(),
@@ -74,6 +74,7 @@ impl Machine<'_> {
             }
         }
         checked.implementations = report
+            .declarations
             .implementations
             .iter()
             .filter_map(|i| {
@@ -100,12 +101,12 @@ impl Machine<'_> {
                 })
             })
             .collect();
-        checked.sources = report.implementation_sources.clone();
-        for (expr, symbol) in &report.resolution.expr_to_symbol {
-            if let Some(span) = report.expression_ids.get_span(*expr) {
-                let symbol = report.resolution.symbol_table.canonical(*symbol);
+        checked.sources = report.declarations.implementation_sources.clone();
+        for (expr, symbol) in &report.source.resolution.expr_to_symbol {
+            if let Some(span) = report.source.expression_ids.get_span(*expr) {
+                let symbol = report.source.resolution.symbol_table.canonical(*symbol);
                 checked.symbols.insert(span, symbol);
-                if let Some(ty) = report.type_templates.get(&symbol) {
+                if let Some(ty) = report.declarations.type_templates.get(&symbol) {
                     if ty.unknown_paths(|_| true).is_empty() {
                         checked.declarations.insert(
                             span,
@@ -117,16 +118,16 @@ impl Machine<'_> {
                 }
             }
         }
-        for body in report.bodies.values() {
+        for body in report.expressions.bodies.values() {
             for (expr, ty) in &body.expression_types {
                 if let (Some(span), Some(ty)) =
-                    (report.expression_ids.get_span(*expr), portable(ty))
+                    (report.source.expression_ids.get_span(*expr), portable(ty))
                 {
                     checked.expressions.insert(span, ty);
                 }
             }
             for (expr, substitutions) in &body.instantiations {
-                if let Some(span) = report.expression_ids.get_span(*expr) {
+                if let Some(span) = report.source.expression_ids.get_span(*expr) {
                     checked.instantiations.insert(
                         span,
                         substitutions
@@ -137,7 +138,7 @@ impl Machine<'_> {
                 }
             }
             for (expr, evidence) in &body.evidence {
-                if let Some(span) = report.expression_ids.get_span(*expr) {
+                if let Some(span) = report.source.expression_ids.get_span(*expr) {
                     checked.evidence.insert(
                         span,
                         evidence
@@ -155,10 +156,11 @@ impl Machine<'_> {
                 }
             }
         }
-        for (expr, symbol) in &report.members {
+        for (expr, symbol) in &report.expressions.members {
             if let (Some(span), Some(function)) = (
-                report.expression_ids.get_span(*expr),
+                report.source.expression_ids.get_span(*expr),
                 report
+                    .source
                     .resolution
                     .symbol_table
                     .function_id(*symbol)

@@ -35,9 +35,16 @@ impl CheckDiagnostic {
     }
 }
 
-/// Partial semantic output remains available even when the file has errors.
-pub struct FileCheckResult {
-    ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
+/// Source identities and name-resolution output shared by every later phase.
+pub struct FileSource {
+    /// Real syntax identities shared by resolution and all body tables.
+    pub expression_ids: ExprIdTable,
+    /// Resolved names and scopes used during lowering.
+    pub resolution: ResolutionResult,
+}
+
+/// Portable declarations collected independently of executable bodies.
+pub struct FileDeclarations {
     /// Source overrides used for documentation after selecting an implementation.
     pub implementation_members: BTreeMap<(usize, String), FunctionId>,
     prelude_interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
@@ -51,24 +58,48 @@ pub struct FileCheckResult {
     pub implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
     /// Maps each implementation's source span to its index in `implementations`.
     pub implementation_sources: BTreeMap<Span, usize>,
-    /// Interface contracts selected for member dispatch, keyed by source use.
-    pub interface_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
-    /// Real syntax identities shared by resolution and all body tables.
-    pub expression_ids: ExprIdTable,
-    /// Resolved names and scopes used during lowering.
-    pub resolution: ResolutionResult,
     /// Signatures are independent of their bodies and of all call sites.
     pub signatures: BTreeMap<FunctionId, DeclaredSignature>,
-    /// Resolved member uses, including fields, paths, and method calls.
-    pub members: BTreeMap<ExprId, SymbolId>,
     /// Declared source field types keyed by their member identity.
     pub member_types: BTreeMap<FieldId, DeclaredType>,
+}
+
+/// Per-expression results produced while checking module and function bodies.
+pub struct FileExpressions {
+    /// Interface contracts selected for member dispatch, keyed by source use.
+    pub interface_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
+    /// Resolved member uses, including fields, paths, and method calls.
+    pub members: BTreeMap<ExprId, SymbolId>,
     /// Module and function bodies keyed by their actual syntax identity.
     pub bodies: BTreeMap<ExprId, TypingResult>,
+}
+
+/// Errors, warnings, and source context retained for diagnostic presentation.
+pub struct FileDiagnostics {
+    ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
     /// File-wide lookup for every cause, including imported declaration errors.
-    pub diagnostics: BTreeMap<DiagnosticId, CheckDiagnostic>,
+    pub errors: BTreeMap<DiagnosticId, CheckDiagnostic>,
     /// Non-fatal parser warnings, kept separate from errors.
     pub warnings: Vec<SourceDiagnostic>,
+}
+
+/// Checker-owned output that does not retain the borrowed source index.
+struct FileAnalysis {
+    declarations: FileDeclarations,
+    expressions: FileExpressions,
+    diagnostics: FileDiagnostics,
+}
+
+/// Partial semantic output remains available even when the file has errors.
+pub struct FileCheckResult {
+    /// Source identities and resolution shared by downstream adapters.
+    pub source: FileSource,
+    /// Portable declaration information.
+    pub declarations: FileDeclarations,
+    /// Results of checking executable expressions.
+    pub expressions: FileExpressions,
+    /// Structured errors and warnings.
+    pub messages: FileDiagnostics,
 }
 
 /// A callable's validated resolver metadata and portable declared signature.
@@ -93,24 +124,24 @@ impl FileCheckResult {
     /// Join a callable declaration's metadata and signature, following aliases.
     /// Missing or inconsistent entries in a partial report return `None`.
     pub fn function(&self, id: FunctionId) -> Option<FunctionInfo<'_>> {
-        let symbols = &self.resolution.symbol_table;
+        let symbols = &self.source.resolution.symbol_table;
         symbols.get(id)?;
         let canonical = FunctionId::from_symbol(symbols.canonical(id.symbol()));
         Some(FunctionInfo {
             symbol: symbols.get(canonical)?,
-            signature: self.signatures.get(&canonical)?,
+            signature: self.declarations.signatures.get(&canonical)?,
         })
     }
 
     /// Join a field declaration's metadata and type, following aliases.
     /// Missing or inconsistent entries in a partial report return `None`.
     pub fn field(&self, id: FieldId) -> Option<FieldInfo<'_>> {
-        let symbols = &self.resolution.symbol_table;
+        let symbols = &self.source.resolution.symbol_table;
         symbols.get(id)?;
         let canonical = FieldId::from_symbol(symbols.canonical(id.symbol()));
         Some(FieldInfo {
             symbol: symbols.get(canonical)?,
-            ty: self.member_types.get(&canonical)?,
+            ty: self.declarations.member_types.get(&canonical)?,
         })
     }
 
@@ -122,18 +153,19 @@ impl FileCheckResult {
         span: Span,
     ) -> Vec<&Member> {
         use crate::declared::LowerDeclared;
-        let Some(expression) = self.expression_ids.get_expr_id(span) else {
+        let Some(expression) = self.source.expression_ids.get_expr_id(span) else {
             return vec![];
         };
         let origin = Origin::new(expression, span, OriginKind::Annotation);
         let mut solver = crate::TypeResolver::new();
         let interfaces = self
+            .declarations
             .interface_self
             .keys()
             .cloned()
-            .chain(self.prelude_interfaces.iter().cloned())
+            .chain(self.declarations.prelude_interfaces.iter().cloned())
             .collect();
-        solver.interfaces(interfaces, self.implementations.clone());
+        solver.interfaces(interfaces, self.declarations.implementations.clone());
         for (subject, interface, mode) in bounds {
             let subject = subject.lower(&mut solver, &origin, &BTreeMap::new());
             let interface = interface.lower(&mut solver, &origin, &BTreeMap::new());
@@ -142,6 +174,7 @@ impl FileCheckResult {
         let receiver =
             receiver.map_leaves(&mut |void| match *void {}, &mut |unknown| unknown.clone());
         let mut members: Vec<_> = self
+            .declarations
             .declared_members
             .iter()
             .filter(|member| self.member_applies(member, &receiver, bounds, span, &mut solver))
@@ -195,7 +228,8 @@ impl FileCheckResult {
         let DeclaredType::App(identity, _) = owner else {
             return false;
         };
-        self.interface_self.contains_key(identity) || self.prelude_interfaces.contains(identity)
+        self.declarations.interface_self.contains_key(identity)
+            || self.declarations.prelude_interfaces.contains(identity)
     }
 
     fn has_full_interface_evidence(
@@ -223,7 +257,7 @@ impl FileCheckResult {
         let DeclaredType::App(identity, _) = &member.owner else {
             return false;
         };
-        self.signatures[&member.symbol]
+        self.declarations.signatures[&member.symbol]
             .bounds
             .iter()
             .any(|(_, interface, mode)| {
@@ -234,10 +268,10 @@ impl FileCheckResult {
     /// Whether an interface declaration participates in lexical method lookup.
     pub fn interface_visible(&self, identity: &compose_typeinfo::TypeName, span: Span) -> bool {
         interface_visible(
-            &self.resolution,
-            &self.expression_ids,
-            &self.type_templates,
-            &self.prelude_interfaces,
+            &self.source.resolution,
+            &self.source.expression_ids,
+            &self.declarations.type_templates,
+            &self.declarations.prelude_interfaces,
             identity,
             span,
         )
@@ -245,20 +279,21 @@ impl FileCheckResult {
     /// Whether all checked declarations and bodies are valid.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.diagnostics.is_empty()
+        self.messages.errors.is_empty()
     }
 
     /// Deterministic presentation order, independent of body scheduling.
     #[must_use]
     pub fn source_diagnostics(&self) -> Vec<SourceDiagnostic> {
         let mut diagnostics: Vec<_> = self
-            .diagnostics
+            .messages
+            .errors
             .values()
             .map(|diagnostic| match diagnostic {
                 CheckDiagnostic::Frontend(d) => d.clone(),
                 CheckDiagnostic::Typing(d) => {
                     let mut diagnostic =
-                        d.to_source_diagnostic_with_symbols(&self.resolution.symbol_table);
+                        d.to_source_diagnostic_with_symbols(&self.source.resolution.symbol_table);
                     if let crate::DiagnosticPayload::MissingImplementation {
                         actual: actual @ crate::Type::Param(_),
                         interface,
@@ -269,11 +304,12 @@ impl FileCheckResult {
                         let subject = actual.map_leaves(&mut |v| match *v {}, &mut |_| d.id);
                         let required = interface.map_leaves(&mut |v| match *v {}, &mut |_| d.id);
                         if let Some((_, _, span)) = self
+                            .messages
                             .ordinary_bound_sites
                             .iter()
                             .find(|(ty, bound, _)| *ty == subject && *bound == required)
                         {
-                            let symbols = Some(&self.resolution.symbol_table);
+                            let symbols = Some(&self.source.resolution.symbol_table);
                             diagnostic.message = format!(
                                 "this operation requires `{}: concrete {}`",
                                 actual.display_with_symbols(symbols),
@@ -386,7 +422,10 @@ pub(crate) struct SourceField {
     pub name: String,
     pub symbol: FieldId,
     pub ty: DeclaredType,
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "field visibility remains part of the collected class contract before access checks consume it"
+    )]
     pub public: bool,
 }
 
@@ -396,6 +435,156 @@ pub(crate) struct SourceClass {
     pub parameters: Vec<TypeParameterId>,
     pub ty: DeclaredType,
     pub fields: Vec<SourceField>,
+}
+
+/// Portable library declarations needed to begin source checking.
+struct LibraryDeclarations {
+    types: BTreeMap<SymbolId, DeclaredType>,
+    signatures: BTreeMap<FunctionId, DeclaredSignature>,
+    members: Vec<Member>,
+    interface_self: std::collections::HashMap<compose_typeinfo::TypeName, TypeParameterId>,
+    interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
+    implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
+    vector: Option<compose_typeinfo::TypeName>,
+}
+
+/// Convert a phase-independent library type into a checker declaration type.
+fn import_library_type(ty: &compose_typeinfo::semantic::DeclaredType) -> DeclaredType {
+    ty.map_leaves(
+        &mut |variable| match *variable {},
+        &mut |error| match *error {},
+    )
+}
+
+/// Convert a library callable while preserving its parameter and bound identities.
+fn import_library_signature(signature: &compose_typeinfo::CallableSignature) -> DeclaredSignature {
+    DeclaredSignature {
+        type_parameters: signature
+            .type_parameters
+            .iter()
+            .map(|parameter| parameter.id)
+            .collect(),
+        parameters: signature
+            .parameters
+            .iter()
+            .map(|parameter| parameter.map_type(import_library_type(&parameter.ty)))
+            .collect(),
+        result: import_library_type(&signature.result),
+        bounds: signature
+            .bounds
+            .iter()
+            .map(|(ty, interface, mode)| {
+                (
+                    import_library_type(ty),
+                    import_library_type(interface),
+                    *mode,
+                )
+            })
+            .collect(),
+    }
+}
+
+/// Register library symbols with the resolver and retain their portable declarations.
+///
+/// Native type parameters are registered before name resolution so source and
+/// library declarations share one symbol table. Language primitive aliases are
+/// added here as the minimal environment that survives an empty library.
+fn register_library_declarations(
+    resolver: &mut NameResolver<'_, '_>,
+    registry: &compose_typeinfo::TypeInfoRegistry,
+) -> LibraryDeclarations {
+    let mut types = BTreeMap::new();
+    let mut signatures = BTreeMap::new();
+    let mut members = Vec::new();
+    let mut interface_self = std::collections::HashMap::new();
+
+    for (name, registered) in registry.types() {
+        let symbol = resolver.register_builtin(name, SymbolKind::Type);
+        types.insert(symbol, import_library_type(registered.ty()));
+        for method in &registered.definition().methods {
+            for (subject, interface, _) in &method.signature.bounds {
+                if let (
+                    compose_typeinfo::TypeExpr::Param(parameter),
+                    compose_typeinfo::TypeExpr::App(identity, _),
+                ) = (subject, interface)
+                    && identity == &registered.definition().identity
+                {
+                    interface_self.insert(identity.clone(), *parameter);
+                }
+            }
+            for parameter in &method.signature.type_parameters {
+                resolver.register_native_parameter(parameter.id, &parameter.name);
+            }
+            let symbol = resolver.register_builtin_member(&format!("{name}::{}", method.name));
+            signatures.insert(symbol, import_library_signature(&method.signature));
+            members.push(Member {
+                owner: import_library_type(registered.ty()),
+                name: method.name.clone(),
+                symbol,
+                receiver: method.receiver,
+            });
+        }
+    }
+
+    for (name, signature) in registry.functions() {
+        for parameter in &signature.type_parameters {
+            resolver.register_native_parameter(parameter.id, &parameter.name);
+        }
+        let symbol = resolver.register_builtin_function(name);
+        signatures.insert(symbol, import_library_signature(signature));
+    }
+
+    for (name, ty) in [
+        ("Int", DeclaredType::Int),
+        ("int", DeclaredType::Int),
+        ("Bool", DeclaredType::Bool),
+        ("bool", DeclaredType::Bool),
+        ("String", DeclaredType::Str),
+        ("Unit", DeclaredType::Unit),
+        ("unit", DeclaredType::Unit),
+    ] {
+        types.insert(resolver.register_builtin(name, SymbolKind::Type), ty);
+    }
+
+    let interfaces = registry
+        .types()
+        .filter(|(_, registered)| {
+            matches!(
+                registered.definition().kind,
+                compose_typeinfo::DefinitionKind::Interface
+            )
+        })
+        .map(|(_, registered)| registered.definition().identity.clone())
+        .collect();
+    let implementations = registry
+        .implementations()
+        .iter()
+        .map(|implementation| compose_typeinfo::InterfaceImplementation {
+            interface: import_library_type(&implementation.interface),
+            target: import_library_type(&implementation.target),
+            bounds: implementation
+                .bounds
+                .iter()
+                .map(|(target, interface, mode)| {
+                    (
+                        import_library_type(target),
+                        import_library_type(interface),
+                        *mode,
+                    )
+                })
+                .collect(),
+        })
+        .collect();
+
+    LibraryDeclarations {
+        types,
+        signatures,
+        members,
+        interface_self,
+        interfaces,
+        implementations,
+        vector: registry.vector().cloned(),
+    }
 }
 
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
@@ -443,6 +632,42 @@ pub(crate) struct Checker<'a> {
 }
 
 impl Checker<'_> {
+    /// Start source checking from resolved names and imported library declarations.
+    fn new<'a>(
+        ids: &'a ExprIdTable,
+        resolution: &'a ResolutionResult,
+        library: LibraryDeclarations,
+        warnings: Vec<SourceDiagnostic>,
+    ) -> Checker<'a> {
+        Checker {
+            ordinary_bound_sites: Vec::new(),
+            implementation_members: BTreeMap::new(),
+            interface_requirements: std::collections::HashMap::new(),
+            operator_dispatch: BTreeMap::new(),
+            method_owners: BTreeMap::new(),
+            implementation_sources: BTreeMap::new(),
+            member_public: BTreeMap::new(),
+            interface_prototypes: BTreeMap::new(),
+            interface_methods: std::collections::HashMap::new(),
+            interface_self: library.interface_self,
+            library_interfaces: library.interfaces.clone(),
+            interfaces: library.interfaces,
+            implementations: library.implementations,
+            ids,
+            resolution,
+            types: library.types,
+            classes: BTreeMap::new(),
+            library_members: library.members,
+            vector: library.vector,
+            signatures: library.signatures,
+            members: BTreeMap::new(),
+            member_types: BTreeMap::new(),
+            errors: IdStore::new(SessionId::default()),
+            roots: BTreeMap::new(),
+            warnings,
+        }
+    }
+
     pub(crate) fn warn_existential(&mut self, ty: &DeclaredType, span: Span) {
         match ty {
             DeclaredType::App(identity, arguments) => {
@@ -1529,9 +1754,137 @@ impl Checker<'_> {
             },
         );
     }
+
+    /// Assemble the independently collected checker outputs into file analysis.
+    ///
+    /// Frontend, declaration, and body diagnostics are merged by identity;
+    /// member selections are translated into interface dispatch entries; and
+    /// advisory diagnostics are filtered only after semantic checking finishes.
+    fn finish(
+        self,
+        bodies: BTreeMap<ExprId, TypingResult>,
+        declaration_diagnostics: Vec<TypeDiagnostic>,
+        policy: compose_library::diag::DiagnosticPolicy,
+    ) -> FileAnalysis {
+        let mut diagnostics: BTreeMap<_, _> = self
+            .errors
+            .iter()
+            .map(|(id, diagnostic)| (id, CheckDiagnostic::Frontend(diagnostic.clone())))
+            .collect();
+        for body in bodies.values() {
+            diagnostics.extend(
+                body.diagnostics
+                    .iter()
+                    .map(|diagnostic| (diagnostic.id, CheckDiagnostic::Typing(diagnostic.clone()))),
+            );
+        }
+        diagnostics.extend(
+            declaration_diagnostics
+                .into_iter()
+                .map(|diagnostic| (diagnostic.id, CheckDiagnostic::Typing(diagnostic))),
+        );
+
+        let mut interface_dispatch: BTreeMap<_, _> = self
+            .members
+            .iter()
+            .filter_map(|(expression, symbol)| {
+                let member = self
+                    .library_members
+                    .iter()
+                    .find(|member| member.symbol.symbol() == *symbol)?;
+                let DeclaredType::App(interface, _) = &member.owner else {
+                    return None;
+                };
+                self.interfaces
+                    .contains(interface)
+                    .then(|| (*expression, interface.clone()))
+            })
+            .collect();
+        interface_dispatch.extend(self.operator_dispatch);
+
+        let warnings = self
+            .warnings
+            .into_iter()
+            .filter(|warning| policy.allows(warning))
+            .collect();
+        FileAnalysis {
+            declarations: FileDeclarations {
+                implementation_members: self.implementation_members,
+                prelude_interfaces: self.library_interfaces,
+                declared_members: self.library_members,
+                interface_self: self.interface_self,
+                type_templates: self.types,
+                implementations: self.implementations,
+                implementation_sources: self.implementation_sources,
+                signatures: self.signatures,
+                member_types: self.member_types,
+            },
+            expressions: FileExpressions {
+                interface_dispatch,
+                members: self.members,
+                bodies,
+            },
+            diagnostics: FileDiagnostics {
+                ordinary_bound_sites: self.ordinary_bound_sites,
+                errors: diagnostics,
+                warnings,
+            },
+        }
+    }
 }
 
-fn functions<'a>(node: &'a SyntaxNode, out: &mut Vec<FnItem<'a>>) {
+/// Source declarations grouped for ordered registration and later body checking.
+struct SourceDeclarations<'a> {
+    functions: Vec<FnItem<'a>>,
+    interfaces: Vec<InterfaceDecl<'a>>,
+    implementations: Vec<ImplBlock<'a>>,
+    classes: Vec<ClassDecl<'a>>,
+}
+
+impl<'a> SourceDeclarations<'a> {
+    /// Discover declarations across every source without descending into owned members.
+    fn collect(sources: &'a [compose_syntax::Source]) -> Self {
+        let mut declarations = Self {
+            functions: Vec::new(),
+            interfaces: Vec::new(),
+            implementations: Vec::new(),
+            classes: Vec::new(),
+        };
+        for source in sources {
+            let root = source.root_node();
+            collect_functions(root, &mut declarations.functions);
+            collect_interfaces(root, &mut declarations.interfaces);
+            collect_implementations(root, &mut declarations.implementations);
+            collect_classes(root, &mut declarations.classes);
+        }
+        declarations
+    }
+
+    /// Register declaration shapes in dependency order before any body is checked.
+    fn register(&self, checker: &mut Checker<'_>) {
+        for interface in &self.interfaces {
+            checker.declare_interface(*interface);
+        }
+        for class in &self.classes {
+            checker.declare_class(*class);
+        }
+        for class in &self.classes {
+            checker.define_class(*class);
+        }
+        for interface in &self.interfaces {
+            checker.define_interface(*interface);
+        }
+        for function in &self.functions {
+            checker.collect(*function);
+        }
+        for implementation in &self.implementations {
+            checker.collect_impl(*implementation);
+        }
+    }
+}
+
+/// Collect free functions, leaving interface and implementation members to their owners.
+fn collect_functions<'a>(node: &'a SyntaxNode, out: &mut Vec<FnItem<'a>>) {
     if node.cast::<ImplBlock<'_>>().is_some() || node.cast::<InterfaceDecl<'_>>().is_some() {
         return;
     }
@@ -1539,212 +1892,103 @@ fn functions<'a>(node: &'a SyntaxNode, out: &mut Vec<FnItem<'a>>) {
         out.push(item);
     }
     for child in node.children() {
-        functions(child, out);
+        collect_functions(child, out);
     }
 }
 
-fn implementations<'a>(node: &'a SyntaxNode, out: &mut Vec<ImplBlock<'a>>) {
+/// Collect each implementation once without descending into its methods.
+fn collect_implementations<'a>(node: &'a SyntaxNode, out: &mut Vec<ImplBlock<'a>>) {
     if let Some(implementation) = node.cast() {
         out.push(implementation);
         return;
     }
     for child in node.children() {
-        implementations(child, out);
+        collect_implementations(child, out);
     }
 }
 
-fn classes<'a>(node: &'a SyntaxNode, out: &mut Vec<ClassDecl<'a>>) {
+/// Collect class declarations, including declarations nested in source items.
+fn collect_classes<'a>(node: &'a SyntaxNode, out: &mut Vec<ClassDecl<'a>>) {
     if let Some(class) = node.cast() {
         out.push(class);
     }
     for child in node.children() {
-        classes(child, out);
+        collect_classes(child, out);
     }
 }
 
-/// Parse through the world's Source, resolve names, collect signatures, then
-/// check independent bodies. Does not print or execute the program.
-///
-/// # Errors
-/// Returns the world's file error if the entry source cannot be loaded.
-pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
-    check_sources(world, None)
+/// Collect each interface once without descending into its methods.
+fn collect_interfaces<'a>(node: &'a SyntaxNode, out: &mut Vec<InterfaceDecl<'a>>) {
+    if let Some(interface) = node.cast() {
+        out.push(interface);
+        return;
+    }
+    for child in node.children() {
+        collect_interfaces(child, out);
+    }
 }
 
-/// Statically check the full declared tree without executing any module code.
-pub fn check_program(
-    world: &dyn World,
-    graph: &compose_project::ModuleGraph,
-) -> FileResult<FileCheckResult> {
-    check_sources(world, Some(graph))
+/// Root source and the deduplicated source set participating in one check.
+struct CheckInput {
+    root: compose_syntax::Source,
+    sources: Vec<compose_syntax::Source>,
 }
 
-fn check_sources(
-    world: &dyn World,
-    graph: Option<&compose_project::ModuleGraph>,
-) -> FileResult<FileCheckResult> {
-    let source = match graph {
-        Some(graph) => graph.modules[0].source.clone(),
-        None => world.source(world.entry_point())?,
-    };
-    let sources: Vec<_> = match graph {
-        Some(graph) => {
-            let mut seen = BTreeSet::new();
-            graph
-                .modules
-                .iter()
-                .filter(|module| seen.insert(module.source.id()))
-                .map(|module| module.source.clone())
-                .collect()
-        }
-        None => vec![source.clone()],
-    };
-    let mut ids = ExprIdTable::new();
-    for source in &sources {
-        ids.visit_node(source.root_node());
-    }
-    let mut resolver = NameResolver::new(&ids, world);
-    resolver.set_emit_diagnostics(false);
-
-    let registry = &world.library().type_info;
-    let mut types = BTreeMap::new();
-    let mut signatures = BTreeMap::new();
-    let mut library_members = Vec::new();
-    let mut native_self = std::collections::HashMap::new();
-
-    let lift = |ty: &compose_typeinfo::semantic::DeclaredType| {
-        ty.map_leaves(&mut |v| match *v {}, &mut |e| match *e {})
-    };
-    let signature = |s: &compose_typeinfo::CallableSignature| DeclaredSignature {
-        type_parameters: s.type_parameters.iter().map(|p| p.id).collect(),
-        parameters: s
-            .parameters
-            .iter()
-            .map(|parameter| parameter.map_type(lift(&parameter.ty)))
-            .collect(),
-        result: lift(&s.result),
-        bounds: s
-            .bounds
-            .iter()
-            .map(|(ty, interface, mode)| (lift(ty), lift(interface), *mode))
-            .collect(),
-    };
-
-    for (name, registered) in registry.types() {
-        let symbol = resolver.register_builtin(name, SymbolKind::Type);
-        types.insert(symbol, lift(registered.ty()));
-        for method in &registered.definition().methods {
-            for (subject, interface, _) in &method.signature.bounds {
-                if let (
-                    compose_typeinfo::TypeExpr::Param(parameter),
-                    compose_typeinfo::TypeExpr::App(identity, _),
-                ) = (subject, interface)
-                {
-                    if identity == &registered.definition().identity {
-                        native_self.insert(identity.clone(), *parameter);
-                    }
-                }
-            }
-            for parameter in &method.signature.type_parameters {
-                resolver.register_native_parameter(parameter.id, &parameter.name);
-            }
-            let symbol = resolver.register_builtin_member(&format!("{name}::{}", method.name));
-            signatures.insert(symbol, signature(&method.signature));
-            library_members.push(Member {
-                owner: lift(registered.ty()),
-                name: method.name.clone(),
-                symbol,
-                receiver: method.receiver,
-            });
-        }
-    }
-
-    for (name, declared) in registry.functions() {
-        for parameter in &declared.type_parameters {
-            resolver.register_native_parameter(parameter.id, &parameter.name);
-        }
-        let symbol = resolver.register_builtin_function(name);
-        signatures.insert(symbol, signature(declared));
-    }
-
-    // These language primitives remain available even with an empty library.
-    for (name, ty) in [
-        ("Int", DeclaredType::Int),
-        ("int", DeclaredType::Int),
-        ("Bool", DeclaredType::Bool),
-        ("bool", DeclaredType::Bool),
-        ("String", DeclaredType::Str),
-        ("Unit", DeclaredType::Unit),
-        ("unit", DeclaredType::Unit),
-    ] {
-        types.insert(resolver.register_builtin(name, SymbolKind::Type), ty);
-    }
-    let resolution = match graph {
-        Some(graph) => resolver.resolve_program(graph),
-        None => resolver.resolve(),
-    };
-    let mut checker = Checker {
-        ordinary_bound_sites: Vec::new(),
-        implementation_members: Default::default(),
-        interface_requirements: Default::default(),
-        operator_dispatch: BTreeMap::new(),
-        method_owners: BTreeMap::new(),
-        implementation_sources: BTreeMap::new(),
-        member_public: BTreeMap::new(),
-        interface_prototypes: BTreeMap::new(),
-        interface_methods: std::collections::HashMap::new(),
-        interface_self: native_self,
-        interfaces: registry
-            .types()
-            .filter(|(_, t)| {
-                matches!(
-                    t.definition().kind,
-                    compose_typeinfo::DefinitionKind::Interface
-                )
-            })
-            .map(|(_, t)| t.definition().identity.clone())
-            .collect(),
-        library_interfaces: registry
-            .types()
-            .filter(|(_, t)| {
-                matches!(
-                    t.definition().kind,
-                    compose_typeinfo::DefinitionKind::Interface
-                )
-            })
-            .map(|(_, t)| t.definition().identity.clone())
-            .collect(),
-        implementations: registry
-            .implementations()
-            .iter()
-            .map(|i| compose_typeinfo::InterfaceImplementation {
-                interface: lift(&i.interface),
-                target: lift(&i.target),
-                bounds: i
-                    .bounds
+impl CheckInput {
+    /// Load a standalone entry source or reuse the sources already owned by a module graph.
+    fn load(world: &dyn World, graph: Option<&compose_project::ModuleGraph>) -> FileResult<Self> {
+        let root = match graph {
+            Some(graph) => graph.modules[0].source.clone(),
+            None => world.source(world.entry_point())?,
+        };
+        let sources = match graph {
+            Some(graph) => {
+                let mut seen = BTreeSet::new();
+                graph
+                    .modules
                     .iter()
-                    .map(|(t, i, mode)| (lift(t), lift(i), *mode))
-                    .collect(),
-            })
-            .collect(),
-        ids: &ids,
-        resolution: &resolution,
-        types,
-        classes: BTreeMap::new(),
-        library_members,
-        vector: registry.vector().cloned(),
-        signatures,
-        members: BTreeMap::new(),
-        member_types: BTreeMap::new(),
-        errors: IdStore::new(SessionId::default()),
-        roots: BTreeMap::new(),
-        warnings: sources
+                    .filter(|module| seen.insert(module.source.id()))
+                    .map(|module| module.source.clone())
+                    .collect()
+            }
+            None => vec![root.clone()],
+        };
+        Ok(Self { root, sources })
+    }
+
+    /// Assign stable expression identities across all participating sources.
+    fn expression_ids(&self) -> ExprIdTable {
+        let mut ids = ExprIdTable::new();
+        for source in &self.sources {
+            ids.visit_node(source.root_node());
+        }
+        ids
+    }
+
+    /// Gather parser warnings from every source participating in the check.
+    fn warnings(&self) -> Vec<SourceDiagnostic> {
+        self.sources
             .iter()
             .flat_map(|source| source.warnings())
             .map(Into::into)
-            .collect(),
-    };
-    for error in sources
+            .collect()
+    }
+}
+
+/// Attach syntax and resolution failures to the expressions they invalidate.
+///
+/// The checker keeps all frontend failures in one identity-indexed store. Root
+/// causes are also associated with expression IDs so later body checking can
+/// suppress diagnostics that merely cascade from an earlier failure.
+fn register_frontend_diagnostics(
+    checker: &mut Checker<'_>,
+    input: &CheckInput,
+    ids: &ExprIdTable,
+    resolution: &ResolutionResult,
+    linked_program: bool,
+) {
+    for error in input
+        .sources
         .iter()
         .flat_map(|source| source.root_node().errors())
     {
@@ -1754,22 +1998,11 @@ fn check_sources(
             checker.roots.insert(id, cause);
         }
     }
-    // Syntax/project discovery lands before declaration linking. The legacy
-    // single-file checker must not silently accept imports/modules it ignores.
-    fn reject_unlinked_items(node: &SyntaxNode, checker: &mut Checker<'_>) {
-        if matches!(
-            node.kind(),
-            compose_syntax::SyntaxKind::ModuleDecl | compose_syntax::SyntaxKind::UseDecl
-        ) {
-            checker.error(node.span(), "module/import declarations require program linking; single-file checking does not support them yet");
-        }
-        for child in node.children() {
-            reject_unlinked_items(child, checker);
-        }
+
+    if !linked_program {
+        reject_unlinked_items(input.root.root_node(), checker);
     }
-    if graph.is_none() {
-        reject_unlinked_items(source.root_node(), &mut checker);
-    }
+
     for error in &resolution.sink.errors {
         let cause = checker.errors.push(error.clone());
         if let Some(id) = ids.get_expr_id(error.span) {
@@ -1782,50 +2015,31 @@ fn check_sources(
             checker.roots.insert(unresolved.expr_id, cause);
         }
     }
+}
 
-    let mut items = Vec::new();
-    fn interfaces<'a>(node: &'a SyntaxNode, out: &mut Vec<InterfaceDecl<'a>>) {
-        if let Some(item) = node.cast() {
-            out.push(item);
-            return;
-        }
-        for child in node.children() {
-            interfaces(child, out);
-        }
+/// Reject project-only syntax when checking an isolated source file.
+fn reject_unlinked_items(node: &SyntaxNode, checker: &mut Checker<'_>) {
+    if matches!(
+        node.kind(),
+        compose_syntax::SyntaxKind::ModuleDecl | compose_syntax::SyntaxKind::UseDecl
+    ) {
+        checker.error(node.span(), "module/import declarations require program linking; single-file checking does not support them yet");
     }
-    let mut interface_items = Vec::new();
-    for source in &sources {
-        interfaces(source.root_node(), &mut interface_items);
+    for child in node.children() {
+        reject_unlinked_items(child, checker);
     }
-    for item in &interface_items {
-        checker.declare_interface(*item);
-    }
-    for source in &sources {
-        functions(source.root_node(), &mut items);
-    }
-    let mut class_items = Vec::new();
-    for source in &sources {
-        classes(source.root_node(), &mut class_items);
-    }
-    for class in &class_items {
-        checker.declare_class(*class);
-    }
-    for class in class_items {
-        checker.define_class(class);
-    }
-    for item in &interface_items {
-        checker.define_interface(*item);
-    }
-    for item in &items {
-        checker.collect(*item);
-    }
-    let mut impl_items = Vec::new();
-    for source in &sources {
-        implementations(source.root_node(), &mut impl_items);
-    }
-    for implementation in &impl_items {
-        checker.collect_impl(*implementation);
-    }
+}
+
+/// Verify that source implementations do not occupy pairs reserved for forwarding.
+///
+/// Coherence operates on portable templates. A conflict is reported at the last
+/// implementation because the current coherence result does not retain the
+/// particular source declaration that completed the conflicting graph.
+fn validate_reserved_implementations(
+    checker: &mut Checker<'_>,
+    declarations: &SourceDeclarations<'_>,
+    fallback_span: Span,
+) {
     let interface_templates: Vec<_> = checker
         .types
         .values()
@@ -1850,52 +2064,62 @@ fn check_sources(
             ),
         };
         checker.error(
-            impl_items
+            declarations
+                .implementations
                 .last()
-                .map_or(source.root_node().span(), |i| i.span()),
+                .map_or(fallback_span, |implementation| implementation.span()),
             message,
         );
     }
+}
 
-    if let Some(graph) = graph {
-        let mains: Vec<_> = graph.modules[0]
-            .body_node()
-            .children()
-            .filter_map(SyntaxNode::cast::<FnItem<'_>>)
-            .filter(|item| item.try_name().is_some_and(|name| name.as_str() == "main"))
-            .collect();
-        if mains.len() != 1 {
-            checker.error(
-                graph.modules[0].body,
-                "executable requires exactly one root-level `fn main`",
-            );
-        } else {
-            let main = mains[0];
-            if main.type_args().items().next().is_some() {
-                checker.error(main.span(), "`main` must not be generic");
-            }
-            if main.params().children().next().is_some() {
-                checker.error(main.params().span(), "`main` must have no parameters");
-            }
-            if let Some(signature) = main
-                .try_name()
-                .and_then(|name| checker.function(name.span()))
-                .and_then(|symbol| checker.signatures.get(&symbol))
-            {
-                if !matches!(
-                    signature.result,
-                    DeclaredType::Unit | DeclaredType::Never | DeclaredType::Unknown(_)
-                ) {
-                    checker.error(main.span(), "`main` must return `()` or `!`");
-                }
-            }
-        }
+/// Enforce the executable contract on the root module's `main` declaration.
+fn validate_entrypoint(checker: &mut Checker<'_>, graph: &compose_project::ModuleGraph) {
+    let mains: Vec<_> = graph.modules[0]
+        .body_node()
+        .children()
+        .filter_map(SyntaxNode::cast::<FnItem<'_>>)
+        .filter(|item| item.try_name().is_some_and(|name| name.as_str() == "main"))
+        .collect();
+    if mains.len() != 1 {
+        checker.error(
+            graph.modules[0].body,
+            "executable requires exactly one root-level `fn main`",
+        );
+        return;
     }
 
-    let mut bodies = BTreeMap::new();
-    // Validate declaration applications even when there is no executable body or call.
+    let main = mains[0];
+    if main.type_args().items().next().is_some() {
+        checker.error(main.span(), "`main` must not be generic");
+    }
+    if main.params().children().next().is_some() {
+        checker.error(main.params().span(), "`main` must have no parameters");
+    }
+    if let Some(signature) = main
+        .try_name()
+        .and_then(|name| checker.function(name.span()))
+        .and_then(|symbol| checker.signatures.get(&symbol))
+        && !matches!(
+            signature.result,
+            DeclaredType::Unit | DeclaredType::Never | DeclaredType::Unknown(_)
+        )
+    {
+        checker.error(main.span(), "`main` must return `()` or `!`");
+    }
+}
+
+/// Lower every declared type once so invalid unused declarations still fail.
+///
+/// Each signature, field, and implementation is checked in a fresh solver. Its
+/// declared bounds seed that solver before the contained types are lowered.
+fn validate_declarations(
+    checker: &mut Checker<'_>,
+    ids: &ExprIdTable,
+    resolution: &ResolutionResult,
+) -> Vec<TypeDiagnostic> {
     use crate::declared::LowerDeclared;
-    let mut declaration_diagnostics = Vec::new();
+
     let declaration_sets: Vec<_> = checker
         .signatures
         .iter()
@@ -1910,7 +2134,7 @@ fn check_sources(
             let types = signature
                 .parameters
                 .iter()
-                .map(|p| p.ty.clone())
+                .map(|parameter| parameter.ty.clone())
                 .chain(std::iter::once(signature.result.clone()))
                 .collect::<Vec<_>>();
             Some((span, types, signature.bounds.clone(), true))
@@ -1944,6 +2168,8 @@ fn check_sources(
             )
         }))
         .collect();
+
+    let mut diagnostics = Vec::new();
     for (span, types, bounds, existential_uses) in declaration_sets {
         let mut solver = crate::TypeResolver::new();
         solver.interfaces(checker.interfaces.clone(), checker.implementations.clone());
@@ -1960,89 +2186,101 @@ fn check_sources(
             }
             ty.lower(&mut solver, &origin, &BTreeMap::new());
         }
-        declaration_diagnostics.extend(solver.finish().diagnostics.iter().cloned());
+        diagnostics.extend(solver.finish().diagnostics.iter().cloned());
     }
+    diagnostics
+}
+
+/// Check module bodies first, then every declared callable body.
+fn check_bodies(
+    checker: &mut Checker<'_>,
+    input: &CheckInput,
+    declarations: &SourceDeclarations<'_>,
+    graph: Option<&compose_project::ModuleGraph>,
+) -> BTreeMap<ExprId, TypingResult> {
+    let mut bodies = BTreeMap::new();
     if let Some(graph) = graph {
         for module in &graph.modules {
-            crate::body::check_module(&mut checker, module.body_node(), &mut bodies);
+            crate::body::check_module(checker, module.body_node(), &mut bodies);
         }
     } else {
-        crate::body::check_module(&mut checker, source.root_node(), &mut bodies);
+        crate::body::check_module(checker, input.root.root_node(), &mut bodies);
     }
-    for item in items {
-        crate::body::check_function(&mut checker, item, &mut bodies);
+    for item in &declarations.functions {
+        crate::body::check_function(checker, *item, &mut bodies);
     }
-    for interface in interface_items {
+    for interface in &declarations.interfaces {
         for method in interface.methods() {
-            crate::body::check_function(&mut checker, method, &mut bodies);
+            crate::body::check_function(checker, method, &mut bodies);
         }
     }
-    for implementation in impl_items {
+    for implementation in &declarations.implementations {
         for method in implementation.methods() {
-            crate::body::check_function(&mut checker, method, &mut bodies);
+            crate::body::check_function(checker, method, &mut bodies);
         }
     }
-    let mut diagnostics: BTreeMap<_, _> = checker
-        .errors
-        .iter()
-        .map(|(id, d)| (id, CheckDiagnostic::Frontend(d.clone())))
-        .collect();
-    for body in bodies.values() {
-        diagnostics.extend(
-            body.diagnostics
-                .iter()
-                .map(|d| (d.id, CheckDiagnostic::Typing(d.clone()))),
-        );
+    bodies
+}
+
+/// Parse through the world's Source, resolve names, collect signatures, then
+/// check independent bodies. Does not print or execute the program.
+///
+/// # Errors
+/// Returns the world's file error if the entry source cannot be loaded.
+pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
+    check_sources(world, None)
+}
+
+/// Statically check the full declared tree without executing any module code.
+pub fn check_program(
+    world: &dyn World,
+    graph: &compose_project::ModuleGraph,
+) -> FileResult<FileCheckResult> {
+    check_sources(world, Some(graph))
+}
+
+/// Run the file checker as an ordered pipeline over shared source identities.
+///
+/// This function deliberately stays at phase level: load and index sources,
+/// resolve names, register declarations, validate global contracts, check
+/// bodies, and finally assemble the public report.
+fn check_sources(
+    world: &dyn World,
+    graph: Option<&compose_project::ModuleGraph>,
+) -> FileResult<FileCheckResult> {
+    let input = CheckInput::load(world, graph)?;
+    let source = &input.root;
+    let sources = &input.sources;
+    let ids = input.expression_ids();
+    let mut resolver = NameResolver::new(&ids, world);
+    resolver.set_emit_diagnostics(false);
+
+    let library = register_library_declarations(&mut resolver, &world.library().type_info);
+    let resolution = match graph {
+        Some(graph) => resolver.resolve_program(graph),
+        None => resolver.resolve(),
+    };
+    let mut checker = Checker::new(&ids, &resolution, library, input.warnings());
+    register_frontend_diagnostics(&mut checker, &input, &ids, &resolution, graph.is_some());
+
+    let declarations = SourceDeclarations::collect(sources);
+    declarations.register(&mut checker);
+    validate_reserved_implementations(&mut checker, &declarations, source.root_node().span());
+
+    if let Some(graph) = graph {
+        validate_entrypoint(&mut checker, graph);
     }
-    diagnostics.extend(
-        declaration_diagnostics
-            .into_iter()
-            .map(|d| (d.id, CheckDiagnostic::Typing(d))),
-    );
-    let signatures = checker.signatures;
-    let mut interface_dispatch: BTreeMap<_, _> = checker
-        .members
-        .iter()
-        .filter_map(|(expr, symbol)| {
-            let member = checker
-                .library_members
-                .iter()
-                .find(|member| member.symbol.symbol() == *symbol)?;
-            let DeclaredType::App(interface, _) = &member.owner else {
-                return None;
-            };
-            checker
-                .interfaces
-                .contains(interface)
-                .then(|| (*expr, interface.clone()))
-        })
-        .collect();
-    interface_dispatch.extend(checker.operator_dispatch);
-    let members = checker.members;
-    let member_types = checker.member_types;
-    let policy = world.diagnostic_policy();
-    let warnings = checker
-        .warnings
-        .into_iter()
-        .filter(|warning| policy.allows(warning))
-        .collect();
+
+    let declaration_diagnostics = validate_declarations(&mut checker, &ids, &resolution);
+    let bodies = check_bodies(&mut checker, &input, &declarations, graph);
+    let analysis = checker.finish(bodies, declaration_diagnostics, world.diagnostic_policy());
     Ok(FileCheckResult {
-        ordinary_bound_sites: checker.ordinary_bound_sites,
-        implementation_members: checker.implementation_members,
-        prelude_interfaces: checker.library_interfaces,
-        declared_members: checker.library_members,
-        interface_self: checker.interface_self,
-        type_templates: checker.types,
-        implementations: checker.implementations,
-        implementation_sources: checker.implementation_sources,
-        interface_dispatch,
-        expression_ids: ids,
-        resolution,
-        signatures,
-        members,
-        member_types,
-        bodies,
-        diagnostics,
-        warnings,
+        source: FileSource {
+            expression_ids: ids,
+            resolution,
+        },
+        declarations: analysis.declarations,
+        expressions: analysis.expressions,
+        messages: analysis.diagnostics,
     })
 }
