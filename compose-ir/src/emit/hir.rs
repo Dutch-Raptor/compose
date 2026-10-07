@@ -6,8 +6,8 @@ use crate::source_map::SourceOrigin;
 use crate::{HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId};
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::ast::{
-    Arg, AssignOp, AstNode, BinOp, Expr, FnItem, ParamKind, Pattern, Statement, UnOp,
-    code_statements,
+    Arg, AssignOp, AstNode, BinOp, CodeBlock, Condition, Expr, FnItem, ParamKind, Pattern,
+    Statement, UnOp, code_statements,
 };
 use compose_syntax::{Span, SyntaxNode};
 use compose_typeinfo::{FieldId, FunctionId};
@@ -227,10 +227,10 @@ fn emit_function(
         local_ids: HashMap::new(),
         nodes: Vec::new(),
         values: HashMap::new(),
+        regions: Vec::new(),
     };
 
     let mut parameters = Vec::new();
-    let mut regions = Vec::new();
     for (syntax, declared) in item.params().children().zip(&signature.parameters) {
         let default = match syntax.kind() {
             ParamKind::Named(named) => {
@@ -241,8 +241,7 @@ fn emit_function(
                     terminator: hir::Terminator::Yield(value),
                     source: Some(source(emitter.sources, named.expr().span())),
                 };
-                let id = RegionId::from_index(regions.len()).expect("region count fits in u32");
-                regions.push(region);
+                let id = emitter.add_region(region);
                 Some(id)
             }
             ParamKind::Pos(_) => None,
@@ -279,8 +278,8 @@ fn emit_function(
         span: item.span(),
         fact: "function body",
     })?;
-    let entry = RegionId::from_index(regions.len()).expect("region count fits in u32");
-    regions.push(emitter.emit_block(body.to_untyped())?);
+    let entry_region = emitter.emit_block(body.to_untyped(), RegionExit::Return)?;
+    let entry = emitter.add_region(entry_region);
     let symbol = report
         .source
         .resolution
@@ -315,7 +314,7 @@ fn emit_function(
         parameters,
         result: emitter.types.lower_declared(&signature.result)?,
         entry,
-        regions,
+        regions: emitter.regions,
         source: Some(source(emitter.sources, item.span())),
     })
 }
@@ -331,10 +330,17 @@ struct BodyEmitter<'a, 'report> {
     local_ids: HashMap<SymbolId, LocalId>,
     nodes: Vec<hir::Node>,
     values: HashMap<ExprId, NodeId>,
+    regions: Vec<hir::Region>,
+}
+
+#[derive(Clone, Copy)]
+enum RegionExit {
+    Return,
+    Yield,
 }
 
 impl BodyEmitter<'_, '_> {
-    fn emit_block(&mut self, node: &SyntaxNode) -> Result<hir::Region, Error> {
+    fn emit_block(&mut self, node: &SyntaxNode, exit: RegionExit) -> Result<hir::Region, Error> {
         self.values.clear();
         let mut last = None;
         let mut terminator = None;
@@ -429,9 +435,23 @@ impl BodyEmitter<'_, '_> {
                 }
             }
         }
+        let terminator = match (terminator, exit) {
+            (Some(terminator), _) => terminator,
+            (None, RegionExit::Return) => hir::Terminator::Return(last),
+            (None, RegionExit::Yield) => {
+                let value = match last {
+                    Some(value) => value,
+                    None => {
+                        let unit = self.types.lower(&compose_types::Type::Unit)?;
+                        self.push(unit, hir::NodeKind::Unit, node.span())
+                    }
+                };
+                hir::Terminator::Yield(value)
+            }
+        };
         Ok(hir::Region {
             nodes: std::mem::take(&mut self.nodes),
-            terminator: terminator.unwrap_or(hir::Terminator::Return(last)),
+            terminator,
             source: Some(source(self.sources, node.span())),
         })
     }
@@ -525,18 +545,16 @@ impl BodyEmitter<'_, '_> {
                 }
             }
             Expr::Binary(binary) => {
+                if matches!(binary.op(), BinOp::And | BinOp::Or) {
+                    return self.emit_short_circuit(binary, id, ty);
+                }
                 let operation = match binary.op() {
                     BinOp::Add => crate::Intrinsic::IntAdd,
                     BinOp::Sub => crate::Intrinsic::IntSub,
                     BinOp::Mul => crate::Intrinsic::IntMul,
                     BinOp::Div => crate::Intrinsic::IntDiv,
                     BinOp::Mod => crate::Intrinsic::IntRem,
-                    BinOp::And | BinOp::Or => {
-                        return Err(Error::Unsupported {
-                            span: expression.span(),
-                            construct: "short-circuit boolean expression",
-                        });
-                    }
+                    BinOp::And | BinOp::Or => unreachable!("handled before eager operands"),
                     BinOp::Eq | BinOp::Neq => {
                         return Err(Error::Unsupported {
                             span: expression.span(),
@@ -565,6 +583,9 @@ impl BodyEmitter<'_, '_> {
                     arguments: vec![lhs, rhs],
                 }
             }
+            Expr::Conditional(conditional) => {
+                return self.emit_conditional(conditional, id, ty);
+            }
             _ => {
                 return Err(Error::Unsupported {
                     span: expression.span(),
@@ -575,6 +596,174 @@ impl BodyEmitter<'_, '_> {
         let value = self.push(ty, kind, expression.span());
         self.values.insert(id, value);
         Ok(value)
+    }
+
+    fn emit_conditional(
+        &mut self,
+        conditional: compose_syntax::ast::Conditional<'_>,
+        expression: ExprId,
+        result: TypeId,
+    ) -> Result<NodeId, Error> {
+        let mut branches = vec![(conditional.condition(), conditional.consequent())];
+        branches.extend(
+            conditional
+                .cond_alternates()
+                .map(|alternate| (alternate.condition(), alternate.consequent())),
+        );
+        let value = self.emit_conditional_chain(
+            &branches,
+            conditional
+                .cond_else()
+                .map(|alternate| alternate.consequent()),
+            result,
+            conditional.span(),
+        )?;
+        self.values.insert(expression, value);
+        Ok(value)
+    }
+
+    fn emit_conditional_chain(
+        &mut self,
+        branches: &[(Condition<'_>, CodeBlock<'_>)],
+        otherwise: Option<CodeBlock<'_>>,
+        result: TypeId,
+        span: Span,
+    ) -> Result<NodeId, Error> {
+        let Some(((condition, consequent), remaining)) = branches.split_first() else {
+            return Err(Error::MissingFact {
+                span,
+                fact: "conditional branch",
+            });
+        };
+        let condition = self.emit_expr(condition.expr())?;
+        let then_region = self.emit_value_block(*consequent)?;
+        let else_region = if remaining.is_empty() {
+            match otherwise {
+                Some(block) => self.emit_value_block(block)?,
+                None => self.emit_unit_region(span)?,
+            }
+        } else {
+            self.emit_conditional_region(remaining, otherwise, result, span)?
+        };
+        Ok(self.push(
+            result,
+            hir::NodeKind::If {
+                condition,
+                then_region,
+                else_region,
+            },
+            span,
+        ))
+    }
+
+    fn emit_conditional_region(
+        &mut self,
+        branches: &[(Condition<'_>, CodeBlock<'_>)],
+        otherwise: Option<CodeBlock<'_>>,
+        result: TypeId,
+        span: Span,
+    ) -> Result<RegionId, Error> {
+        let region = self.isolated(|emitter| {
+            let value = emitter.emit_conditional_chain(branches, otherwise, result, span)?;
+            Ok(hir::Region {
+                nodes: std::mem::take(&mut emitter.nodes),
+                terminator: hir::Terminator::Yield(value),
+                source: Some(source(emitter.sources, span)),
+            })
+        })?;
+        Ok(self.add_region(region))
+    }
+
+    fn emit_short_circuit(
+        &mut self,
+        binary: compose_syntax::ast::Binary<'_>,
+        expression: ExprId,
+        result: TypeId,
+    ) -> Result<NodeId, Error> {
+        let condition = self.emit_expr(binary.lhs())?;
+        let rhs = self.emit_value_expression(binary.rhs())?;
+        let constant = self.emit_bool_region(binary.op() == BinOp::Or, binary.span())?;
+        let (then_region, else_region) = match binary.op() {
+            BinOp::And => (rhs, constant),
+            BinOp::Or => (constant, rhs),
+            _ => unreachable!("short-circuit helper only accepts boolean operators"),
+        };
+        let value = self.push(
+            result,
+            hir::NodeKind::If {
+                condition,
+                then_region,
+                else_region,
+            },
+            binary.span(),
+        );
+        self.values.insert(expression, value);
+        Ok(value)
+    }
+
+    fn emit_value_block(&mut self, block: CodeBlock<'_>) -> Result<RegionId, Error> {
+        let region =
+            self.isolated(|emitter| emitter.emit_block(block.to_untyped(), RegionExit::Yield))?;
+        Ok(self.add_region(region))
+    }
+
+    fn emit_value_expression(&mut self, expression: Expr<'_>) -> Result<RegionId, Error> {
+        let region = self.isolated(|emitter| {
+            let value = emitter.emit_expr(expression)?;
+            Ok(hir::Region {
+                nodes: std::mem::take(&mut emitter.nodes),
+                terminator: hir::Terminator::Yield(value),
+                source: Some(source(emitter.sources, expression.span())),
+            })
+        })?;
+        Ok(self.add_region(region))
+    }
+
+    fn emit_unit_region(&mut self, span: Span) -> Result<RegionId, Error> {
+        let unit = self.types.lower(&compose_types::Type::Unit)?;
+        self.emit_literal_region(unit, hir::NodeKind::Unit, span)
+    }
+
+    fn emit_bool_region(&mut self, value: bool, span: Span) -> Result<RegionId, Error> {
+        let boolean = self.types.lower(&compose_types::Type::Bool)?;
+        self.emit_literal_region(boolean, hir::NodeKind::Bool(value), span)
+    }
+
+    fn emit_literal_region(
+        &mut self,
+        ty: TypeId,
+        kind: hir::NodeKind,
+        span: Span,
+    ) -> Result<RegionId, Error> {
+        let region = self.isolated(|emitter| {
+            let value = emitter.push(ty, kind, span);
+            Ok(hir::Region {
+                nodes: std::mem::take(&mut emitter.nodes),
+                terminator: hir::Terminator::Yield(value),
+                source: Some(source(emitter.sources, span)),
+            })
+        })?;
+        Ok(self.add_region(region))
+    }
+
+    fn isolated<T>(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        // Node identities are region-local. A child may still address function
+        // locals, but it must not reuse a parent's expression-to-node entries.
+        let parent_nodes = std::mem::take(&mut self.nodes);
+        let parent_values = std::mem::take(&mut self.values);
+        let result = emit(self);
+        self.nodes = parent_nodes;
+        self.values = parent_values;
+        result
+    }
+
+    fn add_region(&mut self, region: hir::Region) -> RegionId {
+        let id = RegionId::from_index(self.regions.len()).expect("region count fits in u32");
+        self.regions.push(region);
+        id
     }
 
     fn emit_store_place(&mut self, expression: Expr<'_>) -> Result<hir::Place, Error> {

@@ -853,10 +853,28 @@ fn verify_hir_node(
                 path,
                 "if condition",
             )?;
-            for region in [then_region, else_region] {
-                if region.index() >= function.regions.len() {
+            let mut yields = false;
+            for region_id in [then_region, else_region] {
+                if region_id.index() >= function.regions.len() {
                     return Err(Error::new(path, "branch region is out of range"));
                 }
+                let branch = &function.regions[region_id.index()];
+                if let hir::Terminator::Yield(value) = branch.terminator {
+                    let Some(value) = branch.nodes.get(value.index()) else {
+                        return Err(Error::new(path, "branch yield is out of range"));
+                    };
+                    require_type(value.ty, node.ty, path, "branch result")?;
+                    yields = true;
+                }
+            }
+            if !yields {
+                require_kind(
+                    &program.types,
+                    node.ty,
+                    &crate::TypeKind::Never,
+                    path,
+                    "non-completing conditional",
+                )?;
             }
         }
         hir::NodeKind::Loop { body } if body.index() >= function.regions.len() => {

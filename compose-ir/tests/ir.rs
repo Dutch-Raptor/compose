@@ -644,3 +644,53 @@ fn verifier_rejects_intrinsics_with_the_wrong_operand_type() {
     let error = verify_hir(&program).unwrap_err();
     assert!(error.message.contains("intrinsic operand"), "{error}");
 }
+
+#[test]
+fn emits_conditionals_and_short_circuit_operands_as_owned_regions() {
+    let world = compose_test_support::TestWorld::builder()
+        .entrypoint(
+            "main.cmps",
+            "fn probe() -> Bool { true } fn choose(flag: Bool) -> Int { if (flag) { 1 } else if (!flag) { 2 } else { 3 } } fn both(flag: Bool) -> Bool { flag && probe() || false } fn main() {}",
+        )
+        .build()
+        .unwrap();
+    let checked = compose_types::check_checked_program(&world, world.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+
+    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    verify_hir(&program).unwrap();
+    let choose = program
+        .functions
+        .iter()
+        .find(|function| function.name.ends_with("::choose"))
+        .expect("choose function");
+    assert_eq!(
+        choose
+            .regions
+            .iter()
+            .flat_map(|region| &region.nodes)
+            .filter(|node| matches!(node.kind, hir::NodeKind::If { .. }))
+            .count(),
+        2
+    );
+    let both = program
+        .functions
+        .iter()
+        .find(|function| function.name.ends_with("::both"))
+        .expect("both function");
+    assert_eq!(
+        both.regions
+            .iter()
+            .flat_map(|region| &region.nodes)
+            .filter(|node| matches!(node.kind, hir::NodeKind::If { .. }))
+            .count(),
+        2
+    );
+    assert!(both.regions.iter().any(|region| {
+        region
+            .nodes
+            .iter()
+            .any(|node| matches!(node.kind, hir::NodeKind::Call { .. }))
+    }));
+}
