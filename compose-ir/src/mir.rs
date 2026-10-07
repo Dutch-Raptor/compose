@@ -87,6 +87,11 @@ pub struct Operation {
 
 /// Concrete operation semantics. An operation's [`ValueId`] is its position in
 /// the containing function's block-order value numbering.
+///
+/// Value operands must name an earlier operation in the same block. A value
+/// that remains live across a control-flow edge must be written to a [`Place`]
+/// and loaded in the successor. This keeps the initial MIR independent of phi
+/// nodes and gives every backend the same explicit storage contract.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum OperationKind {
     Unit,

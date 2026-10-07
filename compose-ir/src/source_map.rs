@@ -55,4 +55,14 @@ impl SourceMap {
     pub const fn is_empty(&self) -> bool {
         self.origins.is_empty()
     }
+
+    /// Iterates over provenance entries in stable identity order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (SourceId, &SourceOrigin)> {
+        self.origins.iter().enumerate().map(|(index, origin)| {
+            (
+                SourceId::from_index(index).expect("table indices are representable"),
+                origin,
+            )
+        })
+    }
 }

@@ -85,7 +85,7 @@ pub enum NodeKind {
     String(String),
     /// Reads the current value of a place.
     Load(Place),
-    /// Initializes a local exactly once and yields Unit.
+    /// Marks a local's initialization and yields Unit.
     Initialize { local: LocalId, value: NodeId },
     /// Updates a place and yields Unit.
     Store { place: Place, value: NodeId },

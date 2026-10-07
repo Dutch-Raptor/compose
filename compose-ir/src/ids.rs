@@ -40,7 +40,7 @@ dense_id!(
 );
 dense_id!(
     NodeId,
-    "Identity of a value-producing HIR node within one function."
+    "Identity of a value-producing HIR node within one region."
 );
 dense_id!(LocalId, "Identity of a local place within one function.");
 dense_id!(
