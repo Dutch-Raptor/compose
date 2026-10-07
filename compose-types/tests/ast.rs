@@ -774,8 +774,28 @@ fn parameter_mutability_is_not_part_of_function_type_identity() {
 
 #[test]
 fn checks_generic_class_literals_fields_and_identity_preserving_mutation() {
-    assert_valid(
-        "class Box<T> { value: T } let boxed = Box { value: 4 }; let value: Int = boxed.value; boxed.value = 5;",
+    let report = check(
+        "class Box<T> { value: T, label: String } let boxed = Box { label: \"x\", value: 4 }; let value: Int = boxed.value; boxed.value = 5;",
+    );
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+    let layout = report
+        .declarations
+        .class_layouts
+        .iter()
+        .find(|layout| layout.ty.to_string().starts_with("Box<"))
+        .expect("Box layout");
+    assert_eq!(layout.type_parameters.len(), 1);
+    assert_eq!(layout.fields[0].name, "value");
+    assert_eq!(layout.fields[0].slot, 0);
+    assert_eq!(layout.fields[1].name, "label");
+    assert_eq!(layout.fields[1].slot, 1);
+    assert_eq!(
+        report
+            .field_layout(layout.fields[1].id)
+            .expect("field layout")
+            .1
+            .slot,
+        1
     );
     assert_valid("class Node { next: Node }");
 }

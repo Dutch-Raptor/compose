@@ -26,6 +26,18 @@ impl fmt::Display for Hir<'_> {
         for (id, ty) in self.0.types.iter() {
             writeln!(formatter, "  type t{} = {ty:?}", id.index())?;
         }
+        for (index, class) in self.0.classes.iter().enumerate() {
+            writeln!(formatter, "  class c{index}: t{} {{", class.ty.index())?;
+            for (slot, field) in class.fields.iter().enumerate() {
+                writeln!(
+                    formatter,
+                    "    field {slot} {}: t{}",
+                    field.name,
+                    field.ty.index()
+                )?;
+            }
+            writeln!(formatter, "  }}")?;
+        }
         for (index, function) in self.0.functions.iter().enumerate() {
             writeln!(
                 formatter,

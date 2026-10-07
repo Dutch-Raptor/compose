@@ -62,6 +62,8 @@ pub struct FileDeclarations {
     pub signatures: BTreeMap<FunctionId, DeclaredSignature>,
     /// Declared source field types keyed by their member identity.
     pub member_types: BTreeMap<FieldId, DeclaredType>,
+    /// Source class storage layouts; each layout fixes its field order.
+    pub class_layouts: Vec<ClassLayout>,
 }
 
 /// Per-expression results produced while checking module and function bodies.
@@ -120,6 +122,33 @@ pub struct FieldInfo<'a> {
     pub ty: &'a DeclaredType,
 }
 
+/// Declaration-order storage contract for one source class.
+///
+/// Backends may choose a physical representation, but field slot numbers are
+/// assigned here so every lowering phase observes the same logical layout.
+#[derive(Debug, Clone)]
+pub struct ClassLayout {
+    /// Generic class type whose arguments are its declaration binders.
+    pub ty: DeclaredType,
+    /// Class binders in declaration order.
+    pub type_parameters: Vec<TypeParameterId>,
+    /// Fields in logical slot order.
+    pub fields: Vec<ClassFieldLayout>,
+}
+
+/// One logical field slot in a source class layout.
+#[derive(Debug, Clone)]
+pub struct ClassFieldLayout {
+    /// Resolved declaration identity used by member selections.
+    pub id: FieldId,
+    /// Authored field name retained for diagnostics and textual IR.
+    pub name: String,
+    /// Zero-based slot within the owning [`ClassLayout`].
+    pub slot: u32,
+    /// Field type expressed in the owning class's generic binders.
+    pub ty: DeclaredType,
+}
+
 impl FileCheckResult {
     /// Join a callable declaration's metadata and signature, following aliases.
     /// Missing or inconsistent entries in a partial report return `None`.
@@ -142,6 +171,23 @@ impl FileCheckResult {
         Some(FieldInfo {
             symbol: symbols.get(canonical)?,
             ty: self.declarations.member_types.get(&canonical)?,
+        })
+    }
+
+    /// Returns the owning class layout and slot for a field declaration.
+    ///
+    /// Aliases are followed before matching. Missing or inconsistent entries
+    /// in a partial report return `None`.
+    pub fn field_layout(&self, id: FieldId) -> Option<(&ClassLayout, &ClassFieldLayout)> {
+        let symbols = &self.source.resolution.symbol_table;
+        symbols.get(id)?;
+        let canonical = FieldId::from_symbol(symbols.canonical(id.symbol()));
+        self.declarations.class_layouts.iter().find_map(|class| {
+            class
+                .fields
+                .iter()
+                .find(|field| field.id == canonical)
+                .map(|field| (class, field))
         })
     }
 
@@ -1807,6 +1853,26 @@ impl Checker<'_> {
             .into_iter()
             .filter(|warning| policy.allows(warning))
             .collect();
+        let class_layouts = self
+            .classes
+            .values()
+            .map(|class| ClassLayout {
+                ty: class.ty.clone(),
+                type_parameters: class.parameters.clone(),
+                fields: class
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, field)| ClassFieldLayout {
+                        id: field.symbol,
+                        name: field.name.clone(),
+                        slot: u32::try_from(slot)
+                            .expect("one class cannot contain more than u32::MAX fields"),
+                        ty: field.ty.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
         FileAnalysis {
             declarations: FileDeclarations {
                 implementation_members: self.implementation_members,
@@ -1818,6 +1884,7 @@ impl Checker<'_> {
                 implementation_sources: self.implementation_sources,
                 signatures: self.signatures,
                 member_types: self.member_types,
+                class_layouts,
             },
             expressions: FileExpressions {
                 interface_dispatch,

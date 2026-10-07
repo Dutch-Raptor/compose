@@ -517,3 +517,71 @@ fn emits_mutable_local_reassignment_as_a_store() {
     assert!(text.contains("Initialize"), "{text}");
     assert!(text.contains("Store"), "{text}");
 }
+
+#[test]
+fn emits_class_layout_order_field_reads_and_field_stores() {
+    let world = compose_test_support::TestWorld::builder()
+        .entrypoint(
+            "main.cmps",
+            "class Pair<T> { value: T, label: String } fn main() { let pair = Pair { label: \"x\", value: 1 }; let value: Int = pair.value; pair.label = \"y\"; }",
+        )
+        .build()
+        .unwrap();
+    let checked = compose_types::check_checked_program(&world, world.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+
+    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    verify_hir(&program).unwrap();
+    assert_eq!(program.classes.len(), 1);
+    assert_eq!(program.classes[0].fields[0].name, "value");
+    assert_eq!(program.classes[0].fields[1].name, "label");
+
+    let nodes = &program.functions[0].regions[0].nodes;
+    let allocation = nodes
+        .iter()
+        .find_map(|node| match &node.kind {
+            hir::NodeKind::AllocateClass { fields } => Some(fields),
+            _ => None,
+        })
+        .expect("class allocation");
+    assert!(matches!(
+        nodes[allocation[0].index()].kind,
+        hir::NodeKind::Int(1)
+    ));
+    assert!(matches!(
+        &nodes[allocation[1].index()].kind,
+        hir::NodeKind::String(value) if value == "x"
+    ));
+    assert!(nodes.iter().any(|node| matches!(
+        node.kind,
+        hir::NodeKind::Load(hir::Place::Field { field: 0, .. })
+    )));
+    assert!(nodes.iter().any(|node| matches!(
+        node.kind,
+        hir::NodeKind::Store {
+            place: hir::Place::Field { field: 1, .. },
+            ..
+        }
+    )));
+}
+
+#[test]
+fn verifier_rejects_field_types_that_disagree_with_their_class_layout() {
+    let world = compose_test_support::TestWorld::builder()
+        .entrypoint(
+            "main.cmps",
+            "class Item { value: Int } fn main() { let item = Item { value: 1 }; let value = item.value; }",
+        )
+        .build()
+        .unwrap();
+    let checked = compose_types::check_checked_program(&world, world.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+    let mut program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let boolean = program.types.intern(TypeKind::Bool);
+    program.classes[0].fields[0].ty = boolean;
+
+    let error = verify_hir(&program).unwrap_err();
+    assert!(error.message.contains("allocation field"), "{error}");
+}

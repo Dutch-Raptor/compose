@@ -9,8 +9,8 @@ use compose_syntax::ast::{
     Arg, AssignOp, AstNode, Expr, FnItem, ParamKind, Pattern, Statement, code_statements,
 };
 use compose_syntax::{Span, SyntaxNode};
-use compose_typeinfo::FunctionId;
-use compose_types::{NormalizedArgument, TypingResult};
+use compose_typeinfo::{FieldId, FunctionId};
+use compose_types::{NormalizedArgument, PlaceCapability, TypingResult};
 use std::collections::HashMap;
 
 /// Failure to translate valid checked syntax into HIR.
@@ -61,6 +61,7 @@ pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
     let mut sources = crate::source_map::SourceMap::default();
     let mut externals = HashMap::new();
     let mut emitted = Vec::with_capacity(functions.len());
+    let classes = emit_class_layouts(report, &mut type_lowerer)?;
 
     for (item, function_id) in functions {
         emitted.push(emit_function(
@@ -76,10 +77,49 @@ pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
     let program = hir::Program {
         types: type_lowerer.finish(),
         sources,
+        classes,
         functions: emitted,
     };
     crate::verify::verify_hir(&program).map_err(Error::Invalid)?;
     Ok(program)
+}
+
+fn emit_class_layouts(
+    report: &compose_types::FileCheckResult,
+    types: &mut TypeLowerer,
+) -> Result<Vec<hir::ClassLayout>, Error> {
+    report
+        .declarations
+        .class_layouts
+        .iter()
+        .map(|layout| {
+            Ok(hir::ClassLayout {
+                ty: types.lower_declared(&layout.ty)?,
+                type_parameters: layout
+                    .type_parameters
+                    .iter()
+                    .map(|parameter| {
+                        types.parameter(*parameter).ok_or(Error::MissingFact {
+                            span: Span::detached(),
+                            fact: "class generic binder IR identity",
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+                fields: layout
+                    .fields
+                    .iter()
+                    .map(|field| {
+                        Ok(hir::ClassField {
+                            name: field.name.clone(),
+                            ty: types.lower_declared(&field.ty)?,
+                            source: None,
+                        })
+                    })
+                    .collect::<Result<_, Error>>()?,
+                source: None,
+            })
+        })
+        .collect()
 }
 
 fn source_functions<'a>(input: &'a Input<'_>) -> Result<Vec<(FnItem<'a>, FunctionId)>, Error> {
@@ -359,31 +399,11 @@ impl BodyEmitter<'_, '_> {
                             construct: "compound assignment",
                         });
                     }
-                    let Expr::Ident(name) = assign.lhs() else {
-                        return Err(Error::Unsupported {
-                            span: assign.lhs().span(),
-                            construct: "non-local assignment places",
-                        });
-                    };
-                    let symbol = self.symbol(name.span())?;
-                    let local = self
-                        .local_ids
-                        .get(&symbol)
-                        .copied()
-                        .ok_or(Error::MissingFact {
-                            span: name.span(),
-                            fact: "assignment local",
-                        })?;
+                    let place = self.emit_store_place(assign.lhs())?;
                     let value = self.emit_expr(assign.rhs())?;
                     let unit = self.types.lower(&compose_types::Type::Unit)?;
-                    last = Some(self.push(
-                        unit,
-                        hir::NodeKind::Store {
-                            place: hir::Place::Local(local),
-                            value,
-                        },
-                        assign.span(),
-                    ));
+                    last =
+                        Some(self.push(unit, hir::NodeKind::Store { place, value }, assign.span()));
                     if statement.discarded {
                         last = None;
                     }
@@ -456,6 +476,32 @@ impl BodyEmitter<'_, '_> {
                 }
             }
             Expr::FuncCall(call) => return self.emit_call(call, id, ty),
+            Expr::FieldAccess(access) => {
+                let place = self.emit_field_place(access, ty)?;
+                hir::NodeKind::Load(place)
+            }
+            Expr::ClassLiteral(literal) => {
+                let mut fields = Vec::new();
+                for field in literal.fields() {
+                    let value = self.emit_expr(field.value())?;
+                    let (_, layout) = self.field_layout(field.name().span())?;
+                    let slot = layout.slot as usize;
+                    if fields.len() <= slot {
+                        fields.resize(slot + 1, None);
+                    }
+                    fields[slot] = Some(value);
+                }
+                let fields = fields
+                    .into_iter()
+                    .map(|field| {
+                        field.ok_or(Error::MissingFact {
+                            span: literal.span(),
+                            fact: "class literal field value",
+                        })
+                    })
+                    .collect::<Result<_, _>>()?;
+                hir::NodeKind::AllocateClass { fields }
+            }
             _ => {
                 return Err(Error::Unsupported {
                     span: expression.span(),
@@ -466,6 +512,102 @@ impl BodyEmitter<'_, '_> {
         let value = self.push(ty, kind, expression.span());
         self.values.insert(id, value);
         Ok(value)
+    }
+
+    fn emit_store_place(&mut self, expression: Expr<'_>) -> Result<hir::Place, Error> {
+        let id = self.expression(expression.span())?;
+        if self.typing.place_capabilities.get(&id) != Some(&PlaceCapability::Mutable) {
+            return Err(Error::MissingFact {
+                span: expression.span(),
+                fact: "mutable assignment place",
+            });
+        }
+        match expression {
+            Expr::Ident(name) => {
+                let symbol = self.symbol(name.span())?;
+                self.local_ids
+                    .get(&symbol)
+                    .copied()
+                    .map(hir::Place::Local)
+                    .ok_or(Error::MissingFact {
+                        span: name.span(),
+                        fact: "assignment local",
+                    })
+            }
+            Expr::FieldAccess(access) => {
+                let ty = self
+                    .typing
+                    .expression_types
+                    .get(&id)
+                    .ok_or(Error::MissingFact {
+                        span: expression.span(),
+                        fact: "assignment field type",
+                    })?;
+                let ty = self.types.lower(ty)?;
+                self.emit_field_place(access, ty)
+            }
+            _ => Err(Error::Unsupported {
+                span: expression.span(),
+                construct: "assignment place form",
+            }),
+        }
+    }
+
+    fn emit_field_place(
+        &mut self,
+        access: compose_syntax::ast::FieldAccess<'_>,
+        ty: TypeId,
+    ) -> Result<hir::Place, Error> {
+        let receiver = self.emit_expr(access.target())?;
+        let (_, field) = self.field_layout(access.field().span())?;
+        Ok(hir::Place::Field {
+            receiver,
+            field: field.slot,
+            ty,
+        })
+    }
+
+    fn field_layout(
+        &self,
+        span: Span,
+    ) -> Result<
+        (
+            &compose_types::ClassLayout,
+            &compose_types::ClassFieldLayout,
+        ),
+        Error,
+    > {
+        let expression = self.expression(span)?;
+        let symbol = self
+            .report
+            .expressions
+            .members
+            .get(&expression)
+            .copied()
+            .or_else(|| {
+                self.report
+                    .source
+                    .resolution
+                    .expr_to_symbol
+                    .get(&expression)
+                    .copied()
+            })
+            .ok_or(Error::MissingFact {
+                span,
+                fact: "resolved field symbol",
+            })?;
+        let canonical = self.report.source.resolution.symbol_table.canonical(symbol);
+        let field = self
+            .report
+            .source
+            .resolution
+            .symbol_table
+            .field_id(canonical)
+            .unwrap_or_else(|| FieldId::from_symbol(canonical));
+        self.report.field_layout(field).ok_or(Error::MissingFact {
+            span,
+            fact: "class field layout",
+        })
     }
 
     fn emit_call(

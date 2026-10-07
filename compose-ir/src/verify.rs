@@ -221,6 +221,62 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
     verify_types(&program.types)?;
     verify_sources(&program.sources)?;
     let mut generic_owners = std::collections::HashSet::new();
+    let mut class_declarations = std::collections::HashSet::new();
+    for (class_index, class) in program.classes.iter().enumerate() {
+        let path = format!("hir.class[{class_index}]");
+        source_exists(&program.sources, class.source, &path)?;
+        let Some(crate::TypeKind::Nominal {
+            declaration,
+            arguments,
+            ..
+        }) = program.types.get(class.ty)
+        else {
+            return Err(Error::new(&path, "class layout type is not nominal"));
+        };
+        if !class_declarations.insert(*declaration) {
+            return Err(Error::new(
+                &path,
+                "nominal declaration has more than one class layout",
+            ));
+        }
+        if arguments != &class.type_parameters {
+            return Err(Error::new(
+                &path,
+                "class layout type arguments differ from its binders",
+            ));
+        }
+        let mut class_owner = None;
+        for (index, parameter) in class.type_parameters.iter().enumerate() {
+            match program.types.get(*parameter) {
+                Some(crate::TypeKind::Parameter {
+                    owner,
+                    index: binder_index,
+                    ..
+                }) if class_owner.get_or_insert(*owner) == owner
+                    && *binder_index as usize == index => {}
+                Some(crate::TypeKind::Parameter { .. }) => {
+                    return Err(Error::new(
+                        &path,
+                        "class binder owner or index differs from its declaration position",
+                    ));
+                }
+                _ => return Err(Error::new(&path, "class binder is not a parameter type")),
+            }
+        }
+        if let Some(owner) = class_owner
+            && !generic_owners.insert(owner)
+        {
+            return Err(Error::new(
+                &path,
+                "generic binder owner is shared by multiple declarations",
+            ));
+        }
+        for (field_index, field) in class.fields.iter().enumerate() {
+            let field_path = format!("{path}.field[{field_index}]");
+            type_exists(&program.types, field.ty, &field_path)?;
+            source_exists(&program.sources, field.source, &field_path)?;
+        }
+    }
     for (function_index, function) in program.functions.iter().enumerate() {
         let path = format!("hir.fn[{function_index}]");
         type_exists(&program.types, function.result, &path)?;
@@ -317,7 +373,7 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
         {
             return Err(Error::new(
                 &path,
-                "generic binder owner is shared by multiple functions",
+                "generic binder owner is shared by multiple declarations",
             ));
         }
         for (region_index, region) in function.regions.iter().enumerate() {
@@ -341,6 +397,30 @@ fn prior_node(id: NodeId, node_index: usize, path: &str) -> Result<(), Error> {
     } else {
         Ok(())
     }
+}
+
+fn hir_class_application<'a>(
+    program: &'a hir::Program,
+    ty: TypeId,
+) -> Option<(&'a hir::ClassLayout, &'a [TypeId])> {
+    let crate::TypeKind::Nominal {
+        declaration,
+        arguments,
+        ..
+    } = program.types.get(ty)?
+    else {
+        return None;
+    };
+    let layout = program.classes.iter().find(|layout| {
+        matches!(
+            program.types.get(layout.ty),
+            Some(crate::TypeKind::Nominal {
+                declaration: candidate,
+                ..
+            }) if candidate == declaration
+        )
+    })?;
+    Some((layout, arguments))
 }
 
 fn verify_hir_call_argument(
@@ -427,9 +507,29 @@ fn verify_hir_node(
             hir::Place::Local(local) if local.index() >= function.locals.len() => {
                 Err(Error::new(path, "local place is out of range"))
             }
-            hir::Place::Field { receiver, ty, .. } => {
+            hir::Place::Field {
+                receiver,
+                field,
+                ty,
+            } => {
                 prior_node(*receiver, node_index, path)?;
-                type_exists(&program.types, *ty, path)
+                type_exists(&program.types, *ty, path)?;
+                let receiver_ty = node_type(*receiver).expect("prior nodes exist");
+                let Some((layout, arguments)) = hir_class_application(program, receiver_ty) else {
+                    return Err(Error::new(path, "field receiver has no class layout"));
+                };
+                let Some(declared) = layout.fields.get(*field as usize) else {
+                    return Err(Error::new(path, "field slot is out of range"));
+                };
+                require_substituted_type(
+                    &program.types,
+                    *ty,
+                    declared.ty,
+                    &layout.type_parameters,
+                    arguments,
+                    path,
+                    "field place",
+                )
             }
             hir::Place::Local(_) => Ok(()),
         }
@@ -515,6 +615,29 @@ fn verify_hir_node(
                 path,
                 "stored value",
             )?;
+        }
+        hir::NodeKind::AllocateClass { fields } => {
+            let Some((layout, arguments)) = hir_class_application(program, node.ty) else {
+                return Err(Error::new(path, "allocation result has no class layout"));
+            };
+            if fields.len() != layout.fields.len() {
+                return Err(Error::new(
+                    path,
+                    "allocation field count differs from its class layout",
+                ));
+            }
+            for (value, declared) in fields.iter().zip(&layout.fields) {
+                prior_node(*value, node_index, path)?;
+                require_substituted_type(
+                    &program.types,
+                    node_type(*value).expect("prior nodes exist"),
+                    declared.ty,
+                    &layout.type_parameters,
+                    arguments,
+                    path,
+                    "allocation field",
+                )?;
+            }
         }
         hir::NodeKind::Call {
             target,

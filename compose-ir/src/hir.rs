@@ -11,8 +11,34 @@ pub struct Program {
     pub types: TypeTable,
     /// Diagnostic provenance, independent of semantic identity.
     pub sources: SourceMap,
+    /// Source class layouts indexed by their nominal declaration identity.
+    pub classes: Vec<ClassLayout>,
     /// Functions in stable identity order.
     pub functions: Vec<Function>,
+}
+
+/// Generic logical storage layout for one source class.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClassLayout {
+    /// Nominal class type applied to its declaration binders.
+    pub ty: TypeId,
+    /// Declaration binders in source order.
+    pub type_parameters: Vec<TypeId>,
+    /// Fields in logical slot order.
+    pub fields: Vec<ClassField>,
+    /// Optional declaration provenance.
+    pub source: Option<SourceId>,
+}
+
+/// One field in a class's logical storage layout.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClassField {
+    /// Authored name retained for diagnostics and textual IR.
+    pub name: String,
+    /// Field type expressed in the class's generic binders.
+    pub ty: TypeId,
+    /// Optional declaration provenance.
+    pub source: Option<SourceId>,
 }
 
 /// One generic function with structured owned regions.
@@ -104,6 +130,8 @@ pub enum NodeKind {
     Initialize { local: LocalId, value: NodeId },
     /// Updates a place and yields Unit.
     Store { place: Place, value: NodeId },
+    /// Allocates an identity-bearing class value from fields in layout order.
+    AllocateClass { fields: Vec<NodeId> },
     /// Calls a normalized target with one operand per declared slot.
     Call {
         target: CallTarget,
