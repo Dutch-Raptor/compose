@@ -16,7 +16,8 @@ members = [
     "compose-doc-macros",
     "compose-doc",
     "compose-codespan-reporting",
-    "compose-types", "compose-resolve", "compose-project", "compose-test-support"]
+    "compose-types", "compose-resolve", "compose-project", "compose-test-support",
+    "compose-ir"]
 
 exclude = ["editors/zed"]
 
@@ -51,8 +52,10 @@ compose-editor = { path = "compose-editor" }
 compose-doc-macros = { path = "compose-doc-macros" }
 compose-doc = { path = "compose-doc" }
 compose-codespan-reporting = { path = "compose-codespan-reporting" }
+compose-ir = { path = "compose-ir" }
 itertools = "0.14.0"
 fxhash = "0.2.1"
+serde = { version = "1.0", features = ["derive"] }
 
 [workspace.lints.rust]
 unused_must_use = "deny"

@@ -1,0 +1,35 @@
+//! Reachability and instance identities for generic HIR to concrete MIR lowering.
+
+use crate::{HirFunctionId, TypeId};
+use serde::{Deserialize, Serialize};
+
+/// Canonical key for one monomorphic function instance.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct InstanceKey {
+    /// Generic HIR function being instantiated.
+    pub function: HirFunctionId,
+    /// Concrete arguments in generic binder order.
+    pub types: Vec<TypeId>,
+    /// Canonical static evidence arguments in bound order.
+    pub evidence: Vec<EvidenceArgument>,
+}
+
+/// Evidence identity that participates in monomorphic instance selection.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EvidenceArgument {
+    /// Coherent static implementation and its nested evidence.
+    Static {
+        implementation: u64,
+        arguments: Vec<EvidenceArgument>,
+    },
+    /// Existential witness keyed by its applied interface type.
+    Dynamic { interface: TypeId },
+}
+
+/// Failure to form a finite concrete instance graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Recursive calls keep changing concrete arguments and therefore cannot
+    /// produce a finite set of instances.
+    PolymorphicRecursion { cycle: Vec<InstanceKey> },
+}

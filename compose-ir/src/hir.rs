@@ -1,0 +1,162 @@
+//! Structured generic IR emitted directly from valid static-analysis output.
+
+use crate::source_map::SourceMap;
+use crate::{HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId, TypeTable};
+use serde::{Deserialize, Serialize};
+
+/// A generic program whose declaration and body identities are program-local.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Program {
+    /// Interned semantic types referenced by every function.
+    pub types: TypeTable,
+    /// Diagnostic provenance, independent of semantic identity.
+    pub sources: SourceMap,
+    /// Functions in stable identity order.
+    pub functions: Vec<Function>,
+}
+
+/// One generic function with structured owned regions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Function {
+    /// Human-readable qualified name.
+    pub name: String,
+    /// Generic binders in declaration order.
+    pub type_parameters: Vec<TypeId>,
+    /// Locals in stable identity order, including parameters and captures.
+    pub locals: Vec<Local>,
+    /// Parameter places in normalized declaration-slot order.
+    pub parameters: Vec<LocalId>,
+    /// Declared result type.
+    pub result: TypeId,
+    /// Function entry region.
+    pub entry: RegionId,
+    /// Structured regions owned exclusively by this function.
+    pub regions: Vec<Region>,
+    /// Optional declaration provenance.
+    pub source: Option<SourceId>,
+}
+
+/// One addressable local place.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Local {
+    /// Optional authored name used by diagnostics and printers.
+    pub name: Option<String>,
+    /// Semantic type stored in the place.
+    pub ty: TypeId,
+    /// Whether the local binding may be assigned after initialization.
+    pub mutable: bool,
+    /// Optional declaration provenance.
+    pub source: Option<SourceId>,
+}
+
+/// Structured sequence ending in exactly one explicit control transfer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Region {
+    /// Nodes evaluated in source-defined order.
+    pub nodes: Vec<Node>,
+    /// Control transfer required at the end of the region.
+    pub terminator: Terminator,
+    /// Optional provenance for the containing expression or block.
+    pub source: Option<SourceId>,
+}
+
+/// One typed HIR operation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Node {
+    /// Semantic result type.
+    pub ty: TypeId,
+    /// Operation semantics.
+    pub kind: NodeKind,
+    /// Optional authored provenance.
+    pub source: Option<SourceId>,
+}
+
+/// Structured HIR operations. Every operand is a prior node in the same region
+/// unless the variant explicitly names a child region.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum NodeKind {
+    /// Unit literal.
+    Unit,
+    /// Boolean literal.
+    Bool(bool),
+    /// Integer literal.
+    Int(i64),
+    /// String literal.
+    String(String),
+    /// Reads the current value of a place.
+    Load(Place),
+    /// Initializes a local exactly once and yields Unit.
+    Initialize { local: LocalId, value: NodeId },
+    /// Updates a place and yields Unit.
+    Store { place: Place, value: NodeId },
+    /// Calls a normalized target with one operand per declared slot.
+    Call {
+        target: CallTarget,
+        arguments: Vec<NodeId>,
+        evidence: Vec<EvidencePlan>,
+    },
+    /// Evaluates exactly one branch and yields its region result.
+    If {
+        condition: NodeId,
+        then_region: RegionId,
+        else_region: RegionId,
+    },
+    /// Repeats a body region until its explicit terminator exits the loop.
+    Loop { body: RegionId },
+    /// Creates a closure from a generic function and typed captured values.
+    Closure {
+        function: HirFunctionId,
+        captures: Vec<NodeId>,
+    },
+}
+
+/// Addressable storage distinguished from computed values.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Place {
+    /// Function-local storage.
+    Local(LocalId),
+    /// Mutable class field reached through an identity-bearing receiver value.
+    Field {
+        receiver: NodeId,
+        field: u32,
+        ty: TypeId,
+    },
+}
+
+/// Callable selected entirely by static analysis.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum CallTarget {
+    /// Compose function whose concrete instance is selected during monomorphisation.
+    Function(HirFunctionId),
+    /// Runtime-provided function declaration.
+    External { declaration: u64 },
+    /// Method slot selected from an existential interface value.
+    Vtable { interface: TypeId, slot: u32 },
+}
+
+/// Complete implementation evidence exported by static analysis.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum EvidencePlan {
+    /// Statically selected coherent implementation and its nested requirements.
+    Static {
+        implementation: u64,
+        arguments: Vec<EvidencePlan>,
+    },
+    /// Witness carried by an existential value of the applied interface type.
+    Dynamic { interface: TypeId, value: NodeId },
+}
+
+/// Explicit completion of a structured region.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Terminator {
+    /// Supplies the region's value to its owning structured operation.
+    Yield(NodeId),
+    /// Returns from the containing function.
+    Return(Option<NodeId>),
+    /// Exits the nearest loop, optionally with a value.
+    Break(Option<NodeId>),
+    /// Starts the nearest loop's next iteration.
+    Continue,
+    /// Marks a statically unreachable endpoint.
+    Unreachable,
+}

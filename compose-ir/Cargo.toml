@@ -1,0 +1,11 @@
+[package]
+name = "compose-ir"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+compose-types.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

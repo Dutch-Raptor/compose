@@ -367,6 +367,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "compose-ir"
+version = "0.1.0"
+dependencies = [
+ "compose-types",
+ "serde",
+]
+
+[[package]]
 name = "compose-library"
 version = "0.1.0"
 dependencies = [
