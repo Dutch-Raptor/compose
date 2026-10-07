@@ -40,6 +40,10 @@ enum ConflictReason {
 #[derive(Debug)]
 #[must_use]
 pub struct TypingResult {
+    /// Calls normalized into declared parameter-slot order.
+    pub normalized_calls: BTreeMap<ExprId, crate::NormalizedCall>,
+    /// Expressions that denote readable or mutable storage.
+    pub place_capabilities: BTreeMap<ExprId, crate::PlaceCapability>,
     /// Portable substitutions for each callable use, including enclosing rigid binders.
     pub instantiations: BTreeMap<ExprId, BTreeMap<TypeParameterId, Type>>,
     /// Checked relationships; generic assumptions remain symbolic.
@@ -1482,6 +1486,8 @@ impl TypeResolver {
             }
         }
         TypingResult {
+            normalized_calls: BTreeMap::new(),
+            place_capabilities: BTreeMap::new(),
             evidence,
             instantiations: self
                 .instantiations

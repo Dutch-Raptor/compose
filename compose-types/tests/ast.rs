@@ -1,7 +1,7 @@
 use compose_library::diag::{FileError, FileResult};
 use compose_library::{Library, World};
 use compose_syntax::{FileId, Source};
-use compose_types::{Type, check_file};
+use compose_types::{NormalizedArgument, PlaceCapability, Type, check_file};
 use std::io::{Read, Write};
 
 struct TestWorld {
@@ -582,6 +582,59 @@ fn expression_type(report: &compose_types::FileCheckResult, text: &str, snippet:
         })
         .map(|(_, ty)| ty.clone())
         .expect("expression has a type")
+}
+
+#[test]
+fn checked_bodies_export_normalized_calls_and_place_capabilities() {
+    let text = concat!(
+        "fn choose(first: Int, ...rest: Int, message: String = \"default\") -> Int { first }\n",
+        "fn main() -> Int { let mut value = 1; value = choose(value, 2, 3); value }\n",
+    );
+    let source = TestWorld::new(text).source;
+    let report = check(text);
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+
+    let (_, call) = report
+        .expressions
+        .bodies
+        .values()
+        .flat_map(|body| &body.normalized_calls)
+        .find(|(id, _)| {
+            report
+                .source
+                .expression_ids
+                .get_span(**id)
+                .and_then(compose_syntax::Span::range)
+                .is_some_and(|range| &source.text()[range] == "choose(value, 2, 3)")
+        })
+        .expect("normalized call");
+    assert_eq!(call.arguments.len(), 3);
+    assert!(matches!(call.arguments[0], NormalizedArgument::Explicit(_)));
+    assert!(matches!(
+        &call.arguments[1],
+        NormalizedArgument::Variadic(arguments) if arguments.len() == 2
+    ));
+    assert_eq!(call.arguments[2], NormalizedArgument::Default);
+
+    let mutable_values = report
+        .expressions
+        .bodies
+        .values()
+        .flat_map(|body| &body.place_capabilities)
+        .filter(|(id, capability)| {
+            **capability == PlaceCapability::Mutable
+                && report
+                    .source
+                    .expression_ids
+                    .get_span(**id)
+                    .and_then(compose_syntax::Span::range)
+                    .is_some_and(|range| &source.text()[range] == "value")
+        })
+        .count();
+    assert!(
+        mutable_values >= 3,
+        "all uses of the mutable local are places"
+    );
 }
 
 #[test]

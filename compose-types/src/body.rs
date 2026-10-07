@@ -18,14 +18,6 @@ use compose_syntax::{Label, Span, SyntaxNode};
 use compose_typeinfo::{FunctionId, TypeParameterId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// Capability of an expression independently of its inferred type.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
-    Mutable,
-    ReadOnly,
-    Unavailable,
-}
-
 /// A binding retains completion, access mode, and any local assignment trace.
 #[derive(Clone)]
 struct Binding {
@@ -88,6 +80,10 @@ struct Body<'a, 'b> {
     obligation_watchers: BTreeMap<TyVarId, Vec<usize>>,
     unreachable: bool,
     inferred_result: bool,
+    /// Syntax-derived call facts that do not belong to equality solving.
+    normalized_calls: BTreeMap<ExprId, crate::NormalizedCall>,
+    /// Addressable expressions and their checked write capability.
+    place_capabilities: BTreeMap<ExprId, crate::PlaceCapability>,
 }
 
 impl<'a, 'b> Body<'a, 'b> {
@@ -110,7 +106,17 @@ impl<'a, 'b> Body<'a, 'b> {
             obligation_watchers: BTreeMap::new(),
             unreachable: false,
             inferred_result: false,
+            normalized_calls: BTreeMap::new(),
+            place_capabilities: BTreeMap::new(),
         }
+    }
+
+    /// Assemble solver output with syntax-derived semantic facts.
+    fn finish(self) -> TypingResult {
+        let mut result = self.solver.finish();
+        result.normalized_calls = self.normalized_calls;
+        result.place_capabilities = self.place_capabilities;
+        result
     }
 
     /// Report one frontend failure and retain its cause in a recovery type.
@@ -556,30 +562,25 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     /// Classify receiver access independently of type inference.
-    fn access(&self, expr: Expr<'_>) -> Access {
+    fn place_capability(&self, expr: Expr<'_>) -> Option<crate::PlaceCapability> {
         match expr {
             Expr::Ident(name) => {
                 let Some(symbol) = self.file.symbol(name.span()) else {
-                    return Access::Unavailable;
+                    return None;
                 };
                 if let Some(binding) = self.bindings.get(&symbol) {
                     if binding.mutable {
-                        Access::Mutable
+                        Some(crate::PlaceCapability::Mutable)
                     } else {
-                        Access::ReadOnly
+                        Some(crate::PlaceCapability::ReadOnly)
                     }
-                } else if self
-                    .file
-                    .function(name.span())
-                    .is_some_and(|function| self.file.signatures.contains_key(&function))
-                {
-                    Access::ReadOnly
                 } else {
-                    Access::Unavailable
+                    None
                 }
             }
-            Expr::Parenthesized(par) => self.access(par.expr()),
-            _ => Access::Mutable,
+            Expr::FieldAccess(_) => Some(crate::PlaceCapability::Mutable),
+            Expr::Parenthesized(par) => self.place_capability(par.expr()),
+            _ => None,
         }
     }
 
@@ -655,7 +656,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 declaration,
                 first_assignment,
             ));
-        } else if self.access(lhs) == Access::ReadOnly {
+        } else if self.place_capability(lhs) != Some(crate::PlaceCapability::Mutable) {
             self.file
                 .error(lhs.span(), "assignment requires a mutable local binding");
         }
@@ -1382,6 +1383,10 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn expr_expected(&mut self, expr: Expr<'_>, expected: Option<&Ty>) -> Completion {
+        if let Some(capability) = self.place_capability(expr) {
+            self.place_capabilities
+                .insert(self.file.id(expr.span()), capability);
+        }
         let mut value = match expr {
             Expr::Lambda(lambda) => self.lambda(lambda, expected),
             Expr::Parenthesized(parenthesized) => {
@@ -1556,6 +1561,47 @@ impl<'a, 'b> Body<'a, 'b> {
         let matched = expected_parameters
             .as_ref()
             .map(|parameters| compose_typeinfo::semantic::match_arguments(parameters, &names));
+        let argument_expressions: Vec<_> = call
+            .args()
+            .items()
+            .map(|argument| match argument {
+                Arg::Pos(expression) => self.file.id(expression.span()),
+                Arg::Named(named) => self.file.id(named.expr().span()),
+            })
+            .collect();
+        if let (Some(parameters), Some(Ok(parameter_indices))) = (&expected_parameters, &matched) {
+            let mut normalized: Vec<_> = parameters
+                .iter()
+                .map(|parameter| match parameter.mode {
+                    compose_typeinfo::ParameterMode::Positional => None,
+                    compose_typeinfo::ParameterMode::Variadic => {
+                        Some(crate::NormalizedArgument::Variadic(Vec::new()))
+                    }
+                    compose_typeinfo::ParameterMode::OptionalNamed => {
+                        Some(crate::NormalizedArgument::Default)
+                    }
+                })
+                .collect();
+            for (expression, parameter) in argument_expressions
+                .iter()
+                .copied()
+                .zip(parameter_indices.iter().copied())
+            {
+                if let Some(crate::NormalizedArgument::Variadic(expressions)) =
+                    &mut normalized[parameter]
+                {
+                    expressions.push(expression);
+                } else {
+                    normalized[parameter] = Some(crate::NormalizedArgument::Explicit(expression));
+                }
+            }
+            if let Some(arguments) = normalized.into_iter().collect::<Option<Vec<_>>>() {
+                self.normalized_calls.insert(
+                    self.file.id(call.span()),
+                    crate::NormalizedCall { arguments },
+                );
+            }
+        }
         let mut matching_failed = false;
         if let Some(Err(message)) = &matched {
             if !expected_parameters.as_ref().is_some_and(|p| {
@@ -1978,7 +2024,7 @@ pub(crate) fn check_module(
     let mut body = Body::new(file);
     body.block(node);
     body.settle_obligations();
-    bodies.insert(id, body.solver.finish());
+    bodies.insert(id, body.finish());
 }
 
 pub(crate) fn check_function(
@@ -2097,7 +2143,7 @@ pub(crate) fn check_function(
         );
     }
     body.settle_obligations();
-    bodies.insert(id, body.solver.finish());
+    bodies.insert(id, body.finish());
 }
 
 /// The actual returned expression owns an implicit return mismatch. An empty or
