@@ -25,8 +25,8 @@ pub struct Program {
 pub struct Function {
     /// Human-readable specialized name.
     pub name: String,
-    /// Parameter places in declaration-slot order.
-    pub parameters: Vec<PlaceId>,
+    /// Parameters in declaration-slot order.
+    pub parameters: Vec<Parameter>,
     /// Declared concrete result type.
     pub result: TypeId,
     /// Addressable storage in stable identity order.
@@ -37,6 +37,21 @@ pub struct Function {
     pub blocks: Vec<BasicBlock>,
     /// Optional declaration provenance.
     pub source: Option<SourceId>,
+}
+
+/// One concrete callable parameter and its lowered default thunk.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Parameter {
+    /// Optional authored name retained by callable type identity where required.
+    pub name: Option<String>,
+    /// Place initialized before the function body begins.
+    pub place: PlaceId,
+    /// Concrete type accepted by this call slot.
+    pub ty: TypeId,
+    /// Argument-matching behavior of the slot.
+    pub mode: crate::ParameterMode,
+    /// Function evaluated for an omitted optional slot using the callable environment.
+    pub default: Option<MirFunctionId>,
 }
 
 /// One addressable storage location whose physical layout is backend-defined.
@@ -113,7 +128,7 @@ pub enum OperationKind {
     },
     Call {
         target: CallTarget,
-        arguments: Vec<ValueId>,
+        arguments: Vec<CallArgument>,
     },
     Closure {
         function: MirFunctionId,
@@ -125,8 +140,27 @@ pub enum OperationKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum CallTarget {
     Direct(MirFunctionId),
-    External(ExternalInstanceId),
-    Vtable { table: VtableId, slot: u32 },
+    External {
+        instance: ExternalInstanceId,
+        signature: TypeId,
+    },
+    Indirect(ValueId),
+    Vtable {
+        table: VtableId,
+        slot: u32,
+        signature: TypeId,
+    },
+}
+
+/// One normalized concrete call slot in parameter order.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum CallArgument {
+    /// Explicit value for a positional or optional-named slot.
+    Value(ValueId),
+    /// Explicit values collected by a variadic slot, in source order.
+    Variadic(Vec<ValueId>),
+    /// Omitted optional slot whose callable-owned default must run.
+    Default,
 }
 
 /// Observable impact of an operation.

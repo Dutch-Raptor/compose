@@ -24,8 +24,8 @@ pub struct Function {
     pub type_parameters: Vec<TypeId>,
     /// Locals in stable identity order, including parameters and captures.
     pub locals: Vec<Local>,
-    /// Parameter places in normalized declaration-slot order.
-    pub parameters: Vec<LocalId>,
+    /// Parameters in normalized declaration-slot order.
+    pub parameters: Vec<Parameter>,
     /// Declared result type.
     pub result: TypeId,
     /// Function entry region.
@@ -34,6 +34,21 @@ pub struct Function {
     pub regions: Vec<Region>,
     /// Optional declaration provenance.
     pub source: Option<SourceId>,
+}
+
+/// One generic callable parameter and its callable-owned default.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Parameter {
+    /// Optional authored name retained by callable type identity where required.
+    pub name: Option<String>,
+    /// Local initialized before the function body begins.
+    pub local: LocalId,
+    /// Type accepted by this call slot; variadics accept zero or more values of this type.
+    pub ty: TypeId,
+    /// Argument-matching behavior of the slot.
+    pub mode: crate::ParameterMode,
+    /// Region evaluated per omitted call, after all explicit arguments.
+    pub default: Option<RegionId>,
 }
 
 /// One addressable local place.
@@ -92,7 +107,7 @@ pub enum NodeKind {
     /// Calls a normalized target with one operand per declared slot.
     Call {
         target: CallTarget,
-        arguments: Vec<NodeId>,
+        arguments: Vec<CallArgument>,
         evidence: Vec<EvidencePlan>,
     },
     /// Evaluates exactly one branch and yields its region result.
@@ -129,9 +144,26 @@ pub enum CallTarget {
     /// Compose function whose concrete instance is selected during monomorphisation.
     Function(HirFunctionId),
     /// Runtime-provided function declaration.
-    External { declaration: u64 },
+    External { declaration: u64, signature: TypeId },
+    /// First-class callable value carrying code and any captured environment.
+    Indirect(NodeId),
     /// Method slot selected from an existential interface value.
-    Vtable { interface: TypeId, slot: u32 },
+    Vtable {
+        interface: TypeId,
+        slot: u32,
+        signature: TypeId,
+    },
+}
+
+/// One normalized call slot in the callee type's parameter order.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum CallArgument {
+    /// Explicit value for a positional or optional-named slot.
+    Value(NodeId),
+    /// Explicit values collected by a variadic slot, in source order.
+    Variadic(Vec<NodeId>),
+    /// Omitted optional slot whose callable-owned default must run.
+    Default,
 }
 
 /// Complete implementation evidence exported by static analysis.
@@ -141,6 +173,12 @@ pub enum EvidencePlan {
     Static {
         implementation: u64,
         arguments: Vec<EvidencePlan>,
+    },
+    /// Witness supplied by a generic declaration's bound slot.
+    Parameter {
+        index: u32,
+        target: TypeId,
+        interface: TypeId,
     },
     /// Witness carried by an existential value of the applied interface type.
     Dynamic { interface: TypeId, value: NodeId },

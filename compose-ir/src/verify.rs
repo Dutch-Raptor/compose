@@ -144,11 +144,63 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
         }
         let mut parameter_locals = vec![false; function.locals.len()];
         for parameter in &function.parameters {
-            if parameter.index() >= function.locals.len() {
+            type_exists(&program.types, parameter.ty, &path)?;
+            if parameter.local.index() >= function.locals.len() {
                 return Err(Error::new(&path, "parameter local is out of range"));
             }
-            if std::mem::replace(&mut parameter_locals[parameter.index()], true) {
+            if std::mem::replace(&mut parameter_locals[parameter.local.index()], true) {
                 return Err(Error::new(&path, "parameter local occurs more than once"));
+            }
+            if parameter.mode != crate::ParameterMode::Variadic {
+                require_type(
+                    function.locals[parameter.local.index()].ty,
+                    parameter.ty,
+                    &path,
+                    "parameter local",
+                )?;
+            }
+            match (parameter.mode, parameter.default) {
+                (crate::ParameterMode::OptionalNamed, Some(default))
+                    if default.index() < function.regions.len() =>
+                {
+                    let region = &function.regions[default.index()];
+                    match region.terminator {
+                        hir::Terminator::Yield(value) if value.index() < region.nodes.len() => {
+                            require_type(
+                                region.nodes[value.index()].ty,
+                                parameter.ty,
+                                &path,
+                                "parameter default",
+                            )?;
+                        }
+                        hir::Terminator::Unreachable => {}
+                        _ => {
+                            return Err(Error::new(
+                                &path,
+                                "parameter default does not yield a value",
+                            ));
+                        }
+                    }
+                }
+                (crate::ParameterMode::OptionalNamed, Some(_)) => {
+                    return Err(Error::new(
+                        &path,
+                        "parameter default region is out of range",
+                    ));
+                }
+                (crate::ParameterMode::OptionalNamed, None) => {
+                    return Err(Error::new(
+                        &path,
+                        "optional parameter has no default region",
+                    ));
+                }
+                (_, Some(_)) => {
+                    return Err(Error::new(
+                        &path,
+                        "non-optional parameter has a default region",
+                    ));
+                }
+                (_, None) => {}
             }
         }
         for (local_index, local) in function.locals.iter().enumerate() {
@@ -192,6 +244,76 @@ fn prior_node(id: NodeId, node_index: usize, path: &str) -> Result<(), Error> {
     } else {
         Ok(())
     }
+}
+
+fn verify_hir_call_argument(
+    types: &crate::TypeTable,
+    region: &hir::Region,
+    argument: &hir::CallArgument,
+    parameter: &crate::FunctionParameter,
+    default_available: bool,
+    node_index: usize,
+    path: &str,
+) -> Result<(), Error> {
+    let verify_value = |value: NodeId| {
+        prior_node(value, node_index, path)?;
+        require_type(
+            region.nodes[value.index()].ty,
+            parameter.ty,
+            path,
+            "call argument",
+        )
+    };
+    match (parameter.mode, argument) {
+        (crate::ParameterMode::Positional, hir::CallArgument::Value(value))
+        | (crate::ParameterMode::OptionalNamed, hir::CallArgument::Value(value)) => {
+            verify_value(*value)
+        }
+        (crate::ParameterMode::Variadic, hir::CallArgument::Variadic(values)) => {
+            for value in values {
+                verify_value(*value)?;
+            }
+            Ok(())
+        }
+        (crate::ParameterMode::OptionalNamed, hir::CallArgument::Default) if default_available => {
+            Ok(())
+        }
+        _ => Err(Error::new(
+            path,
+            "call argument form differs from its parameter mode",
+        )),
+    }?;
+    type_exists(types, parameter.ty, path)
+}
+
+fn verify_hir_signature_call(
+    types: &crate::TypeTable,
+    region: &hir::Region,
+    arguments: &[hir::CallArgument],
+    parameters: &[crate::FunctionParameter],
+    result: TypeId,
+    call_result: TypeId,
+    node_index: usize,
+    path: &str,
+) -> Result<(), Error> {
+    if arguments.len() != parameters.len() {
+        return Err(Error::new(
+            path,
+            "call argument count differs from its signature",
+        ));
+    }
+    for (argument, parameter) in arguments.iter().zip(parameters) {
+        verify_hir_call_argument(
+            types,
+            region,
+            argument,
+            parameter,
+            parameter.mode == crate::ParameterMode::OptionalNamed,
+            node_index,
+            path,
+        )?;
+    }
+    require_type(call_result, result, path, "call result")
 }
 
 fn verify_hir_node(
@@ -302,38 +424,100 @@ fn verify_hir_node(
             arguments,
             evidence,
         } => {
-            if let hir::CallTarget::Function(function) = target {
-                let Some(callee) = program.functions.get(function.index()) else {
-                    return Err(Error::new(path, "call target is out of range"));
-                };
-                if arguments.len() != callee.parameters.len() {
-                    return Err(Error::new(
-                        path,
-                        "direct call argument count differs from its target",
-                    ));
-                }
-                for (argument, parameter) in arguments.iter().zip(&callee.parameters) {
-                    prior_node(*argument, node_index, path)?;
-                    let Some(parameter) = callee.locals.get(parameter.index()) else {
+            match target {
+                hir::CallTarget::Function(function) => {
+                    let Some(callee) = program.functions.get(function.index()) else {
+                        return Err(Error::new(path, "call target is out of range"));
+                    };
+                    if arguments.len() != callee.parameters.len() {
                         return Err(Error::new(
                             path,
-                            "call target has an invalid parameter local",
+                            "direct call argument count differs from its target",
                         ));
+                    }
+                    for (argument, parameter) in arguments.iter().zip(&callee.parameters) {
+                        verify_hir_call_argument(
+                            &program.types,
+                            region,
+                            argument,
+                            &crate::FunctionParameter {
+                                name: None,
+                                ty: parameter.ty,
+                                mode: parameter.mode,
+                            },
+                            parameter.default.is_some(),
+                            node_index,
+                            path,
+                        )?;
+                    }
+                    require_type(node.ty, callee.result, path, "call result")?;
+                }
+                hir::CallTarget::Indirect(value) => {
+                    prior_node(*value, node_index, path)?;
+                    let Some(crate::TypeKind::Function { parameters, result }) = program
+                        .types
+                        .get(node_type(*value).expect("prior nodes exist"))
+                    else {
+                        return Err(Error::new(path, "indirect call target is not callable"));
                     };
-                    require_type(
-                        node_type(*argument).expect("prior nodes exist"),
-                        parameter.ty,
+                    if arguments.len() != parameters.len() {
+                        return Err(Error::new(
+                            path,
+                            "indirect call argument count differs from its target",
+                        ));
+                    }
+                    for (argument, parameter) in arguments.iter().zip(parameters) {
+                        verify_hir_call_argument(
+                            &program.types,
+                            region,
+                            argument,
+                            parameter,
+                            parameter.mode == crate::ParameterMode::OptionalNamed,
+                            node_index,
+                            path,
+                        )?;
+                    }
+                    require_type(node.ty, *result, path, "call result")?;
+                }
+                hir::CallTarget::Vtable {
+                    interface,
+                    signature,
+                    ..
+                } => {
+                    type_exists(&program.types, *interface, path)?;
+                    let Some(crate::TypeKind::Function { parameters, result }) =
+                        program.types.get(*signature)
+                    else {
+                        return Err(Error::new(path, "vtable call signature is not callable"));
+                    };
+                    verify_hir_signature_call(
+                        &program.types,
+                        region,
+                        arguments,
+                        parameters,
+                        *result,
+                        node.ty,
+                        node_index,
                         path,
-                        "call argument",
                     )?;
                 }
-                require_type(node.ty, callee.result, path, "call result")?;
-            }
-            if let hir::CallTarget::Vtable { interface, .. } = target {
-                type_exists(&program.types, *interface, path)?;
-            }
-            for argument in arguments {
-                prior_node(*argument, node_index, path)?;
+                hir::CallTarget::External { signature, .. } => {
+                    let Some(crate::TypeKind::Function { parameters, result }) =
+                        program.types.get(*signature)
+                    else {
+                        return Err(Error::new(path, "external call signature is not callable"));
+                    };
+                    verify_hir_signature_call(
+                        &program.types,
+                        region,
+                        arguments,
+                        parameters,
+                        *result,
+                        node.ty,
+                        node_index,
+                        path,
+                    )?;
+                }
             }
             for plan in evidence {
                 verify_evidence(&program.types, plan, node_index, path)?;
@@ -362,12 +546,25 @@ fn verify_hir_node(
             return Err(Error::new(path, "loop region is out of range"));
         }
         hir::NodeKind::Closure { function, captures } => {
-            if function.index() >= program.functions.len() {
+            let Some(callee) = program.functions.get(function.index()) else {
                 return Err(Error::new(path, "closure function is out of range"));
-            }
+            };
             for capture in captures {
                 prior_node(*capture, node_index, path)?;
             }
+            let expected = crate::TypeKind::Function {
+                parameters: callee
+                    .parameters
+                    .iter()
+                    .map(|parameter| crate::FunctionParameter {
+                        name: parameter.name.clone(),
+                        ty: parameter.ty,
+                        mode: parameter.mode,
+                    })
+                    .collect(),
+                result: callee.result,
+            };
+            require_kind(&program.types, node.ty, &expected, path, "closure result")?;
         }
         hir::NodeKind::Loop { .. } => {}
     }
@@ -389,6 +586,12 @@ fn verify_evidence(
         hir::EvidencePlan::Dynamic { interface, value } => {
             type_exists(types, *interface, path)?;
             prior_node(*value, node_index, path)?;
+        }
+        hir::EvidencePlan::Parameter {
+            target, interface, ..
+        } => {
+            type_exists(types, *target, path)?;
+            type_exists(types, *interface, path)?;
         }
     }
     Ok(())
@@ -452,17 +655,50 @@ pub fn verify_mir(program: &mir::Program) -> Result<(), Error> {
         }
         let mut parameter_places = vec![false; function.places.len()];
         for parameter in &function.parameters {
-            if parameter.index() >= function.places.len() {
+            type_exists(&program.types, parameter.ty, &path)?;
+            if parameter.place.index() >= function.places.len() {
                 return Err(Error::new(&path, "parameter place is out of range"));
             }
-            if std::mem::replace(&mut parameter_places[parameter.index()], true) {
+            if std::mem::replace(&mut parameter_places[parameter.place.index()], true) {
                 return Err(Error::new(&path, "parameter place occurs more than once"));
             }
             if !matches!(
-                function.places[parameter.index()].kind,
+                function.places[parameter.place.index()].kind,
                 mir::PlaceKind::Local
             ) {
                 return Err(Error::new(&path, "parameter does not name local storage"));
+            }
+            if parameter.mode != crate::ParameterMode::Variadic {
+                require_type(
+                    function.places[parameter.place.index()].ty,
+                    parameter.ty,
+                    &path,
+                    "parameter place",
+                )?;
+            }
+            match (parameter.mode, parameter.default) {
+                (crate::ParameterMode::OptionalNamed, Some(default)) => {
+                    let Some(default) = program.functions.get(default.index()) else {
+                        return Err(Error::new(
+                            &path,
+                            "parameter default function is out of range",
+                        ));
+                    };
+                    require_type(default.result, parameter.ty, &path, "parameter default")?;
+                }
+                (crate::ParameterMode::OptionalNamed, None) => {
+                    return Err(Error::new(
+                        &path,
+                        "optional parameter has no default function",
+                    ));
+                }
+                (_, Some(_)) => {
+                    return Err(Error::new(
+                        &path,
+                        "non-optional parameter has a default function",
+                    ));
+                }
+                (_, None) => {}
             }
         }
         for (place_index, place) in function.places.iter().enumerate() {
@@ -538,6 +774,96 @@ fn prior_value(
     }
 }
 
+fn verify_mir_call_argument(
+    value_types: &[TypeId],
+    argument: &mir::CallArgument,
+    parameter: &crate::FunctionParameter,
+    default_available: bool,
+    block_start: usize,
+    current: usize,
+    path: &str,
+) -> Result<(), Error> {
+    let verify_value = |value: ValueId| {
+        prior_value(value, block_start, current, path)?;
+        require_type(
+            value_types[value.index()],
+            parameter.ty,
+            path,
+            "call argument",
+        )
+    };
+    match (parameter.mode, argument) {
+        (crate::ParameterMode::Positional, mir::CallArgument::Value(value))
+        | (crate::ParameterMode::OptionalNamed, mir::CallArgument::Value(value)) => {
+            verify_value(*value)
+        }
+        (crate::ParameterMode::Variadic, mir::CallArgument::Variadic(values)) => {
+            for value in values {
+                verify_value(*value)?;
+            }
+            Ok(())
+        }
+        (crate::ParameterMode::OptionalNamed, mir::CallArgument::Default) if default_available => {
+            Ok(())
+        }
+        _ => Err(Error::new(
+            path,
+            "call argument form differs from its parameter mode",
+        )),
+    }
+}
+
+fn verify_untyped_mir_argument(
+    argument: &mir::CallArgument,
+    block_start: usize,
+    current: usize,
+    path: &str,
+) -> Result<(), Error> {
+    match argument {
+        mir::CallArgument::Value(value) => prior_value(*value, block_start, current, path),
+        mir::CallArgument::Variadic(values) => {
+            for value in values {
+                prior_value(*value, block_start, current, path)?;
+            }
+            Ok(())
+        }
+        mir::CallArgument::Default => Ok(()),
+    }
+}
+
+fn verify_mir_signature_call(
+    types: &crate::TypeTable,
+    value_types: &[TypeId],
+    arguments: &[mir::CallArgument],
+    signature: TypeId,
+    call_result: TypeId,
+    block_start: usize,
+    current: usize,
+    path: &str,
+) -> Result<(), Error> {
+    let Some(crate::TypeKind::Function { parameters, result }) = types.get(signature) else {
+        return Err(Error::new(path, "call signature is not callable"));
+    };
+    if arguments.len() != parameters.len() {
+        return Err(Error::new(
+            path,
+            "call argument count differs from its signature",
+        ));
+    }
+    for (argument, parameter) in arguments.iter().zip(parameters) {
+        verify_mir_call_argument(
+            value_types,
+            argument,
+            parameter,
+            parameter.mode == crate::ParameterMode::OptionalNamed,
+            block_start,
+            current,
+            path,
+        )?;
+    }
+    require_type(call_result, *result, path, "call result")
+}
+
 fn verify_mir_operation(
     program: &mir::Program,
     function: &mir::Function,
@@ -560,7 +886,7 @@ fn verify_mir_operation(
             mir::Impact::Allocation
         }
         mir::OperationKind::Call {
-            target: mir::CallTarget::External(_),
+            target: mir::CallTarget::External { .. },
             ..
         } => mir::Impact::External,
         mir::OperationKind::Call { .. } => mir::Impact::Failing,
@@ -574,25 +900,31 @@ fn verify_mir_operation(
             ),
         ));
     }
-    let values: &[ValueId] = match &operation.kind {
+    match &operation.kind {
         mir::OperationKind::Initialize { value, .. } | mir::OperationKind::Store { value, .. } => {
-            std::slice::from_ref(value)
+            prior_value(*value, block_start, current, path)?;
         }
         mir::OperationKind::AllocateClass { fields, .. }
-        | mir::OperationKind::Call {
-            arguments: fields, ..
-        }
         | mir::OperationKind::Closure {
             captures: fields, ..
-        } => fields,
+        } => {
+            for value in fields {
+                prior_value(*value, block_start, current, path)?;
+            }
+        }
+        mir::OperationKind::Call { target, arguments } => {
+            if let mir::CallTarget::Indirect(value) = target {
+                prior_value(*value, block_start, current, path)?;
+            }
+            for argument in arguments {
+                verify_untyped_mir_argument(argument, block_start, current, path)?;
+            }
+        }
         mir::OperationKind::Unit
         | mir::OperationKind::Bool(_)
         | mir::OperationKind::Int(_)
         | mir::OperationKind::String(_)
-        | mir::OperationKind::Load(_) => &[],
-    };
-    for value in values {
-        prior_value(*value, block_start, current, path)?;
+        | mir::OperationKind::Load(_) => {}
     }
     match &operation.kind {
         mir::OperationKind::Unit => require_kind(
@@ -670,32 +1002,99 @@ fn verify_mir_operation(
                     ));
                 }
                 for (argument, parameter) in arguments.iter().zip(&callee.parameters) {
-                    let Some(parameter) = callee.places.get(parameter.index()) else {
-                        return Err(Error::new(
-                            path,
-                            "call target has an invalid parameter place",
-                        ));
-                    };
-                    require_type(
-                        value_types[argument.index()],
-                        parameter.ty,
+                    verify_mir_call_argument(
+                        value_types,
+                        argument,
+                        &crate::FunctionParameter {
+                            name: None,
+                            ty: parameter.ty,
+                            mode: parameter.mode,
+                        },
+                        parameter.default.is_some(),
+                        block_start,
+                        current,
                         path,
-                        "call argument",
                     )?;
                 }
                 require_type(operation.ty, callee.result, path, "call result")
             }
-            mir::CallTarget::Vtable { table, .. } if table.index() >= program.vtables.len() => {
-                Err(Error::new(path, "vtable call target is out of range"))
+            mir::CallTarget::Indirect(value) => {
+                let Some(crate::TypeKind::Function { parameters, result }) =
+                    program.types.get(value_types[value.index()])
+                else {
+                    return Err(Error::new(path, "indirect call target is not callable"));
+                };
+                if arguments.len() != parameters.len() {
+                    return Err(Error::new(
+                        path,
+                        "indirect call argument count differs from its target",
+                    ));
+                }
+                for (argument, parameter) in arguments.iter().zip(parameters) {
+                    verify_mir_call_argument(
+                        value_types,
+                        argument,
+                        parameter,
+                        parameter.mode == crate::ParameterMode::OptionalNamed,
+                        block_start,
+                        current,
+                        path,
+                    )?;
+                }
+                require_type(operation.ty, *result, path, "call result")
             }
-            _ => Ok(()),
+            mir::CallTarget::Vtable {
+                table, signature, ..
+            } => {
+                if table.index() >= program.vtables.len() {
+                    return Err(Error::new(path, "vtable call target is out of range"));
+                }
+                verify_mir_signature_call(
+                    &program.types,
+                    value_types,
+                    arguments,
+                    *signature,
+                    operation.ty,
+                    block_start,
+                    current,
+                    path,
+                )
+            }
+            mir::CallTarget::External { signature, .. } => verify_mir_signature_call(
+                &program.types,
+                value_types,
+                arguments,
+                *signature,
+                operation.ty,
+                block_start,
+                current,
+                path,
+            ),
         },
-        mir::OperationKind::Closure { function, .. }
-            if function.index() >= program.functions.len() =>
-        {
-            Err(Error::new(path, "closure function is out of range"))
+        mir::OperationKind::Closure { function, .. } => {
+            let Some(callee) = program.functions.get(function.index()) else {
+                return Err(Error::new(path, "closure function is out of range"));
+            };
+            let expected = crate::TypeKind::Function {
+                parameters: callee
+                    .parameters
+                    .iter()
+                    .map(|parameter| crate::FunctionParameter {
+                        name: parameter.name.clone(),
+                        ty: parameter.ty,
+                        mode: parameter.mode,
+                    })
+                    .collect(),
+                result: callee.result,
+            };
+            require_kind(
+                &program.types,
+                operation.ty,
+                &expected,
+                path,
+                "closure result",
+            )
         }
-        _ => Ok(()),
     }
 }
 

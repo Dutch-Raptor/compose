@@ -2,7 +2,10 @@ use compose_ir::hir;
 use compose_ir::mir;
 use compose_ir::print;
 use compose_ir::verify::{verify_hir, verify_mir};
-use compose_ir::{BlockId, LocalId, NodeId, PlaceId, RegionId, TypeKind, ValueId};
+use compose_ir::{
+    BlockId, FunctionParameter, HirFunctionId, LocalId, NodeId, ParameterMode, PlaceId, RegionId,
+    TypeKind, ValueId,
+};
 
 #[test]
 fn verifies_and_prints_minimal_hir() {
@@ -250,4 +253,145 @@ fn rejects_mir_values_used_across_control_flow_edges() {
 
     let error = verify_mir(&program).unwrap_err();
     assert!(error.message.contains("in this block"), "{error}");
+}
+
+#[test]
+fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
+    let mut program = hir::Program::default();
+    let unit = program.types.intern(TypeKind::Unit);
+    let int = program.types.intern(TypeKind::Int);
+    let signature = program.types.intern(TypeKind::Function {
+        parameters: vec![
+            FunctionParameter {
+                name: Some("first".into()),
+                ty: int,
+                mode: ParameterMode::Positional,
+            },
+            FunctionParameter {
+                name: Some("rest".into()),
+                ty: int,
+                mode: ParameterMode::Variadic,
+            },
+            FunctionParameter {
+                name: Some("fallback".into()),
+                ty: int,
+                mode: ParameterMode::OptionalNamed,
+            },
+        ],
+        result: unit,
+    });
+    program.functions.push(hir::Function {
+        name: "callee".into(),
+        type_parameters: vec![],
+        locals: vec![
+            hir::Local {
+                name: Some("first".into()),
+                ty: int,
+                mutable: false,
+                source: None,
+            },
+            hir::Local {
+                name: Some("rest".into()),
+                ty: int,
+                mutable: false,
+                source: None,
+            },
+            hir::Local {
+                name: Some("fallback".into()),
+                ty: int,
+                mutable: false,
+                source: None,
+            },
+        ],
+        parameters: vec![
+            hir::Parameter {
+                name: Some("first".into()),
+                local: LocalId::from_index(0).unwrap(),
+                ty: int,
+                mode: ParameterMode::Positional,
+                default: None,
+            },
+            hir::Parameter {
+                name: Some("rest".into()),
+                local: LocalId::from_index(1).unwrap(),
+                ty: int,
+                mode: ParameterMode::Variadic,
+                default: None,
+            },
+            hir::Parameter {
+                name: Some("fallback".into()),
+                local: LocalId::from_index(2).unwrap(),
+                ty: int,
+                mode: ParameterMode::OptionalNamed,
+                default: Some(RegionId::from_index(1).unwrap()),
+            },
+        ],
+        result: unit,
+        entry: RegionId::from_index(0).unwrap(),
+        regions: vec![
+            hir::Region {
+                nodes: vec![],
+                terminator: hir::Terminator::Return(None),
+                source: None,
+            },
+            hir::Region {
+                nodes: vec![hir::Node {
+                    ty: int,
+                    kind: hir::NodeKind::Int(4),
+                    source: None,
+                }],
+                terminator: hir::Terminator::Yield(NodeId::from_index(0).unwrap()),
+                source: None,
+            },
+        ],
+        source: None,
+    });
+    program.functions.push(hir::Function {
+        name: "caller".into(),
+        type_parameters: vec![],
+        locals: vec![],
+        parameters: vec![],
+        result: unit,
+        entry: RegionId::from_index(0).unwrap(),
+        regions: vec![hir::Region {
+            nodes: vec![
+                hir::Node {
+                    ty: signature,
+                    kind: hir::NodeKind::Closure {
+                        function: HirFunctionId::from_index(0).unwrap(),
+                        captures: vec![],
+                    },
+                    source: None,
+                },
+                hir::Node {
+                    ty: int,
+                    kind: hir::NodeKind::Int(1),
+                    source: None,
+                },
+                hir::Node {
+                    ty: int,
+                    kind: hir::NodeKind::Int(2),
+                    source: None,
+                },
+                hir::Node {
+                    ty: unit,
+                    kind: hir::NodeKind::Call {
+                        target: hir::CallTarget::Indirect(NodeId::from_index(0).unwrap()),
+                        arguments: vec![
+                            hir::CallArgument::Value(NodeId::from_index(1).unwrap()),
+                            hir::CallArgument::Variadic(vec![NodeId::from_index(2).unwrap()]),
+                            hir::CallArgument::Default,
+                        ],
+                        evidence: vec![],
+                    },
+                    source: None,
+                },
+            ],
+            terminator: hir::Terminator::Return(None),
+            source: None,
+        }],
+        source: None,
+    });
+
+    verify_hir(&program).unwrap();
 }
