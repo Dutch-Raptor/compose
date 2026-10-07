@@ -387,3 +387,26 @@ that position. Each placeholder is independent and must be resolved by ordinary
 inference before the enclosing body finishes; function-item and other portable
 declarations remain fully annotated. It is neither `Unknown` nor a wildcard type.
 _Avoid_: Unknown type, inferred generic, wildcard
+
+**Checked program**:
+A valid-only compiler input that retains one exact module graph and its complete
+semantic facts. Recovering analysis reports cannot be converted into a checked
+program while any source diagnostic remains.
+_Avoid_: Successful report, executable syntax tree
+
+**Generic HIR**:
+The typed, structured intermediate representation emitted from a checked program.
+It preserves generic parameters and explicit implementation evidence but contains
+no unresolved names, inferred types, or implicit call mapping.
+_Avoid_: Typed AST, evaluator tree
+
+**Monomorphic MIR**:
+The concrete control-flow intermediate representation produced for reachable
+function instances. It uses explicit places, values, operations, and terminators
+while leaving physical layout to a backend.
+_Avoid_: Bytecode, lowered syntax tree
+
+**Source provenance**:
+The source location from which an IR item originated. It supports diagnostics and
+debugging but does not determine semantic identity or behavior.
+_Avoid_: Semantic span, span-keyed type
