@@ -156,8 +156,17 @@ pub enum NodeKind {
     /// Creates a closure from a generic function and typed captured values.
     Closure {
         function: HirFunctionId,
-        captures: Vec<NodeId>,
+        captures: Vec<ClosureCapture>,
     },
+}
+
+/// Initialization of one closure-local environment slot.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClosureCapture {
+    /// Local read by the closure body.
+    pub local: LocalId,
+    /// Enclosing value copied into the closure environment.
+    pub value: NodeId,
 }
 
 /// Addressable storage distinguished from computed values.

@@ -216,6 +216,18 @@ fn verify_types(types: &crate::TypeTable) -> Result<(), Error> {
             crate::TypeKind::Function { parameters, result } => {
                 for parameter in parameters {
                     type_exists(types, parameter.ty, &path)?;
+                    let canonical_name = match parameter.mode {
+                        crate::ParameterMode::OptionalNamed => parameter.name.is_some(),
+                        crate::ParameterMode::Positional | crate::ParameterMode::Variadic => {
+                            parameter.name.is_none()
+                        }
+                    };
+                    if !canonical_name {
+                        return Err(Error::new(
+                            &path,
+                            "function parameter name is not canonical for its mode",
+                        ));
+                    }
                 }
                 type_exists(types, *result, &path)?;
             }
@@ -896,15 +908,44 @@ fn verify_hir_node(
             let Some(callee) = program.functions.get(function.index()) else {
                 return Err(Error::new(path, "closure function is out of range"));
             };
+            let parameter_locals = callee
+                .parameters
+                .iter()
+                .map(|parameter| parameter.local)
+                .collect::<std::collections::HashSet<_>>();
+            let mut capture_locals = std::collections::HashSet::new();
             for capture in captures {
-                prior_node(*capture, node_index, path)?;
+                prior_node(capture.value, node_index, path)?;
+                let Some(local) = callee.locals.get(capture.local.index()) else {
+                    return Err(Error::new(path, "closure capture local is out of range"));
+                };
+                if parameter_locals.contains(&capture.local) {
+                    return Err(Error::new(
+                        path,
+                        "closure capture targets a parameter local",
+                    ));
+                }
+                if !capture_locals.insert(capture.local) {
+                    return Err(Error::new(
+                        path,
+                        "closure capture local occurs more than once",
+                    ));
+                }
+                require_type(
+                    region.nodes[capture.value.index()].ty,
+                    local.ty,
+                    path,
+                    "closure capture",
+                )?;
             }
             let expected = crate::TypeKind::Function {
                 parameters: callee
                     .parameters
                     .iter()
                     .map(|parameter| crate::FunctionParameter {
-                        name: parameter.name.clone(),
+                        name: (parameter.mode == crate::ParameterMode::OptionalNamed)
+                            .then(|| parameter.name.clone())
+                            .flatten(),
                         ty: parameter.ty,
                         mode: parameter.mode,
                     })
@@ -1449,7 +1490,9 @@ fn verify_mir_operation(
                     .parameters
                     .iter()
                     .map(|parameter| crate::FunctionParameter {
-                        name: parameter.name.clone(),
+                        name: (parameter.mode == crate::ParameterMode::OptionalNamed)
+                            .then(|| parameter.name.clone())
+                            .flatten(),
                         ty: parameter.ty,
                         mode: parameter.mode,
                     })

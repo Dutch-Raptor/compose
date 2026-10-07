@@ -265,12 +265,12 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
     let signature = program.types.intern(TypeKind::Function {
         parameters: vec![
             FunctionParameter {
-                name: Some("first".into()),
+                name: None,
                 ty: int,
                 mode: ParameterMode::Positional,
             },
             FunctionParameter {
-                name: Some("rest".into()),
+                name: None,
                 ty: int,
                 mode: ParameterMode::Variadic,
             },
@@ -430,6 +430,48 @@ fn type_lowering_preserves_binder_and_nominal_identity() {
         .lower(&compose_types::Type::App(second_name, vec![]))
         .unwrap();
     assert_ne!(first_nominal, second_nominal);
+}
+
+#[test]
+fn type_lowering_ignores_positional_labels_but_retains_named_slots() {
+    let mut lowerer = TypeLowerer::new();
+    let positional_named = compose_types::Type::Fn(
+        vec![compose_typeinfo::FunctionParameter::new(
+            Some("value".into()),
+            compose_types::Type::Int,
+        )],
+        Box::new(compose_types::Type::Int),
+    );
+    let positional_anonymous = compose_types::Type::Fn(
+        vec![compose_typeinfo::FunctionParameter::new(
+            None,
+            compose_types::Type::Int,
+        )],
+        Box::new(compose_types::Type::Int),
+    );
+    assert_eq!(
+        lowerer.lower(&positional_named).unwrap(),
+        lowerer.lower(&positional_anonymous).unwrap()
+    );
+
+    let first_named = compose_types::Type::Fn(
+        vec![compose_typeinfo::FunctionParameter::optional(
+            "first".into(),
+            compose_types::Type::Int,
+        )],
+        Box::new(compose_types::Type::Int),
+    );
+    let second_named = compose_types::Type::Fn(
+        vec![compose_typeinfo::FunctionParameter::optional(
+            "second".into(),
+            compose_types::Type::Int,
+        )],
+        Box::new(compose_types::Type::Int),
+    );
+    assert_ne!(
+        lowerer.lower(&first_named).unwrap(),
+        lowerer.lower(&second_named).unwrap()
+    );
 }
 
 #[test]
@@ -729,4 +771,39 @@ fn emits_while_conditions_and_loop_control_as_structured_regions() {
             .iter()
             .any(|region| matches!(region.terminator, hir::Terminator::Continue))
     );
+}
+
+#[test]
+fn emits_lambdas_as_functions_with_typed_environment_wiring() {
+    let world = compose_test_support::TestWorld::builder()
+        .entrypoint(
+            "main.cmps",
+            "fn main() { let offset = 1; let add: Fn(Int) -> Int = { value => value + offset }; let result: Int = add(2); }",
+        )
+        .build()
+        .unwrap();
+    let checked = compose_types::check_checked_program(&world, world.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+
+    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    verify_hir(&program).unwrap();
+    assert_eq!(program.functions.len(), 2);
+    let lambda = program
+        .functions
+        .iter()
+        .find(|function| function.name.starts_with("lambda@"))
+        .expect("lambda function");
+    assert_eq!(lambda.parameters.len(), 1);
+    let captures = program.functions[0]
+        .regions
+        .iter()
+        .flat_map(|region| &region.nodes)
+        .find_map(|node| match &node.kind {
+            hir::NodeKind::Closure { captures, .. } if !captures.is_empty() => Some(captures),
+            _ => None,
+        })
+        .expect("capturing closure");
+    assert_eq!(captures.len(), 1);
+    assert_eq!(captures[0].local.index(), 0);
 }

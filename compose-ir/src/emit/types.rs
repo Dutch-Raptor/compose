@@ -95,10 +95,13 @@ impl TypeLowerer {
                 let parameters = parameters
                     .iter()
                     .map(|parameter| {
+                        let mode = lower_mode(parameter.mode);
                         Ok(FunctionParameter {
-                            name: parameter.name.clone(),
+                            name: (mode == ParameterMode::OptionalNamed)
+                                .then(|| parameter.name.clone())
+                                .flatten(),
                             ty: self.lower(&parameter.ty)?,
-                            mode: lower_mode(parameter.mode),
+                            mode,
                         })
                     })
                     .collect::<Result<Vec<_>, Error>>()?;
@@ -144,10 +147,13 @@ impl TypeLowerer {
                 let parameters = parameters
                     .iter()
                     .map(|parameter| {
+                        let mode = lower_mode(parameter.mode);
                         Ok(FunctionParameter {
-                            name: parameter.name.clone(),
+                            name: (mode == ParameterMode::OptionalNamed)
+                                .then(|| parameter.name.clone())
+                                .flatten(),
                             ty: self.lower_declared(&parameter.ty)?,
-                            mode: lower_mode(parameter.mode),
+                            mode,
                         })
                     })
                     .collect::<Result<Vec<_>, Error>>()?;
