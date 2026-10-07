@@ -16,9 +16,11 @@ pub use storage::{DiagnosticId, TyVarId};
 
 mod body;
 mod check;
+mod checked;
 mod declared;
 pub use check::{
     CheckDiagnostic, FieldInfo, FileCheckResult, FileDeclarations, FileDiagnostics,
     FileExpressions, FileSource, FunctionInfo, Member, check_file, check_program,
 };
+pub use checked::{CheckedProgram, InvalidProgram, check_checked_program};
 pub use declared::{DeclaredSignature, DeclaredType};

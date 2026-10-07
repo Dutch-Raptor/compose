@@ -1,6 +1,6 @@
 use compose_library::World;
 use compose_test_support::TestWorld;
-use compose_types::{FileCheckResult, check_program};
+use compose_types::{FileCheckResult, check_checked_program, check_program};
 struct Fixture(TestWorld);
 impl std::ops::Deref for Fixture {
     type Target = TestWorld;
@@ -445,5 +445,27 @@ fn source_docs_and_relative_paths_survive_program_resolution() {
             .documentation
             .as_deref(),
         Some("Reader docs.")
+    );
+}
+
+#[test]
+fn checked_program_is_available_only_for_a_valid_owned_snapshot() {
+    let valid = Fixture::new(&[("main.cmps", "fn main() {}")]);
+    let source_revision = valid.graph.source_revision;
+    let checked = check_checked_program(&*valid, valid.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|_| panic!("valid fixture must cross the lowering seam"));
+    assert_eq!(checked.graph().source_revision, source_revision);
+    assert!(checked.report().is_valid());
+
+    let invalid = Fixture::new(&[("main.cmps", "fn main() { let value: Bool = 1; }")]);
+    let rejected = check_checked_program(&*invalid, invalid.graph.clone())
+        .unwrap()
+        .err()
+        .expect("invalid fixture must remain recovering analysis output");
+    assert!(!rejected.report().is_valid());
+    assert_eq!(
+        rejected.graph().source_revision,
+        invalid.graph.source_revision
     );
 }
