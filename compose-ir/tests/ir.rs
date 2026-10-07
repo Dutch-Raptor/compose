@@ -379,6 +379,7 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
                     ty: unit,
                     kind: hir::NodeKind::Call {
                         target: hir::CallTarget::Indirect(NodeId::from_index(0).unwrap()),
+                        type_arguments: vec![],
                         arguments: vec![
                             hir::CallArgument::Value(NodeId::from_index(1).unwrap()),
                             hir::CallArgument::Variadic(vec![NodeId::from_index(2).unwrap()]),
@@ -456,4 +457,63 @@ fn checked_program_type_pass_consumes_declarations_and_body_facts() {
         ty,
         TypeKind::Nominal { name, .. } if name.contains("Holder")
     )));
+}
+
+#[test]
+fn emits_checked_functions_locals_and_generic_direct_calls() {
+    let world = compose_test_support::TestWorld::builder()
+        .entrypoint(
+            "main.cmps",
+            "fn identity<T>(value: T) -> T { value } fn main() { let value = identity(1); }",
+        )
+        .build()
+        .unwrap();
+    let checked = compose_types::check_checked_program(&world, world.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+
+    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    verify_hir(&program).unwrap();
+    let text = print::hir(&program).to_string();
+    assert!(text.contains("root::identity"), "{text}");
+    assert!(text.contains("root::main"), "{text}");
+    assert!(text.contains("type_arguments"), "{text}");
+    assert!(text.contains("Initialize"), "{text}");
+}
+
+#[test]
+fn emits_source_defaults_and_variadic_call_slots() {
+    let world = compose_test_support::TestWorld::builder()
+        .entrypoint(
+            "main.cmps",
+            "fn choose(first: Int, ...rest: Int, fallback: Int = 4) -> Int { first } fn main() { let value = choose(1, 2, 3); }",
+        )
+        .build()
+        .unwrap();
+    let checked = compose_types::check_checked_program(&world, world.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+
+    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    verify_hir(&program).unwrap();
+    let text = print::hir(&program).to_string();
+    assert!(text.contains("Variadic"), "{text}");
+    assert!(text.contains("Default"), "{text}");
+    assert!(text.contains("Yield"), "{text}");
+}
+
+#[test]
+fn emits_mutable_local_reassignment_as_a_store() {
+    let world = compose_test_support::TestWorld::builder()
+        .entrypoint("main.cmps", "fn main() { let mut value = 1; value = 2; }")
+        .build()
+        .unwrap();
+    let checked = compose_types::check_checked_program(&world, world.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+
+    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let text = print::hir(&program).to_string();
+    assert!(text.contains("Initialize"), "{text}");
+    assert!(text.contains("Store"), "{text}");
 }

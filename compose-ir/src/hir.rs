@@ -107,6 +107,8 @@ pub enum NodeKind {
     /// Calls a normalized target with one operand per declared slot.
     Call {
         target: CallTarget,
+        /// Instantiated generic arguments in declaration-binder order.
+        type_arguments: Vec<TypeId>,
         arguments: Vec<CallArgument>,
         evidence: Vec<EvidencePlan>,
     },

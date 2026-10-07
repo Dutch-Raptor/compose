@@ -5,8 +5,10 @@ use compose_typeinfo::TypeParameterId;
 use compose_types::{CheckedEvidence, CheckedProgram, DeclaredType, EvidenceSource};
 use std::collections::HashSet;
 
+mod hir;
 mod types;
 
+pub use hir::{Error, emit};
 pub use types::{Error as TypeError, TypeLowerer};
 
 /// Borrowed lowering input whose type proves that static analysis succeeded.
@@ -43,6 +45,10 @@ impl<'program> Input<'program> {
 /// Returns [`TypeError`] when recovery information or an unowned generic binder
 /// crosses the valid-program seam.
 pub fn type_table(input: &Input<'_>) -> Result<TypeTable, TypeError> {
+    Ok(collect_types(input)?.finish())
+}
+
+fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
     let report = input.checked_program().report();
     let symbols = &report.source.resolution.symbol_table;
     let mut lowerer = TypeLowerer::new();
@@ -128,7 +134,7 @@ pub fn type_table(input: &Input<'_>) -> Result<TypeTable, TypeError> {
             lowerer.lower(ty)?;
         }
     }
-    Ok(lowerer.finish())
+    Ok(lowerer)
 }
 
 fn register_declared_parameters(

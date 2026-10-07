@@ -1,0 +1,685 @@
+//! Structured HIR construction from a valid checked source snapshot.
+
+use super::{Input, TypeError, TypeLowerer, collect_types};
+use crate::hir;
+use crate::source_map::SourceOrigin;
+use crate::{HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId};
+use compose_resolve::{ExprId, SymbolId};
+use compose_syntax::ast::{
+    Arg, AssignOp, AstNode, Expr, FnItem, ParamKind, Pattern, Statement, code_statements,
+};
+use compose_syntax::{Span, SyntaxNode};
+use compose_typeinfo::FunctionId;
+use compose_types::{NormalizedArgument, TypingResult};
+use std::collections::HashMap;
+
+/// Failure to translate valid checked syntax into HIR.
+#[derive(Debug)]
+pub enum Error {
+    /// A checked semantic type could not cross the valid-only seam.
+    Type(TypeError),
+    /// A required checked fact is absent or inconsistent with the source snapshot.
+    MissingFact { span: Span, fact: &'static str },
+    /// The construct is valid today but its HIR operation is not implemented yet.
+    Unsupported { span: Span, construct: &'static str },
+    /// Emission produced structurally invalid HIR.
+    Invalid(crate::verify::Error),
+}
+
+impl From<TypeError> for Error {
+    fn from(error: TypeError) -> Self {
+        Self::Type(error)
+    }
+}
+
+/// Emits structured generic HIR from a valid checked program.
+///
+/// The adapter reads syntax only for authored structure and evaluation order.
+/// Types, call normalization, symbol selection, generic substitutions, and
+/// implementation evidence come exclusively from the checked report.
+///
+/// # Errors
+///
+/// Returns [`Error::Unsupported`] while a valid language construct has no HIR
+/// operation yet, and reports missing checked facts instead of reconstructing
+/// them from syntax.
+pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
+    let checked = input.checked_program();
+    let report = checked.report();
+    let mut type_lowerer = collect_types(input)?;
+    let functions = source_functions(input)?;
+    let function_ids: HashMap<_, _> = functions
+        .iter()
+        .enumerate()
+        .map(|(index, (_, function))| {
+            (
+                *function,
+                HirFunctionId::from_index(index).expect("source function count fits in u32"),
+            )
+        })
+        .collect();
+    let mut sources = crate::source_map::SourceMap::default();
+    let mut externals = HashMap::new();
+    let mut emitted = Vec::with_capacity(functions.len());
+
+    for (item, function_id) in functions {
+        emitted.push(emit_function(
+            item,
+            function_id,
+            report,
+            &function_ids,
+            &mut externals,
+            &mut type_lowerer,
+            &mut sources,
+        )?);
+    }
+    let program = hir::Program {
+        types: type_lowerer.finish(),
+        sources,
+        functions: emitted,
+    };
+    crate::verify::verify_hir(&program).map_err(Error::Invalid)?;
+    Ok(program)
+}
+
+fn source_functions<'a>(input: &'a Input<'_>) -> Result<Vec<(FnItem<'a>, FunctionId)>, Error> {
+    let report = input.checked_program().report();
+    let mut items = Vec::new();
+    for module in &input.checked_program().graph().modules {
+        collect_functions(module.body_node(), &mut items);
+    }
+    items
+        .into_iter()
+        .map(|item| {
+            let name = item.try_name().ok_or(Error::MissingFact {
+                span: item.span(),
+                fact: "function name",
+            })?;
+            let expression = report
+                .source
+                .expression_ids
+                .get_expr_id(name.span())
+                .ok_or(Error::MissingFact {
+                    span: name.span(),
+                    fact: "function name identity",
+                })?;
+            let symbol = report
+                .source
+                .resolution
+                .expr_to_symbol
+                .get(&expression)
+                .copied()
+                .ok_or(Error::MissingFact {
+                    span: name.span(),
+                    fact: "resolved function symbol",
+                })?;
+            let symbols = &report.source.resolution.symbol_table;
+            let canonical = symbols.canonical(symbol);
+            let function = symbols.function_id(canonical).ok_or(Error::MissingFact {
+                span: name.span(),
+                fact: "function declaration identity",
+            })?;
+            Ok((item, function))
+        })
+        .collect()
+}
+
+fn collect_functions<'a>(node: &'a SyntaxNode, output: &mut Vec<FnItem<'a>>) {
+    for child in node.children() {
+        if let Some(function) = child.cast::<FnItem<'_>>() {
+            if function.try_body().is_some() {
+                output.push(function);
+            }
+        } else if child
+            .cast::<compose_syntax::ast::ModuleDecl<'_>>()
+            .is_some()
+        {
+            // Each declared module is visited through its own graph node.
+            continue;
+        }
+        collect_functions(child, output);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_function(
+    item: FnItem<'_>,
+    function_id: FunctionId,
+    report: &compose_types::FileCheckResult,
+    function_ids: &HashMap<FunctionId, HirFunctionId>,
+    externals: &mut HashMap<FunctionId, u64>,
+    types: &mut TypeLowerer,
+    sources: &mut crate::source_map::SourceMap,
+) -> Result<hir::Function, Error> {
+    let signature = report
+        .declarations
+        .signatures
+        .get(&function_id)
+        .ok_or(Error::MissingFact {
+            span: item.span(),
+            fact: "function signature",
+        })?;
+    let body_id = report
+        .source
+        .expression_ids
+        .get_expr_id(item.span())
+        .ok_or(Error::MissingFact {
+            span: item.span(),
+            fact: "function body identity",
+        })?;
+    let typing = report
+        .expressions
+        .bodies
+        .get(&body_id)
+        .ok_or(Error::MissingFact {
+            span: item.span(),
+            fact: "function body types",
+        })?;
+    let mut emitter = BodyEmitter {
+        report,
+        typing,
+        function_ids,
+        externals,
+        types,
+        sources,
+        locals: Vec::new(),
+        local_ids: HashMap::new(),
+        nodes: Vec::new(),
+        values: HashMap::new(),
+    };
+
+    let mut parameters = Vec::new();
+    let mut regions = Vec::new();
+    for (syntax, declared) in item.params().children().zip(&signature.parameters) {
+        let default = match syntax.kind() {
+            ParamKind::Named(named) => {
+                emitter.values.clear();
+                let value = emitter.emit_expr(named.expr())?;
+                let region = hir::Region {
+                    nodes: std::mem::take(&mut emitter.nodes),
+                    terminator: hir::Terminator::Yield(value),
+                    source: Some(source(emitter.sources, named.expr().span())),
+                };
+                let id = RegionId::from_index(regions.len()).expect("region count fits in u32");
+                regions.push(region);
+                Some(id)
+            }
+            ParamKind::Pos(_) => None,
+        };
+        let name = syntax.name().ok_or(Error::Unsupported {
+            span: syntax.span(),
+            construct: "destructured function parameters",
+        })?;
+        let symbol = emitter.symbol(name.span())?;
+        let local_ty = typing
+            .binding_types
+            .get(&symbol)
+            .ok_or(Error::MissingFact {
+                span: name.span(),
+                fact: "parameter binding type",
+            })?;
+        let local_ty = emitter.types.lower(local_ty)?;
+        let local = emitter.add_local(
+            symbol,
+            Some(name.as_str().into()),
+            local_ty,
+            syntax.is_mut(),
+            syntax.span(),
+        );
+        parameters.push(hir::Parameter {
+            name: declared.name.clone(),
+            local,
+            ty: emitter.types.lower_declared(&declared.ty)?,
+            mode: lower_mode(declared.mode),
+            default,
+        });
+    }
+    let body = item.try_body().ok_or(Error::MissingFact {
+        span: item.span(),
+        fact: "function body",
+    })?;
+    let entry = RegionId::from_index(regions.len()).expect("region count fits in u32");
+    regions.push(emitter.emit_block(body.to_untyped())?);
+    let symbol = report
+        .source
+        .resolution
+        .symbol_table
+        .get(function_id)
+        .expect("checked function identity")
+        .metadata();
+    let module = report
+        .source
+        .resolution
+        .modules
+        .iter()
+        .find(|module| module.id == symbol.module_id)
+        .map(|module| module.name.as_str())
+        .unwrap_or("root");
+    Ok(hir::Function {
+        name: format!("{module}::{}", symbol.name),
+        type_parameters: signature
+            .type_parameters
+            .iter()
+            .map(|parameter| {
+                emitter
+                    .types
+                    .parameter(*parameter)
+                    .ok_or(Error::MissingFact {
+                        span: item.span(),
+                        fact: "generic binder IR identity",
+                    })
+            })
+            .collect::<Result<_, _>>()?,
+        locals: emitter.locals,
+        parameters,
+        result: emitter.types.lower_declared(&signature.result)?,
+        entry,
+        regions,
+        source: Some(source(emitter.sources, item.span())),
+    })
+}
+
+struct BodyEmitter<'a, 'report> {
+    report: &'report compose_types::FileCheckResult,
+    typing: &'report TypingResult,
+    function_ids: &'a HashMap<FunctionId, HirFunctionId>,
+    externals: &'a mut HashMap<FunctionId, u64>,
+    types: &'a mut TypeLowerer,
+    sources: &'a mut crate::source_map::SourceMap,
+    locals: Vec<hir::Local>,
+    local_ids: HashMap<SymbolId, LocalId>,
+    nodes: Vec<hir::Node>,
+    values: HashMap<ExprId, NodeId>,
+}
+
+impl BodyEmitter<'_, '_> {
+    fn emit_block(&mut self, node: &SyntaxNode) -> Result<hir::Region, Error> {
+        self.values.clear();
+        let mut last = None;
+        let mut terminator = None;
+        for statement in code_statements(node) {
+            if terminator.is_some() {
+                break;
+            }
+            match statement.statement {
+                Statement::Expr(expression) => {
+                    last = Some(self.emit_expr(expression)?);
+                    if statement.discarded {
+                        last = None;
+                    }
+                }
+                Statement::Let(binding) => {
+                    let Pattern::Single(Expr::Ident(name)) = binding.pattern() else {
+                        return Err(Error::Unsupported {
+                            span: binding.span(),
+                            construct: "destructured local bindings",
+                        });
+                    };
+                    let value =
+                        self.emit_expr(binding.initial_value().ok_or(Error::Unsupported {
+                            span: binding.span(),
+                            construct: "uninitialized local bindings",
+                        })?)?;
+                    let symbol = self.symbol(name.span())?;
+                    let ty = self
+                        .typing
+                        .binding_types
+                        .get(&symbol)
+                        .ok_or(Error::MissingFact {
+                            span: name.span(),
+                            fact: "local binding type",
+                        })?;
+                    let ty = self.types.lower(ty)?;
+                    let local = self.add_local(
+                        symbol,
+                        Some(name.as_str().into()),
+                        ty,
+                        binding.is_mut(),
+                        binding.span(),
+                    );
+                    let unit = self.types.lower(&compose_types::Type::Unit)?;
+                    last = Some(self.push(
+                        unit,
+                        hir::NodeKind::Initialize { local, value },
+                        binding.span(),
+                    ));
+                    if statement.discarded {
+                        last = None;
+                    }
+                }
+                Statement::Return(ret) => {
+                    terminator = Some(hir::Terminator::Return(
+                        ret.value().map(|value| self.emit_expr(value)).transpose()?,
+                    ));
+                }
+                Statement::Assign(assign) => {
+                    if assign.op() != AssignOp::Assign {
+                        return Err(Error::Unsupported {
+                            span: assign.span(),
+                            construct: "compound assignment",
+                        });
+                    }
+                    let Expr::Ident(name) = assign.lhs() else {
+                        return Err(Error::Unsupported {
+                            span: assign.lhs().span(),
+                            construct: "non-local assignment places",
+                        });
+                    };
+                    let symbol = self.symbol(name.span())?;
+                    let local = self
+                        .local_ids
+                        .get(&symbol)
+                        .copied()
+                        .ok_or(Error::MissingFact {
+                            span: name.span(),
+                            fact: "assignment local",
+                        })?;
+                    let value = self.emit_expr(assign.rhs())?;
+                    let unit = self.types.lower(&compose_types::Type::Unit)?;
+                    last = Some(self.push(
+                        unit,
+                        hir::NodeKind::Store {
+                            place: hir::Place::Local(local),
+                            value,
+                        },
+                        assign.span(),
+                    ));
+                    if statement.discarded {
+                        last = None;
+                    }
+                }
+                Statement::Break(stop) => {
+                    return Err(Error::Unsupported {
+                        span: stop.span(),
+                        construct: "break outside emitted loop regions",
+                    });
+                }
+                Statement::Continue(next) => {
+                    return Err(Error::Unsupported {
+                        span: next.span(),
+                        construct: "continue outside emitted loop regions",
+                    });
+                }
+                Statement::ModuleImport(import) => {
+                    return Err(Error::Unsupported {
+                        span: import.span(),
+                        construct: "legacy module import statements",
+                    });
+                }
+            }
+        }
+        Ok(hir::Region {
+            nodes: std::mem::take(&mut self.nodes),
+            terminator: terminator.unwrap_or(hir::Terminator::Return(last)),
+            source: Some(source(self.sources, node.span())),
+        })
+    }
+
+    fn emit_expr(&mut self, expression: Expr<'_>) -> Result<NodeId, Error> {
+        let id = self.expression(expression.span())?;
+        let ty = self
+            .typing
+            .expression_types
+            .get(&id)
+            .ok_or(Error::MissingFact {
+                span: expression.span(),
+                fact: "expression type",
+            })?;
+        let ty = self.types.lower(ty)?;
+        let kind = match expression {
+            Expr::Unit(_) => hir::NodeKind::Unit,
+            Expr::Bool(value) => hir::NodeKind::Bool(value.get()),
+            Expr::Int(value) => hir::NodeKind::Int(value.get()),
+            Expr::Str(value) => hir::NodeKind::String(value.get().into()),
+            Expr::Parenthesized(parenthesized) => return self.emit_expr(parenthesized.expr()),
+            Expr::Ident(name) => {
+                let symbol = self.symbol(name.span())?;
+                if let Some(local) = self.local_ids.get(&symbol) {
+                    hir::NodeKind::Load(hir::Place::Local(*local))
+                } else {
+                    let canonical = self.report.source.resolution.symbol_table.canonical(symbol);
+                    let function = self
+                        .report
+                        .source
+                        .resolution
+                        .symbol_table
+                        .function_id(canonical)
+                        .and_then(|function| self.function_ids.get(&function).copied())
+                        .ok_or(Error::Unsupported {
+                            span: name.span(),
+                            construct: "non-local value reference",
+                        })?;
+                    hir::NodeKind::Closure {
+                        function,
+                        captures: vec![],
+                    }
+                }
+            }
+            Expr::FuncCall(call) => return self.emit_call(call, id, ty),
+            _ => {
+                return Err(Error::Unsupported {
+                    span: expression.span(),
+                    construct: "expression form",
+                });
+            }
+        };
+        let value = self.push(ty, kind, expression.span());
+        self.values.insert(id, value);
+        Ok(value)
+    }
+
+    fn emit_call(
+        &mut self,
+        call: compose_syntax::ast::FuncCall<'_>,
+        call_id: ExprId,
+        result: TypeId,
+    ) -> Result<NodeId, Error> {
+        let callee = call.callee();
+        let callee_id = self.expression(callee.span())?;
+        let selected = self
+            .report
+            .source
+            .resolution
+            .expr_to_symbol
+            .get(&callee_id)
+            .copied()
+            .map(|symbol| self.report.source.resolution.symbol_table.canonical(symbol))
+            .and_then(|symbol| {
+                self.report
+                    .source
+                    .resolution
+                    .symbol_table
+                    .function_id(symbol)
+            });
+        let target = if let Some(function) = selected {
+            if let Some(source) = self.function_ids.get(&function) {
+                hir::CallTarget::Function(*source)
+            } else {
+                let declaration = if let Some(declaration) = self.externals.get(&function) {
+                    *declaration
+                } else {
+                    let declaration = self.externals.len() as u64;
+                    self.externals.insert(function, declaration);
+                    declaration
+                };
+                let signature =
+                    self.typing
+                        .expression_types
+                        .get(&callee_id)
+                        .ok_or(Error::MissingFact {
+                            span: callee.span(),
+                            fact: "external function type",
+                        })?;
+                hir::CallTarget::External {
+                    declaration,
+                    signature: self.types.lower(signature)?,
+                }
+            }
+        } else {
+            hir::CallTarget::Indirect(self.emit_expr(callee)?)
+        };
+        for argument in call.args().items() {
+            let expression = match argument {
+                Arg::Pos(expression) => expression,
+                Arg::Named(named) => named.expr(),
+            };
+            let expression_id = self.expression(expression.span())?;
+            let value = self.emit_expr(expression)?;
+            self.values.insert(expression_id, value);
+        }
+        let normalized = self
+            .typing
+            .normalized_calls
+            .get(&call_id)
+            .ok_or(Error::MissingFact {
+                span: call.span(),
+                fact: "normalized call arguments",
+            })?;
+        let arguments = normalized
+            .arguments
+            .iter()
+            .map(|argument| match argument {
+                NormalizedArgument::Explicit(expression) => self
+                    .values
+                    .get(expression)
+                    .copied()
+                    .map(hir::CallArgument::Value)
+                    .ok_or(Error::MissingFact {
+                        span: call.span(),
+                        fact: "emitted explicit argument",
+                    }),
+                NormalizedArgument::Variadic(expressions) => expressions
+                    .iter()
+                    .map(|expression| {
+                        self.values
+                            .get(expression)
+                            .copied()
+                            .ok_or(Error::MissingFact {
+                                span: call.span(),
+                                fact: "emitted variadic argument",
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(hir::CallArgument::Variadic),
+                NormalizedArgument::Default => Ok(hir::CallArgument::Default),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let type_arguments = selected
+            .and_then(|function| self.report.declarations.signatures.get(&function))
+            .map(|signature| {
+                let substitutions = self.typing.instantiations.get(&callee_id);
+                signature
+                    .type_parameters
+                    .iter()
+                    .map(|parameter| {
+                        substitutions
+                            .and_then(|substitutions| substitutions.get(parameter))
+                            .ok_or(Error::MissingFact {
+                                span: callee.span(),
+                                fact: "generic call substitution",
+                            })
+                            .and_then(|ty| self.types.lower(ty).map_err(Error::from))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let evidence = if self
+            .typing
+            .evidence
+            .get(&callee_id)
+            .is_some_and(|e| !e.is_empty())
+        {
+            return Err(Error::Unsupported {
+                span: callee.span(),
+                construct: "call implementation evidence",
+            });
+        } else {
+            vec![]
+        };
+        let value = self.push(
+            result,
+            hir::NodeKind::Call {
+                target,
+                type_arguments,
+                arguments,
+                evidence,
+            },
+            call.span(),
+        );
+        self.values.insert(call_id, value);
+        Ok(value)
+    }
+
+    fn add_local(
+        &mut self,
+        symbol: SymbolId,
+        name: Option<String>,
+        ty: TypeId,
+        mutable: bool,
+        span: Span,
+    ) -> LocalId {
+        let local = LocalId::from_index(self.locals.len()).expect("local count fits in u32");
+        self.locals.push(hir::Local {
+            name,
+            ty,
+            mutable,
+            source: Some(source(self.sources, span)),
+        });
+        self.local_ids.insert(symbol, local);
+        local
+    }
+
+    fn push(&mut self, ty: TypeId, kind: hir::NodeKind, span: Span) -> NodeId {
+        let node = NodeId::from_index(self.nodes.len()).expect("region node count fits in u32");
+        self.nodes.push(hir::Node {
+            ty,
+            kind,
+            source: Some(source(self.sources, span)),
+        });
+        node
+    }
+
+    fn expression(&self, span: Span) -> Result<ExprId, Error> {
+        self.report
+            .source
+            .expression_ids
+            .get_expr_id(span)
+            .ok_or(Error::MissingFact {
+                span,
+                fact: "expression identity",
+            })
+    }
+
+    fn symbol(&self, span: Span) -> Result<SymbolId, Error> {
+        let expression = self.expression(span)?;
+        self.report
+            .source
+            .resolution
+            .expr_to_symbol
+            .get(&expression)
+            .copied()
+            .ok_or(Error::MissingFact {
+                span,
+                fact: "resolved symbol",
+            })
+    }
+}
+
+fn source(sources: &mut crate::source_map::SourceMap, span: Span) -> SourceId {
+    sources.push(SourceOrigin {
+        file: span
+            .id()
+            .map(|id| id.path().0.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "<detached>".into()),
+        range: span.range(),
+    })
+}
+
+const fn lower_mode(mode: compose_typeinfo::ParameterMode) -> crate::ParameterMode {
+    match mode {
+        compose_typeinfo::ParameterMode::Positional => crate::ParameterMode::Positional,
+        compose_typeinfo::ParameterMode::Variadic => crate::ParameterMode::Variadic,
+        compose_typeinfo::ParameterMode::OptionalNamed => crate::ParameterMode::OptionalNamed,
+    }
+}

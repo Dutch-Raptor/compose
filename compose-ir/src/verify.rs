@@ -68,6 +68,91 @@ fn require_kind(
     }
 }
 
+fn require_substituted_type(
+    types: &crate::TypeTable,
+    actual: TypeId,
+    template: TypeId,
+    parameters: &[TypeId],
+    arguments: &[TypeId],
+    path: &str,
+    subject: &str,
+) -> Result<(), Error> {
+    fn equal(
+        types: &crate::TypeTable,
+        actual: TypeId,
+        template: TypeId,
+        parameters: &[TypeId],
+        arguments: &[TypeId],
+    ) -> bool {
+        if let Some(index) = parameters
+            .iter()
+            .position(|parameter| *parameter == template)
+        {
+            return arguments.get(index) == Some(&actual);
+        }
+        match (types.get(actual), types.get(template)) {
+            (
+                Some(crate::TypeKind::Nominal {
+                    declaration: actual_declaration,
+                    arguments: actual_arguments,
+                    ..
+                }),
+                Some(crate::TypeKind::Nominal {
+                    declaration: template_declaration,
+                    arguments: template_arguments,
+                    ..
+                }),
+            ) => {
+                actual_declaration == template_declaration
+                    && actual_arguments.len() == template_arguments.len()
+                    && actual_arguments
+                        .iter()
+                        .zip(template_arguments)
+                        .all(|(actual, template)| {
+                            equal(types, *actual, *template, parameters, arguments)
+                        })
+            }
+            (
+                Some(crate::TypeKind::Function {
+                    parameters: actual_parameters,
+                    result: actual_result,
+                }),
+                Some(crate::TypeKind::Function {
+                    parameters: template_parameters,
+                    result: template_result,
+                }),
+            ) => {
+                actual_parameters.len() == template_parameters.len()
+                    && actual_parameters.iter().zip(template_parameters).all(
+                        |(actual, template)| {
+                            actual.name == template.name
+                                && actual.mode == template.mode
+                                && equal(types, actual.ty, template.ty, parameters, arguments)
+                        },
+                    )
+                    && equal(
+                        types,
+                        *actual_result,
+                        *template_result,
+                        parameters,
+                        arguments,
+                    )
+            }
+            (Some(actual), Some(template)) => actual == template,
+            _ => false,
+        }
+    }
+
+    if equal(types, actual, template, parameters, arguments) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            path,
+            format!("{subject} does not match its substituted generic type"),
+        ))
+    }
+}
+
 fn source_exists(
     sources: &crate::source_map::SourceMap,
     source: Option<SourceId>,
@@ -433,9 +518,13 @@ fn verify_hir_node(
         }
         hir::NodeKind::Call {
             target,
+            type_arguments,
             arguments,
             evidence,
         } => {
+            for argument in type_arguments {
+                type_exists(&program.types, *argument, path)?;
+            }
             match target {
                 hir::CallTarget::Function(function) => {
                     let Some(callee) = program.functions.get(function.index()) else {
@@ -447,24 +536,76 @@ fn verify_hir_node(
                             "direct call argument count differs from its target",
                         ));
                     }
-                    for (argument, parameter) in arguments.iter().zip(&callee.parameters) {
-                        verify_hir_call_argument(
-                            &program.types,
-                            region,
-                            argument,
-                            &crate::FunctionParameter {
-                                name: None,
-                                ty: parameter.ty,
-                                mode: parameter.mode,
-                            },
-                            parameter.default.is_some(),
-                            node_index,
+                    if type_arguments.len() != callee.type_parameters.len() {
+                        return Err(Error::new(
                             path,
-                        )?;
+                            "direct call type argument count differs from its target",
+                        ));
                     }
-                    require_type(node.ty, callee.result, path, "call result")?;
+                    for (argument, parameter) in arguments.iter().zip(&callee.parameters) {
+                        let values: &[NodeId] = match argument {
+                            hir::CallArgument::Value(value) => std::slice::from_ref(value),
+                            hir::CallArgument::Variadic(values) => values,
+                            hir::CallArgument::Default if parameter.default.is_some() => &[],
+                            hir::CallArgument::Default => {
+                                return Err(Error::new(
+                                    path,
+                                    "call argument form differs from its parameter mode",
+                                ));
+                            }
+                        };
+                        let form_matches = matches!(
+                            (parameter.mode, argument),
+                            (
+                                crate::ParameterMode::Positional,
+                                hir::CallArgument::Value(_)
+                            ) | (
+                                crate::ParameterMode::OptionalNamed,
+                                hir::CallArgument::Value(_)
+                            ) | (
+                                crate::ParameterMode::OptionalNamed,
+                                hir::CallArgument::Default
+                            ) | (
+                                crate::ParameterMode::Variadic,
+                                hir::CallArgument::Variadic(_)
+                            )
+                        );
+                        if !form_matches {
+                            return Err(Error::new(
+                                path,
+                                "call argument form differs from its parameter mode",
+                            ));
+                        }
+                        for value in values {
+                            prior_node(*value, node_index, path)?;
+                            require_substituted_type(
+                                &program.types,
+                                region.nodes[value.index()].ty,
+                                parameter.ty,
+                                &callee.type_parameters,
+                                type_arguments,
+                                path,
+                                "call argument",
+                            )?;
+                        }
+                    }
+                    require_substituted_type(
+                        &program.types,
+                        node.ty,
+                        callee.result,
+                        &callee.type_parameters,
+                        type_arguments,
+                        path,
+                        "call result",
+                    )?;
                 }
                 hir::CallTarget::Indirect(value) => {
+                    if !type_arguments.is_empty() {
+                        return Err(Error::new(
+                            path,
+                            "indirect call cannot instantiate generic parameters",
+                        ));
+                    }
                     prior_node(*value, node_index, path)?;
                     let Some(crate::TypeKind::Function { parameters, result }) = program
                         .types

@@ -165,6 +165,12 @@ impl TypeLowerer {
         &self.table
     }
 
+    /// Returns the IR identity of a registered semantic binder.
+    #[must_use]
+    pub fn parameter(&self, parameter: TypeParameterId) -> Option<TypeId> {
+        self.parameters.get(&parameter).copied()
+    }
+
     /// Finishes the session and transfers its interned type table.
     #[must_use]
     pub fn finish(self) -> TypeTable {
