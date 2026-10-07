@@ -370,6 +370,8 @@ dependencies = [
 name = "compose-ir"
 version = "0.1.0"
 dependencies = [
+ "compose-resolve",
+ "compose-test-support",
  "compose-typeinfo",
  "compose-types",
  "serde",

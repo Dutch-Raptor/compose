@@ -135,6 +135,7 @@ fn verify_sources(sources: &crate::source_map::SourceMap) -> Result<(), Error> {
 pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
     verify_types(&program.types)?;
     verify_sources(&program.sources)?;
+    let mut generic_owners = std::collections::HashSet::new();
     for (function_index, function) in program.functions.iter().enumerate() {
         let path = format!("hir.fn[{function_index}]");
         type_exists(&program.types, function.result, &path)?;
@@ -208,13 +209,15 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
             type_exists(&program.types, local.ty, &local_path)?;
             source_exists(&program.sources, local.source, &local_path)?;
         }
+        let mut function_owner = None;
         for (index, parameter) in function.type_parameters.iter().enumerate() {
             match program.types.get(*parameter) {
                 Some(crate::TypeKind::Parameter {
                     owner,
                     index: binder_index,
                     ..
-                }) if *owner as usize == function_index && *binder_index as usize == index => {}
+                }) if function_owner.get_or_insert(*owner) == owner
+                    && *binder_index as usize == index => {}
                 Some(crate::TypeKind::Parameter { .. }) => {
                     return Err(Error::new(
                         &path,
@@ -223,6 +226,14 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
                 }
                 _ => return Err(Error::new(&path, "generic binder is not a parameter type")),
             }
+        }
+        if let Some(owner) = function_owner
+            && !generic_owners.insert(owner)
+        {
+            return Err(Error::new(
+                &path,
+                "generic binder owner is shared by multiple functions",
+            ));
         }
         for (region_index, region) in function.regions.iter().enumerate() {
             let region_path = format!("{path}.region[{region_index}]");

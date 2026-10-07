@@ -430,3 +430,30 @@ fn type_lowering_preserves_binder_and_nominal_identity() {
         .unwrap();
     assert_ne!(first_nominal, second_nominal);
 }
+
+#[test]
+fn checked_program_type_pass_consumes_declarations_and_body_facts() {
+    let world = compose_test_support::TestWorld::builder()
+        .entrypoint(
+            "main.cmps",
+            "class Holder<T> { value: T } fn identity<T>(value: T) -> T { value } fn main() { let value = Holder { value: identity(1) }; }",
+        )
+        .build()
+        .unwrap();
+    let checked = compose_types::check_checked_program(&world, world.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+    let input = compose_ir::emit::Input::new(&checked);
+
+    let types = compose_ir::emit::type_table(&input).unwrap();
+    assert!(types.iter().any(|(_, ty)| matches!(ty, TypeKind::Int)));
+    assert!(
+        types
+            .iter()
+            .any(|(_, ty)| matches!(ty, TypeKind::Parameter { .. }))
+    );
+    assert!(types.iter().any(|(_, ty)| matches!(
+        ty,
+        TypeKind::Nominal { name, .. } if name.contains("Holder")
+    )));
+}

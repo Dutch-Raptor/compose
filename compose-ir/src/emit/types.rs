@@ -110,6 +110,55 @@ impl TypeLowerer {
         }
     }
 
+    /// Lowers one validated declaration type into the program's type table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MissingParameter`] for an unregistered generic binder or
+    /// [`Error::RecoveryType`] if a declaration diagnostic escaped validation.
+    pub fn lower_declared(&mut self, ty: &compose_types::DeclaredType) -> Result<TypeId, Error> {
+        match ty {
+            compose_types::DeclaredType::Int => Ok(self.table.intern(TypeKind::Int)),
+            compose_types::DeclaredType::Bool => Ok(self.table.intern(TypeKind::Bool)),
+            compose_types::DeclaredType::Str => Ok(self.table.intern(TypeKind::String)),
+            compose_types::DeclaredType::Unit => Ok(self.table.intern(TypeKind::Unit)),
+            compose_types::DeclaredType::Never => Ok(self.table.intern(TypeKind::Never)),
+            compose_types::DeclaredType::Param(parameter) => self
+                .parameters
+                .get(parameter)
+                .copied()
+                .ok_or(Error::MissingParameter(*parameter)),
+            compose_types::DeclaredType::App(name, arguments) => {
+                let declaration = self.nominal(name);
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.lower_declared(argument))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(self.table.intern(TypeKind::Nominal {
+                    declaration,
+                    name: name.to_string(),
+                    arguments,
+                }))
+            }
+            compose_types::DeclaredType::Fn(parameters, result) => {
+                let parameters = parameters
+                    .iter()
+                    .map(|parameter| {
+                        Ok(FunctionParameter {
+                            name: parameter.name.clone(),
+                            ty: self.lower_declared(&parameter.ty)?,
+                            mode: lower_mode(parameter.mode),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
+                let result = self.lower_declared(result)?;
+                Ok(self.table.intern(TypeKind::Function { parameters, result }))
+            }
+            compose_types::DeclaredType::Unknown(_) => Err(Error::RecoveryType),
+            compose_types::DeclaredType::Var(variable) => match *variable {},
+        }
+    }
+
     /// Borrows the type table accumulated by this session.
     #[must_use]
     pub const fn table(&self) -> &TypeTable {
