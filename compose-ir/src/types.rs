@@ -40,6 +40,8 @@ pub enum TypeKind {
     String,
     /// Rigid generic binder owned by a generic HIR declaration.
     Parameter {
+        /// Program-local identity of the declaration that owns this binder.
+        owner: u64,
         /// Stable binder position within its owning declaration.
         index: u32,
         /// Authored name used only for presentation.

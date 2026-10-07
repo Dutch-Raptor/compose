@@ -2,6 +2,10 @@
 
 use compose_types::CheckedProgram;
 
+mod types;
+
+pub use types::{Error as TypeError, TypeLowerer};
+
 /// Borrowed lowering input whose type proves that static analysis succeeded.
 ///
 /// This adapter intentionally exposes the checked snapshot without inventing

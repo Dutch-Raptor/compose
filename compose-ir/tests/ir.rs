@@ -1,3 +1,4 @@
+use compose_ir::emit::TypeLowerer;
 use compose_ir::hir;
 use compose_ir::mir;
 use compose_ir::print;
@@ -6,6 +7,7 @@ use compose_ir::{
     BlockId, FunctionParameter, HirFunctionId, LocalId, NodeId, ParameterMode, PlaceId, RegionId,
     TypeKind, ValueId,
 };
+use compose_typeinfo::{TypeName, TypeParameterId};
 
 #[test]
 fn verifies_and_prints_minimal_hir() {
@@ -394,4 +396,37 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
     });
 
     verify_hir(&program).unwrap();
+}
+
+#[test]
+fn type_lowering_preserves_binder_and_nominal_identity() {
+    let first_parameter = TypeParameterId::fresh();
+    let second_parameter = TypeParameterId::fresh();
+    let first_name = TypeName::new("Item");
+    let second_name = TypeName::new("Item");
+    let mut lowerer = TypeLowerer::new();
+
+    let first_binder = lowerer.register_parameters(10, [(first_parameter, "T".into())])[0];
+    let second_binder = lowerer.register_parameters(11, [(second_parameter, "T".into())])[0];
+    assert_ne!(first_binder, second_binder);
+    assert_eq!(
+        lowerer
+            .lower(&compose_types::Type::Param(first_parameter))
+            .unwrap(),
+        first_binder
+    );
+
+    let first_nominal = lowerer
+        .lower(&compose_types::Type::App(first_name.clone(), vec![]))
+        .unwrap();
+    assert_eq!(
+        lowerer
+            .lower(&compose_types::Type::App(first_name, vec![]))
+            .unwrap(),
+        first_nominal
+    );
+    let second_nominal = lowerer
+        .lower(&compose_types::Type::App(second_name, vec![]))
+        .unwrap();
+    assert_ne!(first_nominal, second_nominal);
 }

@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 compose-types.workspace = true
+compose-typeinfo.workspace = true
 serde.workspace = true
 
 [lints]

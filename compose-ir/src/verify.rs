@@ -211,13 +211,14 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
         for (index, parameter) in function.type_parameters.iter().enumerate() {
             match program.types.get(*parameter) {
                 Some(crate::TypeKind::Parameter {
+                    owner,
                     index: binder_index,
                     ..
-                }) if *binder_index as usize == index => {}
+                }) if *owner as usize == function_index && *binder_index as usize == index => {}
                 Some(crate::TypeKind::Parameter { .. }) => {
                     return Err(Error::new(
                         &path,
-                        "generic binder index differs from its declaration position",
+                        "generic binder owner or index differs from its declaration position",
                     ));
                 }
                 _ => return Err(Error::new(&path, "generic binder is not a parameter type")),
