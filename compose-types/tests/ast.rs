@@ -371,7 +371,7 @@ fn callable_modes_and_dead_code_preserve_type_identity() {
 
 #[test]
 fn checks_contextual_lambdas_local_placeholders_and_implicit_captures() {
-    assert_valid(
+    let report = check(
         "fn apply(f: Fn(Int) -> Int, value: Int) -> Int { f(value) }\n\
          let offset = 1;\n\
          let increment: Fn(_) -> _ = { value => value + offset };\n\
@@ -381,6 +381,17 @@ fn checks_contextual_lambdas_local_placeholders_and_implicit_captures() {
          let functions: Vec<Fn(Int) -> Int> = [{ value => value + 1 }];\n\
          let choose: Fn(Int) -> Int = if (true) { { value => value + 1 } } else { { value => value + 2 } };",
     );
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+    let captures = report
+        .expressions
+        .bodies
+        .values()
+        .flat_map(|body| body.captures.values())
+        .flatten()
+        .collect::<Vec<_>>();
+    assert_eq!(captures.len(), 1);
+    assert_eq!(captures[0].ty, Type::Int);
+    assert_ne!(captures[0].binding, captures[0].source);
 }
 
 #[test]

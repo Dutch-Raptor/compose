@@ -7,7 +7,7 @@ mod solver;
 mod storage;
 
 pub use diagnostics::Diagnostics;
-pub use facts::{NormalizedArgument, NormalizedCall, PlaceCapability};
+pub use facts::{NormalizedArgument, NormalizedCall, PlaceCapability, TypedCapture};
 pub use model::{
     AnnotationSite, AnnotationSuggestion, Argument, Branch, CallSite, CallableKind, Completion,
     DiagnosticKind, DiagnosticPayload, InferenceEvidence, InferenceSubject, Origin, OriginKind,

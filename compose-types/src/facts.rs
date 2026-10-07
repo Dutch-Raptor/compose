@@ -6,6 +6,7 @@
 //! decisions.
 
 use compose_resolve::ExprId;
+use compose_typeinfo::SymbolId;
 
 /// A call's arguments arranged in declared parameter-slot order.
 ///
@@ -36,4 +37,15 @@ pub enum PlaceCapability {
     ReadOnly,
     /// The expression denotes storage that may be read and reassigned.
     Mutable,
+}
+
+/// One closure environment slot selected by name resolution and finalized by typing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedCapture {
+    /// Synthetic binding used by references inside the closure.
+    pub binding: SymbolId,
+    /// Enclosing binding whose value initializes this environment slot.
+    pub source: SymbolId,
+    /// Final semantic type stored in the slot.
+    pub ty: crate::Type,
 }

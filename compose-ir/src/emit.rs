@@ -130,6 +130,7 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
             .expression_types
             .values()
             .chain(body.binding_types.values())
+            .chain(body.captures.values().flatten().map(|capture| &capture.ty))
         {
             lowerer.lower(ty)?;
         }

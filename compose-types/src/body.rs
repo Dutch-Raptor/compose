@@ -116,6 +116,32 @@ impl<'a, 'b> Body<'a, 'b> {
         let mut result = self.solver.finish();
         result.normalized_calls = self.normalized_calls;
         result.place_capabilities = self.place_capabilities;
+        result.captures = self
+            .file
+            .resolution
+            .lambda_captures
+            .iter()
+            .filter(|(lambda, _)| result.expression_types.contains_key(lambda))
+            .map(|(lambda, captures)| {
+                let captures = captures
+                    .iter()
+                    .filter_map(|binding| {
+                        let symbol = self.file.resolution.symbol_table.get(*binding)?;
+                        let compose_resolve::symbol::SymbolOrigin::Capture { source, .. } =
+                            symbol.symbol_origin
+                        else {
+                            return None;
+                        };
+                        Some(crate::TypedCapture {
+                            binding: *binding,
+                            source,
+                            ty: result.binding_types.get(binding)?.clone(),
+                        })
+                    })
+                    .collect();
+                (*lambda, captures)
+            })
+            .collect();
         result
     }
 

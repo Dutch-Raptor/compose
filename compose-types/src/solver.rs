@@ -44,6 +44,8 @@ pub struct TypingResult {
     pub normalized_calls: BTreeMap<ExprId, crate::NormalizedCall>,
     /// Expressions that denote readable or mutable storage.
     pub place_capabilities: BTreeMap<ExprId, crate::PlaceCapability>,
+    /// Lambda environment slots in resolver-defined capture order.
+    pub captures: BTreeMap<ExprId, Vec<crate::TypedCapture>>,
     /// Portable substitutions for each callable use, including enclosing rigid binders.
     pub instantiations: BTreeMap<ExprId, BTreeMap<TypeParameterId, Type>>,
     /// Checked relationships; generic assumptions remain symbolic.
@@ -1568,6 +1570,7 @@ impl TypeResolver {
         TypingResult {
             normalized_calls: BTreeMap::new(),
             place_capabilities: BTreeMap::new(),
+            captures: BTreeMap::new(),
             evidence,
             instantiations: self
                 .instantiations
