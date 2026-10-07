@@ -1,7 +1,11 @@
 /*!
 # Compose Markdown Processor
 
-This crate provides a utility for automatically processing fenced code blocks in Markdown files, evaluating `compose` code, and generating verified documentation that stays in sync with runtime behaviour.
+This crate processes fenced Compose blocks in Markdown and verifies them against
+the compiler pipeline. Parse, resolution, and checking examples are verified
+immediately. Execution examples are marked pending until the typed-IR runtime is
+available; their source is still statically checked, but captured output is not
+claimed to be current runtime behavior.
 
 This is especially useful for:
 - **Tutorials and learning material**
@@ -13,9 +17,9 @@ This is especially useful for:
 
 ## ✨ Features
 
-- ✅ Evaluate `compose` code blocks inline
+- ✅ Check `compose` code blocks inline
 - ✅ Automatically check for expected errors or warnings
-- ✅ Capture output (`stdout`) from code blocks
+- ⏳ Mark runtime output as pending during the typed-IR transition
 - ✅ Use `#` to hide setup lines from rendered output (like Rustdoc)
 - ✅ Emit diagnostics only when referenced explicitly
 - ✅ Full test coverage to ensure docs don’t go out of sync
@@ -62,7 +66,7 @@ You can call `transform_markdown(markdown, config)` to convert your Markdown sou
 
 - Verified code blocks
 - Auto-generated diagnostic blocks
-- Correct output (e.g. printed values)
+- An explicit pending marker for runtime output
 
 Example:
 
@@ -87,7 +91,7 @@ println("hi!");
 ````
 
 ````text
-hi!
+Execution pending: typed-IR runtime is not yet available.
 ````
 "#.trim())
 `````
@@ -113,7 +117,7 @@ You can combine these:
 
 ## 🕵 Hidden Setup Code
 
-Any line prefixed with `#` will still be evaluated but omitted from the rendered output.
+Any line prefixed with `#` is still checked but omitted from rendered source.
 
 ````markdown
 ```compose
@@ -185,7 +189,7 @@ mod tests {
         ````
 
         ````text
-        hi
+        Execution pending: typed-IR runtime is not yet available.
         ````
         "#}
             .trim()
@@ -344,7 +348,7 @@ mod tests {
             Stdout:
             
             ````text
-            Hi, Bob!
+            Execution pending: typed-IR runtime is not yet available.
             ````
             "##}
             .trim()
@@ -363,7 +367,7 @@ mod tests {
             transform_markdown("```compose\n42\n```", &Config::new())
                 .unwrap_err()
                 .message
-                .contains("Check")
+                .contains("expected errors")
         );
         assert!(
             transform_markdown("```compose module\nprintln(1);\n```", &Config::new())
@@ -374,10 +378,10 @@ mod tests {
     }
 
     #[test]
-    fn named_examples_collect_files_before_evaluation_and_output_names_the_group() {
+    fn named_examples_collect_files_before_checking_and_mark_output_pending() {
         let input = "```compose example(answer) file(helper.cmps)\npub fn answer() -> Int { 42 }\n```\n\n```compose example(answer) entrypoint(main.cmps) module\nmod helper; fn main() { println(helper::answer()); }\n```\n\n```compose\nprintln(7);\n```\n\n```output example(answer) stdout\n```";
         let rendered = transform_markdown(input, &Config::new()).unwrap();
-        assert!(rendered.contains("42\n"));
+        assert!(rendered.contains("Execution pending: typed-IR runtime is not yet available."));
         let generated = transform_markdown(
             input,
             &Config::new()
@@ -386,8 +390,8 @@ mod tests {
         )
         .unwrap();
         assert!(generated.contains(".file(\"helper.cmps\""));
-        assert!(generated.contains("result.assert_stdout(\"42\\n\")"));
-        assert!(!generated.contains("result.assert_stdout(\"7"));
+        assert!(generated.contains("Execution pending: this example is statically checked"));
+        assert!(!generated.contains("assert_eq!(world.stdout()"));
     }
 
     #[test]

@@ -49,7 +49,7 @@ pub mod {ty_name} {{}}
     let fixture_docs = include_str!("fixtures/snippets.md");
     let rendered = compose_doc::transform_markdown(fixture_docs, &Config::new().with_no_color())
         .expect("rendered fixture contracts");
-    assert!(rendered.contains("42\n"));
+    assert!(rendered.contains("Execution pending: typed-IR runtime is not yet available."));
     let generated = compose_doc::transform_markdown(
         fixture_docs,
         &Config::new()

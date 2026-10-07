@@ -70,16 +70,6 @@ fn check_reports_errors_once_and_returns_failure() {
     }
 }
 #[test]
-fn runtime_file_execution_uses_checked_main() {
-    let output = File::new("fn main() { let text = \"hello\"; }").run("file");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[test]
 fn check_and_infer_render_generic_parameter_names() {
     let file = File::new("fn broken<T>(value: T) -> T { 5 } fn main() {}");
     for command in ["check", "infer"] {
@@ -95,7 +85,7 @@ fn check_and_infer_render_generic_parameter_names() {
 }
 
 #[test]
-fn expanded_checked_surface_also_executes() {
+fn expanded_checked_surface_is_accepted() {
     let file = File::new(
         r#"
         fn main() {
@@ -108,37 +98,33 @@ fn expanded_checked_surface_also_executes() {
         }
     "#,
     );
-    for command in ["check", "file"] {
-        let result = file.run(command);
-        assert!(
-            result.status.success(),
-            "{command}: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-    }
-}
-
-#[test]
-fn declared_modules_run_through_main_and_unused_errors_prevent_startup() {
-    let file = File::new("mod helper; use helper::value as read; fn main() { println(read()); }");
-    let helper = file.0.parent().unwrap().join("helper.cmps");
-    std::fs::write(&helper, "pub fn value() -> Int { 42 }").unwrap();
-    let result = file.run("file");
+    let result = file.run("check");
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&result.stdout).replace("\r\n", "\n"),
-        "42\n"
+}
+
+#[test]
+fn declared_modules_are_checked_and_unused_errors_fail_the_command() {
+    let file =
+        File::new("mod helper; use helper::value as read; fn main() { let value = read(); }");
+    let helper = file.0.parent().unwrap().join("helper.cmps");
+    std::fs::write(&helper, "pub fn value() -> Int { 42 }").unwrap();
+    let result = file.run("check");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
     );
+    assert!(result.stdout.is_empty());
     std::fs::write(
         &helper,
         "pub fn value() -> Int { 42 } fn unused() -> Int { true }",
     )
     .unwrap();
-    for command in ["file", "check", "infer"] {
+    for command in ["check", "infer"] {
         let result = file.run(command);
         assert!(!result.status.success());
         assert!(result.stdout.is_empty());
@@ -150,7 +136,7 @@ fn declared_modules_run_through_main_and_unused_errors_prevent_startup() {
 }
 
 #[test]
-fn normal_commands_require_main_and_reject_module_level_execution() {
+fn static_program_commands_require_main_and_reject_module_level_execution() {
     for source in [
         "println(\"not started\");",
         "fn other() {}",
@@ -158,7 +144,7 @@ fn normal_commands_require_main_and_reject_module_level_execution() {
         "fn main() {} println(\"not started\");",
     ] {
         let file = File::new(source);
-        for command in ["file", "check", "infer"] {
+        for command in ["check", "infer"] {
             let result = file.run(command);
             assert!(!result.status.success(), "{source}");
             assert!(result.stdout.is_empty());

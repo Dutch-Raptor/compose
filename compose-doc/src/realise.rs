@@ -1,9 +1,8 @@
 //! Execution and rendering of one parsed Compose documentation block.
 
 use crate::block::BlockHeader;
-use compose_eval::test::{TestWorld, analyse_fixture, body, module};
 use compose_library::diag::SourceDiagnostic;
-use compose_test_support::{AnalysisContract, Stage};
+use compose_test_support::{AnalysisContract, Stage, TestWorld, body, module};
 
 #[derive(Clone, Debug)]
 /// Complete fixture definition shared by eager rendering and generated doctests.
@@ -30,7 +29,7 @@ impl FixtureDefinition {
             contract: meta.contract.clone(),
         }
     }
-    /// Runs the fixture to its requested stage and captures authored diagnostics.
+    /// Runs the fixture to its requested analysis stage and captures diagnostics.
     ///
     /// Builder/configuration failures are returned separately from Compose
     /// diagnostics, which remain inside [`EvalResult`].
@@ -45,14 +44,32 @@ impl FixtureDefinition {
             builder = builder.file(path, text);
         }
         let world = builder.build().map_err(|e| e.to_string())?;
-        let result = analyse_fixture(world, self.contract.clone());
+        let result = compose_types::fixture::check_fixture(&world, &self.contract)
+            .map_err(|error| error.to_string())?;
+        let pending_execution = self.contract.target == Stage::Run;
+        let errors = result
+            .errors()
+            .iter()
+            .cloned()
+            .map(|diagnostic| world.map_diagnostic(diagnostic))
+            .collect();
+        let warnings = result
+            .frontend
+            .warnings
+            .iter()
+            .cloned()
+            .map(|diagnostic| world.map_diagnostic(diagnostic))
+            .collect();
         Ok(EvalResult {
-            stdout: result.world.stdout(),
-            errors: result.errors().to_vec(),
-            warnings: result.warnings().to_vec(),
-            reached: result.reached,
-            target: result.target,
-            world: result.world,
+            stdout: pending_execution
+                .then(|| "Execution pending: typed-IR runtime is not yet available.\n".into())
+                .unwrap_or_default(),
+            errors,
+            warnings,
+            reached: result.reached(),
+            target: self.contract.target,
+            pending_execution,
+            world,
         })
     }
 }
@@ -66,4 +83,6 @@ pub(crate) struct EvalResult {
     pub errors: Vec<SourceDiagnostic>,
     pub reached: Stage,
     pub target: Stage,
+    /// Whether the authored fence requested the temporarily unavailable runtime.
+    pub pending_execution: bool,
 }

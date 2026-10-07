@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-compose-eval = {workspace = true}
+compose-test-support = {workspace = true}
+compose-types = {workspace = true}
+compose-doc = { workspace = true}
 compose-error-codes = {workspace = true}
 
 [lints]

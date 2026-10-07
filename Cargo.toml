@@ -4,7 +4,6 @@ members = [
     "compose-format",
     "compose-cli",
     "compose-lsp",
-    "compose-eval",
     "compose-library",
     "compose-typeinfo",
     "compose-syntax",
@@ -38,7 +37,6 @@ indexmap = "2.9.0"
 tap = "1.0.1"
 extension-traits = "2.0.0"
 compose = { path = "compose" }
-compose-eval = { path = "compose-eval" }
 compose-library = { path = "compose-library" }
 compose-macros = { path = "compose-macros" }
 compose-resolve = { path = "compose-resolve" }

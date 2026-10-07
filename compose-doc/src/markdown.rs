@@ -5,6 +5,7 @@ use crate::diag::{At, Error, diagnostics_to_string, line_starts, offset_to_line}
 use crate::realise::{EvalResult, FixtureDefinition};
 use compose_error_codes::{ErrorCode, lookup};
 use compose_library::diag::SourceDiagnostic;
+use compose_test_support::Stage;
 use pulldown_cmark::{CodeBlockKind, Event, OffsetIter, Options, Parser, Tag};
 use std::cmp::PartialEq;
 use std::collections::BTreeMap;
@@ -445,7 +446,12 @@ fn rewrite_code_blocks<'a>(
                             emit_output_diags_tests(&compose_block.output_uses, &mut rust_test);
                         }
 
-                        events.extend(emit_code_block("rust".to_string(), rust_test));
+                        let language = if compose_block.eval.pending_execution {
+                            "rust,ignore"
+                        } else {
+                            "rust"
+                        };
+                        events.extend(emit_code_block(language.to_string(), rust_test));
                     }
                     ErrorHandlingMode::Error => {
                         let meta =
@@ -514,17 +520,17 @@ fn emit_output_diags_tests(output_diags: &[OutputBlockDiags], rust_test: &mut St
     rust_test.push_str("\n");
     for output_use in output_diags {
         if let Some(stdout) = &output_use.stdout {
-            rust_test.push_str(&format!("# result.assert_stdout({stdout:?});\n"));
+            rust_test.push_str(&format!("# assert_eq!(world.stdout(), {stdout:?});\n"));
         }
         for error in &output_use.errors {
             rust_test.push_str(&format!(
-                "# assert!(result.errors().iter().any(|e| e.code.map(|c| c.code) == Some(\"{error}\")), \"Output block expected error code {error} at line {line}\");\n",
+                "# assert!(errors.iter().any(|e| e.code.map(|c| c.code) == Some(\"{error}\")), \"Output block expected error code {error} at line {line}\");\n",
                 error = error.code, line = output_use.line_number));
         }
 
         for warning in &output_use.warnings {
             rust_test.push_str(&format!(
-                "# assert!(result.warnings().iter().any(|e| e.code.map(|c| c.code) == Some(\"{warning}\")), \"Output block expected warning code {warning} at line {line}\");\n",
+                "# assert!(warnings.iter().any(|e| e.code.map(|c| c.code) == Some(\"{warning}\")), \"Output block expected warning code {warning} at line {line}\");\n",
                 warning = warning.code, line = output_use.line_number));
         }
     }
@@ -574,7 +580,12 @@ fn verify_warnings_and_errors(
 ) -> Result<(), String> {
     // Check the reached stage before code equality: an upstream diagnostic may
     // use the same registered code as the target layer but proves less.
-    if eval_result.reached != eval_result.target {
+    let expected_stage = if eval_result.pending_execution {
+        Stage::Check
+    } else {
+        eval_result.target
+    };
+    if eval_result.reached != expected_stage {
         return Err(format!(
             "unexpected {:?} failure before {:?}: {}",
             eval_result.reached,
@@ -634,10 +645,12 @@ fn code_block_as_rust_test(
     let (expected_errors, expected_warnings) = parse_expected_errors_and_warnings(meta).at(line)?;
 
     let mut code = String::new();
-    code.push_str("# use ::compose_eval::test::{analyse_fixture, TestWorld, body, module, AnalysisContract, Stage};\n");
+    code.push_str(
+        "# use ::compose_test_support::{TestWorld, body, module, AnalysisContract, Stage};\n",
+    );
     code.push_str("# use ::compose_error_codes::*;\n");
     code.push_str(&format!(
-        "# let expected_errors = [{}];\n",
+        "# let expected_errors: Vec<&::compose_error_codes::ErrorCode> = vec![{}];\n",
         expected_errors
             .iter()
             .map(|e| format!("lookup(\"{}\").unwrap()", e.code))
@@ -645,7 +658,7 @@ fn code_block_as_rust_test(
             .join(", ")
     ));
     code.push_str(&format!(
-        "# let expected_warnings = [{}];\n",
+        "# let expected_warnings: Vec<&::compose_error_codes::ErrorCode> = vec![{}];\n",
         expected_warnings
             .iter()
             .map(|e| format!("lookup(\"{}\").unwrap()", e.code))
@@ -673,10 +686,25 @@ fn code_block_as_rust_test(
         contract.push_str(&format!(".recovering(Stage::{stage:?}, {codes:?})"));
     }
     code.push_str(&format!(
-        "# let result = analyse_fixture(world, {contract})\n"
+        "# let result = ::compose_types::fixture::check_fixture(&world, &{contract}).expect(\"documentation fixture analysis\");\n"
     ));
-    code.push_str("# .assert_errors(&expected_errors)\n");
-    code.push_str("# .assert_warnings(&expected_warnings);");
+    code.push_str("# let errors = result.errors();\n");
+    code.push_str("# let warnings = &result.frontend.warnings;\n");
+    code.push_str("# let mut actual_errors: Vec<_> = errors.iter().map(|d| d.code.map_or(\"<uncoded>\", |c| c.code)).collect();\n");
+    code.push_str(
+        "# let mut wanted_errors: Vec<_> = expected_errors.iter().map(|e| e.code).collect();\n",
+    );
+    code.push_str(
+        "# actual_errors.sort(); wanted_errors.sort(); assert_eq!(actual_errors, wanted_errors);\n",
+    );
+    code.push_str("# let mut actual_warnings: Vec<_> = warnings.iter().map(|d| d.code.map_or(\"<uncoded>\", |c| c.code)).collect();\n");
+    code.push_str(
+        "# let mut wanted_warnings: Vec<_> = expected_warnings.iter().map(|e| e.code).collect();\n",
+    );
+    code.push_str("# actual_warnings.sort(); wanted_warnings.sort(); assert_eq!(actual_warnings, wanted_warnings);\n");
+    if fixture.contract.target == Stage::Run {
+        code.push_str("// Execution pending: this example is statically checked until the typed-IR runtime is available.");
+    }
 
     Ok(code)
 }
@@ -739,7 +767,7 @@ fn parse_output_block(
         errors: vec![],
         warnings: vec![],
         line_number: line,
-        stdout: meta.stdout.then(|| last_eval.stdout.clone()),
+        stdout: (meta.stdout && !last_eval.pending_execution).then(|| last_eval.stdout.clone()),
     };
 
     for warning in &meta.expected_warnings {

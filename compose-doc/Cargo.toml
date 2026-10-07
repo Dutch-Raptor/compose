@@ -6,7 +6,8 @@ edition.workspace = true
 [dependencies]
 compose-test-support.workspace = true
 compose-error-codes = {workspace = true}
-compose-eval = {workspace = true}
+compose-types = {workspace = true}
+compose-resolve = {workspace = true}
 compose-syntax = {workspace = true}
 compose-library = {workspace = true}
 compose-codespan-reporting = {workspace = true}

@@ -1,13 +1,7 @@
 /*!
 # The Compose Programming Language
 
-```rust
-# compose::test::assert_eval(r#"
-println("'Hello, world' from Compose!");
-# "#);
-```
-
-Compose is a functional-flavoured, interpreted programming language with Rust-like syntax.
+Compose is a functional-flavoured programming language with Rust-like syntax.
 
 Features:
 - Expression focused: blocks and control flow (`if`, `match`, loops) are expressions and produce values.
@@ -135,26 +129,22 @@ let source_text = r#"
 let source = Source::from_string("main.cmps", source_text);
 ```
 
-### Evaluating a complete program
+### Checking a complete program
 
-The source is a module containing an entrypoint function. Build the module graph
-and evaluate it through the ordinary checked pipeline:
+The source is a module containing an entrypoint function. Static checking is the
+currently supported embedding surface while the typed-IR runtime is built:
 
 ```rust
-use compose::evaluation::{eval_program, Machine};
-use compose::test::{module, TestWorld};
+use compose::types::check_program;
+use compose_test_support::{TestWorld, module};
 
 let world = TestWorld::builder()
-    .entrypoint("main.cmps", module("fn main() { println(2 + 3); }"))
-    .build().unwrap();
-let mut vm = Machine::new(&world);
-let result = eval_program(&world.graph, &mut vm);
-assert!(result.value.is_ok());
-assert_eq!(world.stdout(), "5\n");
+    .entrypoint("main.cmps", module("fn main() {}"))
+    .build()
+    .unwrap();
+let report = check_program(&world, &world.graph).unwrap();
+assert!(report.is_valid());
 ```
-
-In application code, construct the graph from your project and source store; this
-example uses the shared in-memory fixture to keep the file setup compact.
 
 To learn more about embedding Compose in your application, check out the [embedding] documentation.
 */
@@ -163,12 +153,15 @@ pub mod embedding;
 pub mod implementation;
 pub mod language;
 
-pub use compose_eval::{eval_source, eval_source_range, test};
-pub use compose_library::{SourceResult, World, diag::SourceDiagnostic, diag::Warned};
+pub use compose_library::{SourceResult, World, diag::SourceDiagnostic};
 
-#[doc(hidden)]
-pub use compose_eval as evaluation;
 #[doc(hidden)]
 pub use compose_library as library;
 #[doc(hidden)]
+pub use compose_project as project;
+#[doc(hidden)]
+pub use compose_resolve as resolve;
+#[doc(hidden)]
 pub use compose_syntax as syntax;
+#[doc(hidden)]
+pub use compose_types as types;

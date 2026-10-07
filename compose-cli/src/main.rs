@@ -16,9 +16,8 @@ use std::path::PathBuf;
 mod check;
 mod error;
 mod explain;
-mod file;
 mod format;
-mod repl;
+mod inspect;
 mod world;
 
 use crate::world::SystemWorld;
@@ -38,8 +37,6 @@ struct Args {
 enum Command {
     /// Format Compose source without resolving modules or checking types.
     Fmt(format::Args),
-    Repl(ReplArgs),
-    File(FileArgs),
     Explain(ExplainArgs),
     Resolve(FileArgs),
     Infer(FileArgs),
@@ -54,22 +51,6 @@ pub struct FileArgs {
     #[clap(long)]
     /// Print the ast of the file before executing
     pub print_ast: bool,
-
-    #[clap(long)]
-    pub print_tokens: bool,
-}
-
-#[derive(Debug, clap::Parser)]
-pub struct ReplArgs {
-    #[clap(long)]
-    pub print_ast: bool,
-
-    #[clap(long)]
-    pub debug: bool,
-
-    #[clap(long)]
-    /// Start REPL from this file.
-    pub from: Option<PathBuf>,
 
     #[clap(long)]
     pub print_tokens: bool,
@@ -98,13 +79,15 @@ fn run() -> Result<(), CliError> {
 
     match args.command {
         Command::Fmt(args) => format::run(args)?,
-        Command::Repl(args) => repl::repl(args)?,
-        Command::File(args) => file::file(args)?,
         Command::Explain(args) => explain::explain_command(args)?,
         Command::Resolve(args) => {
             let file = args.file;
             let world = SystemWorld::from_file(file)?;
             let source = world.entry_point_source()?;
+
+            if args.print_tokens {
+                inspect::print_tokens(source.text(), source.id());
+            }
 
             if args.print_ast {
                 println!("{:#?}", source.root_node());

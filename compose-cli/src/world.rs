@@ -69,28 +69,6 @@ impl SystemWorld {
         })
     }
 
-    pub fn from_str(text: &str) -> Self {
-        let entrypoint = FileId::new("main.comp");
-        let source = Source::new(entrypoint, text.to_string());
-        let mut sources = HashMap::new();
-        sources.insert(source.id(), source);
-
-        Self {
-            sources: Mutex::new(sources),
-            entrypoint,
-            root: PathBuf::new(),
-            library: Library::default(),
-            project: None,
-            disk_sources: Mutex::new(SourceStore::default()),
-        }
-    }
-
-    pub fn edit_source(&self, file_id: FileId, editor: impl FnOnce(&mut Source)) {
-        let mut sources = self.sources.lock().unwrap();
-        let source = sources.get_mut(&file_id).unwrap();
-        editor(source);
-    }
-
     pub fn entry_point_source(&self) -> FileResult<Source> {
         self.source(self.entrypoint)
     }

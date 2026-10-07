@@ -12,7 +12,7 @@ pub fn check(args: FileArgs, show_types: bool) -> Result<(), CliError> {
         println!("{:#?}", source.root_node());
     }
     if args.print_tokens {
-        crate::repl::print_tokens(source.text(), source.id());
+        crate::inspect::print_tokens(source.text(), source.id());
     }
     let graph = world.module_graph()?;
     let report = check_program(&world, &graph)?;

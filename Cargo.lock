@@ -262,9 +262,12 @@ dependencies = [
  "compose-doc-macros",
  "compose-error-codes",
  "compose-error-codes-doc-tests",
- "compose-eval",
  "compose-library",
+ "compose-project",
+ "compose-resolve",
  "compose-syntax",
+ "compose-test-support",
+ "compose-types",
 ]
 
 [[package]]
@@ -274,9 +277,7 @@ dependencies = [
  "clap 4.5.37",
  "compose-codespan-reporting",
  "compose-doc",
- "compose-editor",
  "compose-error-codes",
- "compose-eval",
  "compose-format",
  "compose-library",
  "compose-project",
@@ -284,7 +285,6 @@ dependencies = [
  "compose-syntax",
  "compose-types",
  "compose-utils",
- "indoc",
  "parking_lot 0.12.4",
  "tap",
 ]
@@ -311,10 +311,11 @@ version = "0.1.0"
 dependencies = [
  "compose-codespan-reporting",
  "compose-error-codes",
- "compose-eval",
  "compose-library",
+ "compose-resolve",
  "compose-syntax",
  "compose-test-support",
+ "compose-types",
  "indoc",
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
@@ -353,26 +354,8 @@ version = "0.1.0"
 dependencies = [
  "compose-doc",
  "compose-error-codes",
- "compose-eval",
-]
-
-[[package]]
-name = "compose-eval"
-version = "0.1.0"
-dependencies = [
- "compose-error-codes",
- "compose-library",
- "compose-macros",
- "compose-project",
- "compose-resolve",
- "compose-syntax",
  "compose-test-support",
- "compose-typeinfo",
  "compose-types",
- "compose-utils",
- "ecow",
- "extension-traits",
- "tap",
 ]
 
 [[package]]
