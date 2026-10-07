@@ -337,6 +337,7 @@ struct BodyEmitter<'a, 'report> {
 enum RegionExit {
     Return,
     Yield,
+    Continue,
 }
 
 impl BodyEmitter<'_, '_> {
@@ -416,16 +417,16 @@ impl BodyEmitter<'_, '_> {
                     }
                 }
                 Statement::Break(stop) => {
-                    return Err(Error::Unsupported {
-                        span: stop.span(),
-                        construct: "break outside emitted loop regions",
-                    });
+                    if stop.value().is_some() {
+                        return Err(Error::Unsupported {
+                            span: stop.span(),
+                            construct: "loop break value",
+                        });
+                    }
+                    terminator = Some(hir::Terminator::Break(None));
                 }
-                Statement::Continue(next) => {
-                    return Err(Error::Unsupported {
-                        span: next.span(),
-                        construct: "continue outside emitted loop regions",
-                    });
+                Statement::Continue(_) => {
+                    terminator = Some(hir::Terminator::Continue);
                 }
                 Statement::ModuleImport(import) => {
                     return Err(Error::Unsupported {
@@ -448,6 +449,7 @@ impl BodyEmitter<'_, '_> {
                 };
                 hir::Terminator::Yield(value)
             }
+            (None, RegionExit::Continue) => hir::Terminator::Continue,
         };
         Ok(hir::Region {
             nodes: std::mem::take(&mut self.nodes),
@@ -586,6 +588,9 @@ impl BodyEmitter<'_, '_> {
             Expr::Conditional(conditional) => {
                 return self.emit_conditional(conditional, id, ty);
             }
+            Expr::WhileLoop(loop_expression) => {
+                return self.emit_while(loop_expression, id, ty);
+            }
             _ => {
                 return Err(Error::Unsupported {
                     span: expression.span(),
@@ -595,6 +600,38 @@ impl BodyEmitter<'_, '_> {
         };
         let value = self.push(ty, kind, expression.span());
         self.values.insert(id, value);
+        Ok(value)
+    }
+
+    fn emit_while(
+        &mut self,
+        loop_expression: compose_syntax::ast::WhileLoop<'_>,
+        expression: ExprId,
+        result: TypeId,
+    ) -> Result<NodeId, Error> {
+        let loop_region = self.isolated(|emitter| {
+            let condition = emitter.emit_expr(loop_expression.condition().expr())?;
+            let then_region = emitter.emit_loop_block(loop_expression.body())?;
+            let else_region = emitter.emit_break_region(loop_expression.span())?;
+            let never = emitter.types.lower(&compose_types::Type::Never)?;
+            emitter.push(
+                never,
+                hir::NodeKind::If {
+                    condition,
+                    then_region,
+                    else_region,
+                },
+                loop_expression.span(),
+            );
+            Ok(hir::Region {
+                nodes: std::mem::take(&mut emitter.nodes),
+                terminator: hir::Terminator::Unreachable,
+                source: Some(source(emitter.sources, loop_expression.span())),
+            })
+        })?;
+        let body = self.add_region(loop_region);
+        let value = self.push(result, hir::NodeKind::Loop { body }, loop_expression.span());
+        self.values.insert(expression, value);
         Ok(value)
     }
 
@@ -704,6 +741,21 @@ impl BodyEmitter<'_, '_> {
     fn emit_value_block(&mut self, block: CodeBlock<'_>) -> Result<RegionId, Error> {
         let region =
             self.isolated(|emitter| emitter.emit_block(block.to_untyped(), RegionExit::Yield))?;
+        Ok(self.add_region(region))
+    }
+
+    fn emit_loop_block(&mut self, block: CodeBlock<'_>) -> Result<RegionId, Error> {
+        let region =
+            self.isolated(|emitter| emitter.emit_block(block.to_untyped(), RegionExit::Continue))?;
+        Ok(self.add_region(region))
+    }
+
+    fn emit_break_region(&mut self, span: Span) -> Result<RegionId, Error> {
+        let region = hir::Region {
+            nodes: vec![],
+            terminator: hir::Terminator::Break(None),
+            source: Some(source(self.sources, span)),
+        };
         Ok(self.add_region(region))
     }
 

@@ -877,8 +877,20 @@ fn verify_hir_node(
                 )?;
             }
         }
-        hir::NodeKind::Loop { body } if body.index() >= function.regions.len() => {
-            return Err(Error::new(path, "loop region is out of range"));
+        hir::NodeKind::Loop { body } => {
+            let Some(body) = function.regions.get(body.index()) else {
+                return Err(Error::new(path, "loop region is out of range"));
+            };
+            if matches!(body.terminator, hir::Terminator::Yield(_)) {
+                return Err(Error::new(path, "loop body yields to its parent region"));
+            }
+            require_kind(
+                &program.types,
+                node.ty,
+                &crate::TypeKind::Unit,
+                path,
+                "loop result",
+            )?;
         }
         hir::NodeKind::Closure { function, captures } => {
             let Some(callee) = program.functions.get(function.index()) else {
@@ -901,7 +913,6 @@ fn verify_hir_node(
             };
             require_kind(&program.types, node.ty, &expected, path, "closure result")?;
         }
-        hir::NodeKind::Loop { .. } => {}
     }
     Ok(())
 }

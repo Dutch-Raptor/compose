@@ -694,3 +694,39 @@ fn emits_conditionals_and_short_circuit_operands_as_owned_regions() {
             .any(|node| matches!(node.kind, hir::NodeKind::Call { .. }))
     }));
 }
+
+#[test]
+fn emits_while_conditions_and_loop_control_as_structured_regions() {
+    let world = compose_test_support::TestWorld::builder()
+        .entrypoint(
+            "main.cmps",
+            "fn main() { let mut running = true; while (running) { if (running) { running = false; continue; } else { break; } } }",
+        )
+        .build()
+        .unwrap();
+    let checked = compose_types::check_checked_program(&world, world.graph.clone())
+        .unwrap()
+        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+
+    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    verify_hir(&program).unwrap();
+    let function = &program.functions[0];
+    assert!(function.regions.iter().any(|region| {
+        region
+            .nodes
+            .iter()
+            .any(|node| matches!(node.kind, hir::NodeKind::Loop { .. }))
+    }));
+    assert!(
+        function
+            .regions
+            .iter()
+            .any(|region| matches!(region.terminator, hir::Terminator::Break(None)))
+    );
+    assert!(
+        function
+            .regions
+            .iter()
+            .any(|region| matches!(region.terminator, hir::Terminator::Continue))
+    );
+}
