@@ -807,7 +807,7 @@ impl Document {
                                 ) if owner == selected => true,
                                 _ => false,
                             };
-                            interface.then_some(evidence.implementation).flatten()
+                            interface.then(|| evidence.implementation()).flatten()
                         })?;
                         Some((use_range.len(), implementation))
                     })

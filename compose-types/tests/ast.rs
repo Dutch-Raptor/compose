@@ -1,7 +1,7 @@
 use compose_library::diag::{FileError, FileResult};
 use compose_library::{Library, World};
 use compose_syntax::{FileId, Source};
-use compose_types::{NormalizedArgument, PlaceCapability, Type, check_file};
+use compose_types::{EvidenceSource, NormalizedArgument, PlaceCapability, Type, check_file};
 use std::io::{Read, Write};
 
 struct TestWorld {
@@ -279,6 +279,47 @@ fn source_interface_witnesses_and_coercions() {
         assert!(!check(source).is_valid(), "accepted {source}");
     }
     assert_valid("let packed: Vec<Display> = [1, true, \"text\"]; println(packed);");
+}
+
+#[test]
+fn evidence_retains_bound_slots_and_nested_implementation_requirements() {
+    let report = check(
+        "interface Named { fn name(self) -> String; } class Wrapper<T> { value: T } impl<T> Named for Wrapper<T> where T: Display { fn name(self) -> String { self.value.display() } } let named: Named = Wrapper { value: 1 };",
+    );
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+    assert!(
+        report
+            .expressions
+            .bodies
+            .values()
+            .flat_map(|body| body.evidence.values())
+            .flatten()
+            .any(|evidence| matches!(
+                &evidence.source,
+                EvidenceSource::Implementation { arguments, .. }
+                    if matches!(
+                        arguments.as_slice(),
+                        [compose_types::CheckedEvidence {
+                            source: EvidenceSource::Implementation { .. },
+                            ..
+                        }]
+                    )
+            ))
+    );
+
+    let report = check(
+        "fn text<T>(value: T) -> String where T: Display { value.display() } let result = text(1);",
+    );
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+    assert!(
+        report
+            .expressions
+            .bodies
+            .values()
+            .flat_map(|body| body.evidence.values())
+            .flatten()
+            .any(|evidence| matches!(evidence.source, EvidenceSource::Bound { index: 0 }))
+    );
 }
 
 #[test]

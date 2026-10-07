@@ -71,8 +71,55 @@ pub struct CheckedEvidence {
     pub interface: Type,
     /// Dispatch capability guaranteed by the proof.
     pub mode: compose_typeinfo::EvidenceMode,
-    /// Selected source implementation index, if evidence came from one.
-    pub implementation: Option<usize>,
+    /// Origin of the witness and every nested requirement needed to construct it.
+    pub source: EvidenceSource,
+}
+
+impl CheckedEvidence {
+    /// Returns the outer selected implementation, if this proof uses one.
+    #[must_use]
+    pub const fn implementation(&self) -> Option<usize> {
+        match &self.source {
+            EvidenceSource::Implementation { index, .. } => Some(*index),
+            EvidenceSource::ExistingValue | EvidenceSource::Bound { .. } => None,
+        }
+    }
+}
+
+/// Checked source from which lowering obtains an implementation witness.
+#[derive(Debug, Clone)]
+pub enum EvidenceSource {
+    /// The value already carries the requested existential witness.
+    ExistingValue,
+    /// A generic declaration supplies the witness through this bound slot.
+    Bound { index: usize },
+    /// A coherent implementation supplies the witness after its requirements.
+    Implementation {
+        /// Index into the checked file's implementation table.
+        index: usize,
+        /// Proofs for the implementation's declared bounds, in declaration order.
+        arguments: Vec<CheckedEvidence>,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct Witness {
+    target: Ty,
+    interface: Ty,
+    mode: compose_typeinfo::EvidenceMode,
+    source: WitnessSource,
+}
+
+#[derive(Clone, Debug)]
+enum WitnessSource {
+    ExistingValue,
+    Bound {
+        index: usize,
+    },
+    Implementation {
+        index: usize,
+        arguments: Vec<Witness>,
+    },
 }
 
 impl TypingResult {
@@ -322,20 +369,31 @@ impl TypeResolver {
         interface: &Ty,
         mode: compose_typeinfo::EvidenceMode,
         active: &mut Vec<(Ty, Ty, compose_typeinfo::EvidenceMode)>,
-    ) -> Result<usize, compose_typeinfo::EvidenceFailure> {
+    ) -> Result<Witness, compose_typeinfo::EvidenceFailure> {
         if active.len() >= 64 {
             return Err(compose_typeinfo::EvidenceFailure::Exhausted);
         }
         let actual = self.normalized(actual);
         let interface = self.normalized(interface);
-        if (mode == compose_typeinfo::EvidenceMode::Dynamic && actual == interface)
-            || self.bounds.iter().any(|(ty, i, available)| {
-                self.normalized(i) == interface
-                    && self.normalized(ty) == actual
-                    && (mode == compose_typeinfo::EvidenceMode::Dynamic || *available == mode)
-            })
-        {
-            return Ok(usize::MAX);
+        if mode == compose_typeinfo::EvidenceMode::Dynamic && actual == interface {
+            return Ok(Witness {
+                target: actual,
+                interface,
+                mode,
+                source: WitnessSource::ExistingValue,
+            });
+        }
+        if let Some(index) = self.bounds.iter().position(|(ty, i, available)| {
+            self.normalized(i) == interface
+                && self.normalized(ty) == actual
+                && (mode == compose_typeinfo::EvidenceMode::Dynamic || *available == mode)
+        }) {
+            return Ok(Witness {
+                target: actual,
+                interface,
+                mode,
+                source: WitnessSource::Bound { index },
+            });
         }
         let goal = (actual.clone(), interface.clone(), mode);
         if active.contains(&goal) {
@@ -376,28 +434,56 @@ impl TypeResolver {
                     other => other,
                 }
             }
-            let mut valid = true;
+            let mut arguments = Vec::with_capacity(implementation.bounds.len());
             for (ty, i, mode) in &implementation.bounds {
-                if let Err(reason) = self.witness(
+                match self.witness(
                     &substitute(instantiate(ty), &substitutions),
                     &substitute(instantiate(i), &substitutions),
                     *mode,
                     active,
                 ) {
-                    valid = false;
-                    if reason != compose_typeinfo::EvidenceFailure::Missing {
-                        failure = reason;
+                    Ok(argument) => arguments.push(argument),
+                    Err(reason) => {
+                        arguments.clear();
+                        if reason != compose_typeinfo::EvidenceFailure::Missing {
+                            failure = reason;
+                        }
+                        break;
                     }
-                    break;
                 }
             }
-            if valid {
+            if arguments.len() == implementation.bounds.len() {
                 active.pop();
-                return Ok(index);
+                return Ok(Witness {
+                    target: actual,
+                    interface,
+                    mode,
+                    source: WitnessSource::Implementation { index, arguments },
+                });
             }
         }
         active.pop();
         Err(failure)
+    }
+
+    fn checked_evidence(&self, witness: &Witness) -> CheckedEvidence {
+        let source = match &witness.source {
+            WitnessSource::ExistingValue => EvidenceSource::ExistingValue,
+            WitnessSource::Bound { index } => EvidenceSource::Bound { index: *index },
+            WitnessSource::Implementation { index, arguments } => EvidenceSource::Implementation {
+                index: *index,
+                arguments: arguments
+                    .iter()
+                    .map(|argument| self.checked_evidence(argument))
+                    .collect(),
+            },
+        };
+        CheckedEvidence {
+            target: self.output(&witness.target, None),
+            interface: self.output(&witness.interface, None),
+            mode: witness.mode,
+            source,
+        }
     }
 
     pub(crate) fn supports_interface(
@@ -1449,22 +1535,16 @@ impl TypeResolver {
         for (actual, interface, mode, origin, conversion) in &self.interface_obligations {
             let proof = self.witness(actual, interface, *mode, &mut Vec::new());
             if let Ok(witness) = proof {
-                evidence
-                    .entry(origin.expression)
-                    .or_default()
-                    .push(CheckedEvidence {
-                        target: self.output(actual, None),
-                        interface: self.output(interface, None),
-                        mode: *mode,
-                        implementation: (witness != usize::MAX).then_some(witness),
-                    });
+                let checked = self.checked_evidence(&witness);
+                let implementation = checked.implementation().unwrap_or(usize::MAX);
+                evidence.entry(origin.expression).or_default().push(checked);
                 if *conversion {
                     let Ty::App(name, _) = self.head(interface) else {
                         unreachable!("interface application")
                     };
                     coercions.insert(
                         origin.expression,
-                        (self.output(actual, None), name, witness),
+                        (self.output(actual, None), name, implementation),
                     );
                 }
             } else if self.output(actual, None).unknown_paths(|_| true).is_empty()
