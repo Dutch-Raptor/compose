@@ -1,3 +1,5 @@
+//! Filesystem and terminal-backed [`World`](compose_library::World) for CLI commands.
+
 use compose_library::diag::{FileError, FileResult};
 use compose_library::{Library, World};
 use compose_project::{ModuleGraph, Project, SourceStore};

@@ -1,3 +1,5 @@
+//! Expansion of Rust-to-Compose conversion implementations.
+
 use crate::util::foundations;
 use proc_macro2::TokenStream;
 use quote::quote;

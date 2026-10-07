@@ -1,3 +1,9 @@
+//! User-facing representations of runtime values.
+//!
+//! Implement [`Repr`] when a native value needs access to the VM while producing
+//! its Compose representation. [`separated_list`] formats human-readable lists
+//! used by composite values.
+
 use compose_library::Vm;
 use ecow::EcoString;
 

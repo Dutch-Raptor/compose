@@ -1,3 +1,5 @@
+//! Primitive comparison operations used after equality dispatch is selected.
+
 use crate::diag::StrResult;
 use compose_library::Value;
 use compose_library::diag::bail;

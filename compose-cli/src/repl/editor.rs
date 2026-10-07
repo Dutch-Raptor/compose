@@ -1,3 +1,5 @@
+//! Inline editor integration used to collect one REPL submission.
+
 use compose_editor::crossterm;
 use compose_editor::crossterm::QueueableCommand;
 use compose_editor::crossterm::event::{Event, KeyCode, KeyModifiers};

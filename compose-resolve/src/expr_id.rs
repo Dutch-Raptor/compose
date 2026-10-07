@@ -1,4 +1,8 @@
 //! Dense identities assigned to syntax expressions for downstream table joins.
+//!
+//! Build one [`ExprIdTable`] per analysis snapshot and visit every participating
+//! source before resolution. Resolver, checker, evaluator, and editor tables can
+//! then join facts through [`ExprId`] without retaining AST wrappers.
 
 use compose_syntax::{Span, SyntaxNode};
 use compose_utils::id::IdStore;

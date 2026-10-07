@@ -1,3 +1,5 @@
+//! Revisioned disk sources with optional in-memory editor overlays.
+
 use compose_syntax::{FileId, Source};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

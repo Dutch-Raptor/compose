@@ -5,6 +5,19 @@ not resolve modules or check types. It reparses its output and verifies program
 structure, literal spelling, comment placement, and documentation attachment before
 returning formatted text.
 
+## Library API
+
+Call `format` with source text and an `Options` value. The function returns new
+text and leaves persistence to the caller:
+
+```rust
+use compose_format::{Options, format};
+
+let formatted = format("fn main(){ println(\"hello\"); }", Options::default())?;
+assert!(formatted.contains("fn main()"));
+# Ok::<(), compose_format::Error>(())
+```
+
 ## CLI
 
 ```sh

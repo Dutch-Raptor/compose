@@ -1,4 +1,8 @@
 //! Static declarations share the native functions' macro-generated signatures.
+//!
+//! [`standard_type_info`] builds the checked declaration registry paired with the
+//! default runtime library. Implement [`NativeInterface`] when adding a native
+//! interface whose identity and ownership must be available to both layers.
 use crate::foundations::types::{NativeType, Str, VecValue};
 use compose_macros::interface;
 use compose_typeinfo::semantic::DeclaredType;

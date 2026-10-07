@@ -1,4 +1,9 @@
 //! Allocation of non-zero, monotonically increasing typed identifiers.
+//!
+//! Implement [`crate::id::Id`] for a role-specific wrapper, then use
+//! [`crate::id::IdStore`] to allocate
+//! values within one identity domain. Keep clones out of the same domain because
+//! each clone continues from the same sequence position.
 
 use std::num::NonZeroU64;
 

@@ -83,7 +83,10 @@ impl Lexer<'_> {
 }
 
 impl Lexer<'_> {
-    #[allow(clippy::should_implement_trait)]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "the lossless lexer returns an explicit End token instead of Iterator's Option boundary"
+    )]
     /// Consumes and returns the next token kind and lossless node.
     ///
     /// End of input is represented by `SyntaxKind::End`, not `None`.

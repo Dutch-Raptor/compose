@@ -1,3 +1,5 @@
+//! Ordered match-arm evaluation and guard handling.
+
 use crate::evaluated::Evaluated;
 use crate::expression::pattern::{PatternMatchResult, destructure_into_flow};
 use crate::{Eval, Machine};

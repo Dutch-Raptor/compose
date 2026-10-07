@@ -1,3 +1,9 @@
+//! First-class native and source callable values.
+//!
+//! [`Func`] retains its callable kind, source span, and applied type arguments.
+//! Invoke it through [`Func::call`] with validated
+//! [`Args`] and the active VM.
+
 use crate::diag::{SourceResult, StrResult, bail};
 use crate::foundations::args::Args;
 use crate::vm::Vm;

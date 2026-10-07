@@ -1,10 +1,4 @@
-//! Shared semantic vocabulary for resolution, checking, libraries, and runtimes.
-//!
-//! This lowest semantic layer defines stable declaration identities, nominal
-//! names, phase-parameterized type expressions, callable/type declarations, and
-//! validated registries. It depends on neither syntax nor runtime values. A
-//! consumer selects the variable and error payloads appropriate to its phase;
-//! nominal equality always follows identity rather than spelling.
+#![doc = include_str!("../README.md")]
 pub mod coherence;
 /// Strongly typed identities shared across compiler phases.
 pub mod ids;

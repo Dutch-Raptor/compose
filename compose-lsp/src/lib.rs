@@ -1,4 +1,4 @@
-//! A small, synchronous LSP adapter over Compose's static checker.
+#![doc = include_str!("../README.md")]
 mod analysis;
 mod positions;
 mod workspace;

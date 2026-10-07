@@ -1,4 +1,9 @@
 //! Role-specific wrappers around stable semantic declaration identities.
+//!
+//! Keep [`SymbolId`] at generic lookup boundaries and convert it to [`FunctionId`],
+//! [`FieldId`], or [`TypeParameterId`] only after validating the declaration role.
+//! The wrappers prevent tables for different declaration kinds from being joined
+//! accidentally.
 
 use std::num::NonZeroU64;
 

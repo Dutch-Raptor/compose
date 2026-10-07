@@ -1,3 +1,10 @@
+//! Runtime bindings, lexical scopes, and flow scopes.
+//!
+//! [`Scopes`] manages the active scope stack during evaluation. Use lexical
+//! scopes for bindings that follow block lifetime and flow scopes for temporary
+//! pattern/condition bindings. [`Scope`] also forms the namespace published by
+//! native modules and types.
+
 use crate::diag::{At, IntoSourceDiagnostic, SourceDiagnostic, SourceResult, error, warning};
 use compose_error_codes::{
     E0004_MUTATE_IMMUTABLE_VARIABLE, E0011_UNBOUND_VARIABLE, W0001_USED_UNINITIALIZED_VARIABLE,

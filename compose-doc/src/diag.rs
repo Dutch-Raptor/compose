@@ -1,3 +1,5 @@
+//! Source locations and failures produced while transforming documentation.
+
 use crate::DiagMode;
 use compose_codespan_reporting::term::Config;
 use compose_codespan_reporting::term::termcolor::{Ansi, NoColor, WriteColor};

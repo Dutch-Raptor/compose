@@ -1,4 +1,9 @@
-#![allow(clippy::print_stdout)]
+//! Opt-in, thread-indented tracing used while diagnosing compiler behavior.
+
+#![allow(
+    clippy::print_stdout,
+    reason = "this opt-in tracing facility deliberately writes human-readable events to stdout"
+)]
 use std::cell::RefCell;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

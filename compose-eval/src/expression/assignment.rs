@@ -1,3 +1,5 @@
+//! Evaluation of assignments after resolving their writable target.
+
 use crate::access::Access;
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};

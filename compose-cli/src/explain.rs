@@ -1,3 +1,5 @@
+//! Lookup and terminal presentation for diagnostic-code explanations.
+
 use crate::ExplainArgs;
 use crate::error::CliError;
 use compose_doc::Config;

@@ -1,3 +1,9 @@
+//! Runtime type values and native type metadata.
+//!
+//! [`Type`] represents a type available to Compose code. Native definitions use
+//! [`NativeType`] and [`NativeTypeData`]; source classes carry their own nominal
+//! identity, fields, and member scope.
+
 use super::func::{FuncKind, FuncType};
 use compose_library::Value;
 use compose_library::diag::StrResult;

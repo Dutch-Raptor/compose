@@ -1,3 +1,8 @@
+//! Accumulation of non-fatal runtime diagnostics.
+//!
+//! [`Sink`] keeps warnings and errors separate and lets each consumer take the
+//! accumulated collection without cloning it.
+
 use crate::diag::SourceDiagnostic;
 use ecow::EcoVec;
 use std::fmt::Debug;

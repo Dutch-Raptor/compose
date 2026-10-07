@@ -1,3 +1,5 @@
+//! Input discovery and persistence for the formatting command.
+
 use crate::error::CliError;
 use std::collections::BTreeSet;
 use std::io::{Read, Write};

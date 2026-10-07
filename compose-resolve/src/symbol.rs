@@ -1,4 +1,9 @@
 //! Resolver-owned symbol metadata, canonical aliases, and role-checked views.
+//!
+//! Query [`crate::symbol::SymbolTable`] with a general [`SymbolId`] when the role is unknown, or
+//! use its checked function, field, and type-parameter projections after the
+//! syntax establishes that role. Follow canonical identities when joining aliases
+//! to declaration data.
 
 use crate::ExprId;
 use crate::module::ModuleId;

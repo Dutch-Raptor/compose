@@ -1,4 +1,8 @@
 //! Explicit native interface declarations and complete, atomic callable witnesses.
+//!
+//! Register a native implementation through the corresponding [`Library`] method.
+//! Registration validates every required member before publishing runtime scope
+//! and static metadata, so a failed implementation leaves the library unchanged.
 use crate::diag::bail;
 use crate::foundations::args::Args;
 use crate::foundations::scope::{Binding, Scope};
@@ -306,7 +310,10 @@ mod tests {
     use crate::foundations::type_info::NativeInterface;
 
     #[compose_macros::interface]
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "the trait is compile-time input to the interface macro and is not called by the test"
+    )]
     trait Factory<T> {
         fn make(value: T) -> Self;
     }

@@ -1,4 +1,16 @@
+//! Procedural macros connect Rust definitions to Compose runtime metadata.
+//!
+//! Most users encounter these macros through `compose-library`. Use [`func`] to
+//! expose a Rust function, [`ty`] to define its Compose type mapping, [`interface`]
+//! to describe a native interface, and [`scope`] to collect definitions into a
+//! module scope. Macro arguments declare the Compose-facing contract; invalid
+//! signatures are reported as compile errors at the annotated definition.
+
+// Expansion support is shared across macro branches, so a helper can be unused
+// for one compiled feature set while remaining part of another branch.
 #![allow(unused)]
+// Sibling expansion modules call helpers that are public within this proc-macro
+// crate but intentionally unreachable to downstream crates.
 #![allow(unreachable_pub)]
 mod cast;
 mod func;

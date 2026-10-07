@@ -1,3 +1,9 @@
+//! Rendering contracts and terminal presentation for the inline editor.
+//!
+//! [`crate::renderer::Renderer`] receives immutable [`crate::renderer::RenderData`]
+//! snapshots. Use [`crate::renderer::full`] for a complete Crossterm renderer and
+//! [`crate::renderer::styles`] to customize its header, margin, and footer.
+
 use std::{
     borrow::Cow,
     io::{self, Write},

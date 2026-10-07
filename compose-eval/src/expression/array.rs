@@ -1,3 +1,5 @@
+//! Evaluation of vector literals.
+
 use crate::evaluated::{Evaluated, ValueEvaluatedExtensions};
 use crate::{Eval, Machine};
 use compose_library::Vm;

@@ -1,3 +1,5 @@
+//! Runtime semantics for conditionals, loops, returns, breaks, and continues.
+
 use crate::evaluated::Evaluated;
 use crate::expression::pattern::{PatternContext, PatternMatchResult, destructure_pattern};
 use crate::vm::{FlowEvent, Tracked};

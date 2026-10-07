@@ -1,3 +1,9 @@
+//! Header, margin, and footer contracts for the full renderer.
+//!
+//! Implement [`crate::renderer::styles::Header`], [`crate::renderer::styles::Margin`],
+//! or [`crate::renderer::styles::Footer`] to draw a custom region, or use
+//! [`crate::renderer::styles::NoStyle`] when that region should occupy no space.
+
 use std::io::Write;
 
 use super::RenderData;

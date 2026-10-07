@@ -1,3 +1,5 @@
+//! Runtime representation of Compose's `()` value.
+
 use compose_macros::ty;
 
 #[ty(cast, name = "()")]

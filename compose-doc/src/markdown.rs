@@ -1,3 +1,5 @@
+//! Markdown scanning and Compose code-block transformation.
+
 use crate::block::{BlockHeader, parse_block_header};
 use crate::diag::{At, Error, diagnostics_to_string, line_starts, offset_to_line};
 use crate::realise::{EvalResult, FixtureDefinition};

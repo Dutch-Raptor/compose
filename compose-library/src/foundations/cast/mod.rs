@@ -1,3 +1,9 @@
+//! Conversion contracts between Rust values and [`Value`].
+//!
+//! Native APIs implement or derive [`IntoValue`] for results and [`FromValue`]
+//! for parameters. [`Reflect`] supplies the corresponding Compose type metadata
+//! used by registration macros.
+
 mod into_result;
 mod into_value;
 mod reflect;

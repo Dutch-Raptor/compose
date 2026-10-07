@@ -1,3 +1,5 @@
+//! Lexically scoped block evaluation and tail-value handling.
+
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};
 use compose_library::diag::SourceResult;

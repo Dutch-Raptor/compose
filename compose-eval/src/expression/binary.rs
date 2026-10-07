@@ -1,3 +1,5 @@
+//! Binary operators, including short-circuit control flow.
+
 use crate::Eval;
 use crate::evaluated::{Evaluated, ValueEvaluatedExtensions};
 use crate::vm::Machine;
@@ -99,7 +101,10 @@ trait ShortCircuits {
 
 impl ShortCircuits for BinOp {
     fn short_circuits(&self, val: &Value) -> bool {
-        #[allow(clippy::match_like_matches_macro)]
+        #[allow(
+            clippy::match_like_matches_macro,
+            reason = "the explicit arms make the operator-to-short-circuit-value mapping visible"
+        )]
         match (self, val) {
             (BinOp::And, Value::Bool(false)) => true,
             (BinOp::Or, Value::Bool(true)) => true,

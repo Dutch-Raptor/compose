@@ -1,3 +1,5 @@
+//! Module-graph construction from declarations and source snapshots.
+
 use crate::{Project, SourceStore};
 use compose_syntax::ast::{AstNode, ModuleDecl};
 use compose_syntax::{Source, Span, SyntaxKind, SyntaxNode};
@@ -233,7 +235,10 @@ impl ModuleGraph {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument is one required field of the module node being inserted"
+    )]
     fn push(
         &mut self,
         parent: ModuleId,

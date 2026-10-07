@@ -145,8 +145,7 @@ pub struct Diagnostic<FileId> {
     pub labels: Vec<Label<FileId>>,
     /// Notes that are associated with the primary cause of the diagnostic.
     /// These can include line breaks for improved formatting.
-    // FIXME: Notes could be replaced with a Subdiagnostic::Note without a Label, but that would
-    // change lots of API. Probably deprecate for one version before that.
+    // Notes remain a separate compatibility surface from unlabeled `Subdiagnostic::Note` values.
     pub notes: Vec<String>,
     /// A list of diagnostics that are "attached" to the main diagnostic. They are rendered below
     /// the main diagnostic but still as one "unit". For example, a note with one or more labels

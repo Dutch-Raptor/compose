@@ -127,7 +127,10 @@ pub trait Files<'a> {
     /// [C preprocessor's `#line` macro][line-macro].
     ///
     /// [line-macro]: https://en.cppreference.com/w/c/preprocessor/line
-    #[allow(unused_variables)]
+    #[allow(
+        unused_variables,
+        reason = "the default numbering is file-independent but implementations may use the required file identity"
+    )]
     fn line_number(&'a self, id: Self::FileId, line_index: usize) -> Result<usize, Error> {
         Ok(line_index + 1)
     }

@@ -1,4 +1,8 @@
 //! Lexical and flow scopes, including lookup and frame-stack invariants.
+//!
+//! [`crate::scope::Scope`] records declarations and parent relationships while resolution walks
+//! source. Lexical scopes represent blocks and callable bodies; flow scopes hold
+//! conditionally available bindings whose lifetime is narrower than the block.
 
 use crate::ExprId;
 use crate::module::ModuleId;

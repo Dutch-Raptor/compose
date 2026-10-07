@@ -1,3 +1,5 @@
+//! Custom keywords accepted by the procedural-macro attribute grammar.
+
 syn::custom_keyword!(name);
 syn::custom_keyword!(title);
 syn::custom_keyword!(cast);

@@ -1,3 +1,8 @@
+//! Runtime storage for user-defined class instances.
+//!
+//! [`ClassValue`] retains nominal type metadata and a heap-managed field map.
+//! Cloning a class value preserves the instance's field identity.
+
 use crate::Value;
 use crate::foundations::types::{Map, Type};
 use crate::gc::{Heap, HeapRef, Trace, UntypedRef};

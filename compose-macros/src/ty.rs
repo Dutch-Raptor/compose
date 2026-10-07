@@ -1,3 +1,5 @@
+//! Expansion of Rust types into runtime and static Compose type metadata.
+
 use crate::kw;
 use crate::util::{
     BareType, bail, determine_name_and_title, documentation, foundations, parse_flag, parse_string,
@@ -72,7 +74,10 @@ fn create(ty: &Type, item: Option<&syn::Item>) -> TokenStream {
 
     let attr = match item {
         Some(_) => quote! {
-            #[allow(rustdoc::broken_intra_doc_links)]
+            #[allow(
+                rustdoc::broken_intra_doc_links,
+                reason = "links copied from the annotated item resolve only in the downstream crate"
+            )]
         },
         None => quote! {},
     };

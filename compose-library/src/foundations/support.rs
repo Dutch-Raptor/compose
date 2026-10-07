@@ -1,3 +1,9 @@
+//! Shared invocation helpers for native higher-order functions.
+//!
+//! [`eval_func`] calls a Compose function with one value, while
+//! [`eval_predicate`] additionally enforces a Boolean result and reports the
+//! failure at the callback's source span.
+
 use compose_error_codes::E0012_PREDICATE_MUST_RETURN_BOOLEAN;
 use compose_library::diag::{SourceResult, bail, error};
 use compose_library::foundations::args::Args;

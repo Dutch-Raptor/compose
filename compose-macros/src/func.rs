@@ -1,3 +1,5 @@
+//! Parsing and expansion of native Compose function declarations.
+
 use crate::kw;
 use crate::util::{
     bail, documentation, foundations, has_attr, parse_flag, parse_key_value, parse_string,
@@ -393,7 +395,10 @@ fn create_func_ty(func: &Func) -> Option<TokenStream> {
     let ident = &func.rust_name;
     Some(quote! {
         #[doc(hidden)]
-        #[allow(non_camel_case_types)]
+        #[allow(
+            non_camel_case_types,
+            reason = "the hidden generated type preserves the annotated function's spelling"
+        )]
         pub enum #ident {}
     })
 }

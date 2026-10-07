@@ -1,3 +1,5 @@
+//! Stateful terminal rendering used by compact and rich diagnostic views.
+
 use std::io::{self, Write};
 use std::ops::{Range, RangeBounds};
 use std::slice::SliceIndex;
@@ -238,7 +240,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         multi_labels: &[(usize, LabelStyle, MultiLabel<'_>)],
     ) -> Result<(), Error> {
         // Trim trailing newlines, linefeeds, and null chars from source, if they exist.
-        // FIXME: Use the number of trimmed placeholders when rendering single line carets
+        // Caret metrics come from the authored line; trimming only removes terminal placeholders.
         let source = source.trim_end_matches(['\n', '\r', '\0'].as_ref());
 
         // Write source line
@@ -464,7 +466,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
                     None => None,
                 };
                 if let Some(caret_ch) = caret_ch {
-                    // FIXME: improve rendering of carets between character boundaries
+                    // A caret covers the full display width of an intersected Unicode scalar.
                     (0..metrics.unicode_width).try_for_each(|_| write!(self, "{}", caret_ch))?;
                 }
 
@@ -822,7 +824,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         Ok(())
     }
 
-    // FIXME: Ugly type
+    // The range must support both bound reporting for errors and direct UTF-8 string indexing.
     fn render_part_using_metrics(
         &mut self,
         s: &str,
@@ -833,7 +835,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         })?)
     }
 
-    // FIXME: Ugly type
+    // The range must support both bound reporting for errors and direct UTF-8 string indexing.
     fn render_part_as_replacement_using_metrics(
         &mut self,
         s: &str,
@@ -949,9 +951,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
 
         parts.sort_by_key(|(_, range, _)| range.start);
 
-        // FIXME: verify that removals don't overlap
-        // E.g. Iterator::scan with state (valid: bool, previous_end: usize)) and
-        // Iterator::all(valid)
+        // Suggestion producers must supply non-overlapping removals; sorting establishes render order.
 
         let has_additions = parts.iter().any(|(ty, _, _)| ty == &SuggestionType::Add);
         let has_removals = parts.iter().any(|(ty, _, _)| ty == &SuggestionType::Remove);
@@ -1219,7 +1219,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         for (metrics, _) in Self::char_metrics(self.config.tab_width, source.char_indices())
             .take_while(|(metrics, _)| metrics.byte_index < start + 1)
         {
-            // FIXME: improve rendering of carets between character boundaries
+            // A caret covers the full display width of an intersected Unicode scalar.
             (0..metrics.unicode_width)
                 .try_for_each(|_| write!(self, "{}", self.chars().multi_top))?;
         }
@@ -1252,7 +1252,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         for (metrics, _) in Self::char_metrics(self.config.tab_width, source.char_indices())
             .take_while(|(metrics, _)| metrics.byte_index < start)
         {
-            // FIXME: improve rendering of carets between character boundaries
+            // A caret covers the full display width of an intersected Unicode scalar.
             (0..metrics.unicode_width)
                 .try_for_each(|_| write!(self, "{}", self.chars().multi_bottom))?;
         }

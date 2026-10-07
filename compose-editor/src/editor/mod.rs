@@ -1,4 +1,11 @@
-/// A module that contains keybindings for the editor.
+//! Editable text state and the terminal input loop.
+//!
+//! Construct [`crate::editor::Editor`] with its default renderer or
+//! [`crate::editor::Editor::with_renderer`], optionally preload text with
+//! [`crate::editor::Editor::set_contents`], and finish by calling
+//! [`crate::editor::Editor::read`] with a policy from [`crate::editor::keybindings`].
+
+/// Keyboard input policies for editing and submission.
 pub mod keybindings;
 
 use std::{

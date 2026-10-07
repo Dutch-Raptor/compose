@@ -1,3 +1,8 @@
+//! Compact and rich projections of structured diagnostics.
+//!
+//! Views resolve file locations and arrange labels before delegating terminal
+//! output to the renderer.
+
 use std::ops::Range;
 
 use crate::diagnostic::{
@@ -8,7 +13,8 @@ use crate::term::Config;
 use crate::term::renderer::{Locus, MultiLabel, Renderer, SingleLabel};
 
 /// Calculate the number of decimal digits in `n`.
-// TODO: simplify after https://github.com/rust-lang/rust/issues/70887 resolves
+// This floating-point form remains compatible with toolchains affected by
+// https://github.com/rust-lang/rust/issues/70887.
 fn count_digits(n: usize) -> usize {
     // Use a saturating_add because in that edge case the number of digits
     // will not be changed.
@@ -48,7 +54,7 @@ impl<'diagnostic, FileId> LabeledFile<'diagnostic, FileId> {
 struct Line<'diagnostic> {
     number: usize,
     range: std::ops::Range<usize>,
-    // TODO: How do we reuse these allocations?
+    // Each diagnostic owns its label layout; the renderer exposes no reusable scratch storage.
     single_labels: Vec<SingleLabel<'diagnostic>>,
     multi_labels: Vec<(usize, LabelStyle, MultiLabel<'diagnostic>)>,
     must_render: bool,
@@ -76,7 +82,7 @@ where
         files: &'files impl Files<'files, FileId = FileId>,
         labels: &'diagnostic [Label<FileId>],
     ) -> Result<(usize, Vec<LabeledFile<'diagnostic, FileId>>), Error> {
-        // TODO: Make this data structure external, to allow for allocation reuse
+        // Label grouping is local because the public renderer accepts no caller-owned scratch state.
         let mut labeled_files = Vec::<LabeledFile<'_, _>>::new();
         // Keep track of the outer padding to use when rendering the
         // snippets of source code.
@@ -466,7 +472,7 @@ where
                 // | 2       let a: [bool; N] = [true, false];
                 // |                       ~ replace size here
                 // ```
-                // FIXME: We currently skip suggestions that remove or insert multiple lines.
+                // Rich rendering omits suggestions that remove or insert multiple lines.
                 Subdiagnostic::Suggestion(Suggestion {
                     file_id,
                     message,

@@ -1,3 +1,5 @@
+//! Assertion functions installed in the default global scope.
+
 use crate::diag::bail;
 use crate::foundations::ops::Comparison;
 use compose_library::diag::StrResult;

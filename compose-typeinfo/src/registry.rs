@@ -1,4 +1,9 @@
 //! Validated declarations supplied by a library, independent of runtime backing.
+//!
+//! Add mutually dependent types, functions, and implementations to
+//! [`TypeInfoBuilder`], then call its `finish` operation once. Publish the
+//! resulting [`TypeInfoRegistry`] only after validation succeeds so consumers see
+//! one atomic declaration environment.
 use crate::semantic::DeclaredType;
 use crate::{
     CallableSignature, DefinitionKind, Receiver, TypeDefinition, TypeName, TypeParameterId,

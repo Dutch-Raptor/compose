@@ -1,3 +1,8 @@
+//! Interactive evaluation loop and persistent session state.
+//!
+//! One machine survives across submissions so bindings and heap values remain
+//! available until the session ends.
+
 use crate::error::CliError;
 use crate::repl::editor::{EditorFooter, EditorGutter, EditorHistory, EditorReader, print_input};
 use crate::world::SystemWorld;

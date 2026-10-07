@@ -1,3 +1,9 @@
+//! The tagged runtime value passed between the evaluator and native functions.
+//!
+//! [`Value`] covers primitives, callables, modules, classes, collections, and
+//! existential interface packages. Use [`crate::foundations::cast`] at native
+//! API boundaries instead of matching variants when a typed conversion exists.
+
 use crate::diag::{At, SourceResult, Spanned};
 use compose_library::Vm;
 use compose_library::diag::{StrResult, bail, error};

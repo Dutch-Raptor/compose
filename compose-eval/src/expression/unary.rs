@@ -1,3 +1,5 @@
+//! Unary operators and mutation-sensitive prefix/postfix access.
+
 use crate::access::Access;
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};

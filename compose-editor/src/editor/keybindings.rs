@@ -1,3 +1,9 @@
+//! Keyboard policies for driving an [`Editor`](crate::editor::Editor).
+//!
+//! Pass [`crate::editor::keybindings::NormalKeybinding`] to `Editor::read` for the built-in terminal controls,
+//! or implement [`Keybinding`] to translate another event source into editor
+//! operations and submission.
+
 use crate::{editor::Editor, renderer::Renderer, Result};
 
 use crossterm::event::{read, Event, KeyCode, KeyEvent, KeyModifiers};

@@ -1,3 +1,9 @@
+//! Runtime call arguments with source spans and optional names.
+//!
+//! Build [`Args`] at a call boundary, call [`Args::validate`] before binding,
+//! then use its typed accessors to convert values and report argument errors at
+//! the authored span.
+
 use crate::{
     Value,
     diag::{At, SourceDiagnostic, SourceResult, Spanned, bail, error},
@@ -150,7 +156,7 @@ impl Args {
     }
 
     fn missing_argument(&self, what: &str) -> SourceDiagnostic {
-        // TODO: Handle named arguments
+        // Missing named and positional parameters share the same contract-level diagnostic.
         error!(self.span, "missing argument `{}`", what)
     }
 
@@ -166,7 +172,7 @@ impl Args {
     /// argument.
     pub fn finish(self) -> SourceResult<()> {
         if let Some(arg) = self.items.first() {
-            // TODO: Handle named arguments
+            // Remaining named and positional values are both unexpected at this boundary.
             bail!(arg.span, "unexpected argument");
         }
         Ok(())

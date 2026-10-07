@@ -1,3 +1,9 @@
+//! Runtime iterator values and standard lazy iterator combinators.
+//!
+//! [`IterValue`] is the Compose-facing, heap-managed iterator. Constructors and
+//! combinators in this module adapt ranges, strings, vectors, and callbacks to
+//! the common [`Iter`] representation.
+
 use compose_library::diag::{SourceResult, bail, error};
 use compose_library::vm::Vm;
 use compose_macros::{func, scope, ty};

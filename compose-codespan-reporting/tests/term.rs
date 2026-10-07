@@ -1,4 +1,7 @@
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "the shared import set supports test cases selected by individual fixture modules"
+)]
 use compose_codespan_reporting::{
     diagnostic::{
         Diagnostic, Label, Severity, SpannedNote, Subdiagnostic, Suggestion, SuggestionPart,

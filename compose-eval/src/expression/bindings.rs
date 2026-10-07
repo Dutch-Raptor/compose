@@ -1,3 +1,5 @@
+//! Runtime creation and initialization of local bindings.
+
 use crate::Eval;
 use crate::evaluated::Evaluated;
 use crate::expression::pattern;

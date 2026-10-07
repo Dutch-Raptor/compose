@@ -1,4 +1,9 @@
 //! Nominal names whose identity is distinct from their display spelling.
+//!
+//! Allocate a [`TypeName`] once for each declaration and clone it for every
+//! reference. Use [`Name::source`] for resolver-owned declarations and
+//! [`Name::std`] for stable library exports; equal display text does not make two
+//! independently allocated source types equal.
 
 use crate::SymbolId;
 use ecow::EcoString;

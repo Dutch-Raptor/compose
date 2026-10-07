@@ -1,3 +1,10 @@
+//! Structured diagnostics and rendering for Compose source files.
+//!
+//! Producers build [`SourceDiagnostic`] values and return them through
+//! [`SourceResult`] or [`FileResult`]. Front ends use [`write_diagnostics`] or
+//! [`write_diagnostics_to_string`] to present errors and warnings against a
+//! [`World`].
+
 pub use compose_codespan_reporting;
 use compose_codespan_reporting::term::termcolor::{Ansi, NoColor, WriteColor};
 use compose_codespan_reporting::{diagnostic, term};

@@ -1,3 +1,8 @@
+//! Rendering styles, characters, dimensions, and display modes.
+//!
+//! Pass [`Config`] to [`emit`](crate::term::emit) to customize terminal output
+//! without changing the structured diagnostic.
+
 use termcolor::{Color, ColorSpec};
 
 use crate::diagnostic::{LabelStyle, Severity};

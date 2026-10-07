@@ -1,3 +1,5 @@
+//! Verified guide to Compose pattern matching and destructuring.
+
 use compose_doc_macros::compose_doc;
 
 compose_doc! {

@@ -1,4 +1,9 @@
 //! Source-based resolution with explicit preceding-stage expectations.
+//!
+//! Call [`crate::fixture::resolve_fixture`] with a shared
+//! [`compose_test_support::TestWorld`] and an
+//! [`compose_test_support::AnalysisContract`]. Inspect `ResolvedFixture::reached`
+//! before using its partial report, especially in parser- or resolver-recovery tests.
 use crate::{ExprIdTable, NameResolver, ResolutionResult};
 use compose_library::diag::SourceDiagnostic;
 use compose_test_support::{AnalysisContract, Stage, TestWorld};

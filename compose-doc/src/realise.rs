@@ -1,3 +1,5 @@
+//! Execution and rendering of one parsed Compose documentation block.
+
 use crate::block::BlockHeader;
 use compose_eval::test::{TestWorld, analyse_fixture, body, module};
 use compose_library::diag::SourceDiagnostic;

@@ -1,3 +1,5 @@
+//! Evaluation of statements and declaration forms.
+
 use crate::evaluated::Evaluated;
 use crate::vm::FlowEvent;
 use crate::{Eval, Machine, eval_source};

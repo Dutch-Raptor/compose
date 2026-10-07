@@ -1,3 +1,5 @@
+//! Verified guide chapters for bindings, scopes, functions, and closures.
+
 use compose_doc_macros::compose_doc;
 
 compose_doc!(

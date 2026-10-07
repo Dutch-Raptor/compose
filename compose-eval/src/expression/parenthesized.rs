@@ -1,3 +1,5 @@
+//! Transparent evaluation of parenthesized expressions.
+
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};
 use compose_library::diag::SourceResult;

@@ -59,7 +59,6 @@ fxhash = "0.2.1"
 [workspace.lints.rust]
 unused_must_use = "deny"
 unreachable_pub = "deny"
-#missing_docs = "deny" // enable this later for a full docs pass
 rust_2018_idioms = { level = "warn", priority = 1 }
 future_incompatible = { level = "warn", priority = -1 }
 

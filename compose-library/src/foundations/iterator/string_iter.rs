@@ -1,3 +1,5 @@
+//! Character iteration over Compose strings.
+
 use compose_library::Value;
 use compose_library::diag::SourceResult;
 use compose_library::foundations::cast::IntoValue;

@@ -1,3 +1,5 @@
+//! CST-to-document layout rules for Compose syntax.
+
 use crate::document::Doc;
 use compose_syntax::{SyntaxKind as K, SyntaxNode};
 

@@ -1,3 +1,5 @@
+//! Callable selection, argument evaluation, and invocation.
+
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};
 use compose_library::Value;

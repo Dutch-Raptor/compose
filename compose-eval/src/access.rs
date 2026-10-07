@@ -1,3 +1,5 @@
+//! Runtime read and write access to resolved assignment targets.
+
 use crate::Eval;
 use crate::vm::Machine;
 use compose_library::Value;

@@ -1,3 +1,9 @@
+//! Native functions installed in the default global scope.
+//!
+//! The module supplies output, panic, and assertion behavior. Applications add
+//! host-specific functions to their [`Library`](crate::Library) rather than
+//! modifying this standard set.
+
 use crate::Value;
 use crate::diag::At;
 use compose_macros::func;

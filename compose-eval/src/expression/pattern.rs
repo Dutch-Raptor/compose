@@ -1,3 +1,5 @@
+//! Pattern matching and binding for declarations, loops, and match arms.
+
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};
 use compose_error_codes::{
@@ -367,7 +369,10 @@ fn destructure_array(
     Ok(PatternMatchResult::Matched)
 }
 
-#[allow(unused)]
+#[allow(
+    unused,
+    reason = "map destructuring is implemented for the runtime path but rejected by the current static checker"
+)]
 fn destructure_map(
     vm: &mut Machine,
     destruct: ast::Destructuring,

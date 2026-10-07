@@ -1,3 +1,5 @@
+//! Formatter option discovery from package manifests and explicit paths.
+
 use crate::{Error, Options};
 use std::path::{Path, PathBuf};
 

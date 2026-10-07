@@ -1,3 +1,11 @@
+//! End-to-end fixtures for checking and evaluating authored Compose source.
+//!
+//! Build a [`TestWorld`] with [`body`] for expression-oriented snippets or
+//! [`module`] for complete module source, then call [`eval_fixture`] with an
+//! [`AnalysisContract`] that states the expected pipeline stage and recovery
+//! behavior. [`TestResult`] provides assertions and authored-coordinate
+//! diagnostics.
+
 use crate::Machine;
 use compose_error_codes::ErrorCode;
 use compose_library::Value;
@@ -157,13 +165,19 @@ impl TestResult {
     }
 
     /// Clones all captured warnings.
-    #[allow(unused)]
+    #[allow(
+        unused,
+        reason = "the public fixture assertion surface is consumed selectively by downstream tests"
+    )]
     pub fn get_warnings(&self) -> EcoVec<SourceDiagnostic> {
         self.warnings.clone()
     }
 
     /// Clones all captured errors, returning an empty vector on success.
-    #[allow(unused)]
+    #[allow(
+        unused,
+        reason = "the public fixture assertion surface is consumed selectively by downstream tests"
+    )]
     pub fn get_errors(&self) -> EcoVec<SourceDiagnostic> {
         match &self.value {
             Ok(_) => eco_vec!(),

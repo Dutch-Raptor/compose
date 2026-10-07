@@ -1,7 +1,12 @@
+//! Errors returned by CLI command dispatch.
+
 use compose_library::diag::{EcoString, FileError};
 
 #[derive(Debug)]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "variants cover optional interactive and file command paths that are not present in every build"
+)]
 pub enum CliError {
     Editor(EcoString),
     Io(std::io::Error),

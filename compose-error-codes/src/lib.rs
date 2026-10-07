@@ -1,3 +1,10 @@
+//! Generated catalog of stable Compose diagnostic codes.
+//!
+//! Each generated constant names an [`ErrorCode`] containing the published code,
+//! symbolic name, and Markdown explanation. Diagnostic producers attach these
+//! values to errors; the CLI and documentation tooling use the same catalog to
+//! render `compose explain CODE` output.
+
 use std::fmt::Debug;
 
 include!(concat!(env!("OUT_DIR"), "/Error_Codes"));

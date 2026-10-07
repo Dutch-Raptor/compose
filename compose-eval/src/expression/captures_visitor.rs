@@ -1,3 +1,5 @@
+//! Discovery of enclosing bindings captured by source closures.
+
 use compose_library::foundations::scope::{Binding, Scope, Scopes};
 use compose_library::{Library, Value};
 use compose_syntax::ast::{Arg, AstNode, Expr, Ident, ParamKind, Statement};

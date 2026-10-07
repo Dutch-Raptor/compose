@@ -1,4 +1,7 @@
 //! Parsing assertions and tree renderers for syntax tests.
+//!
+//! Use [`assert_parse_tree`] for snapshot-style grammar tests and
+//! [`assert_tokens`] when token boundaries or trivia are the behavior under test.
 
 use crate::file::FileId;
 use crate::kind::SyntaxKind;
@@ -53,7 +56,10 @@ macro_rules! assert_ast {
 
     // Top level binding: Type as var { ... }
     (@top $tester:ident, $var:ident as $ty:ty { $($inner:tt)* } $($rest:tt)*) => {
-        #[allow(unused)]
+        #[allow(
+            unused,
+            reason = "some macro invocations need AstNode for casting while others bind an already concrete node"
+        )]
         use $crate::ast::AstNode;
         $tester.skip_whitespace();
         let idx = $tester.pos;

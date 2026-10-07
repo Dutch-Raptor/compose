@@ -1,3 +1,8 @@
+//! Owned Compose strings and their standard methods.
+//!
+//! [`Str`] wraps an economical immutable string representation and converts to
+//! a character iterator through the active VM when Compose code calls `chars`.
+
 use compose_library::foundations::iterator::{Iter, IterValue, StringIterator};
 use compose_library::repr::Repr;
 use compose_library::vm::Vm;

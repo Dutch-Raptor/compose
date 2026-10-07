@@ -1,3 +1,10 @@
+//! Compile-time transformation of Compose examples in Rust documentation.
+//!
+//! [`compose_doc!`] reads an item's Markdown documentation, delegates fenced
+//! Compose examples to `compose-doc`, and emits documentation plus generated
+//! tests. Apply it to an item whose docs should be verified during `cargo test`;
+//! transformation failures become compile errors at that item.
+
 use compose_doc::ErrorHandlingMode;
 use proc_macro::TokenStream as BoundaryStream;
 use quote::quote;
@@ -34,8 +41,11 @@ pub fn compose_doc(input: BoundaryStream) -> BoundaryStream {
     // Attach transformed doc attributes to the item
     let output = quote! {
         #(#doc_lines)*
-        #[allow(non_camel_case_types)]
-        #[allow(non_snake_case)]
+        #[allow(
+            non_camel_case_types,
+            non_snake_case,
+            reason = "documentation item names preserve authored chapter and diagnostic titles"
+        )]
         #item
     };
 

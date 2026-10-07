@@ -1,4 +1,4 @@
-//! Syntax-preserving whole-document formatting, shared by the CLI and LSP.
+#![doc = include_str!("../README.md")]
 mod config;
 mod document;
 mod layout;

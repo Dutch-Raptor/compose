@@ -1,4 +1,8 @@
 //! Shared type structure. The phase parameters keep live inference out of declarations and results.
+//!
+//! Choose the [`TypeExpr`] variable and error payloads for the phase that owns the
+//! value. Declarations use the provided [`crate::semantic::DeclaredType`] alias; inference supplies
+//! live variables, and completed results use an uninhabited variable payload.
 use crate::{TypeName, TypeParameterId};
 use std::fmt;
 

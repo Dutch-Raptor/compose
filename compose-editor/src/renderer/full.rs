@@ -1,3 +1,10 @@
+//! Complete Crossterm renderer for interactive editor sessions.
+//!
+//! Start with [`crate::renderer::full::CrosstermRenderer::default`] or
+//! [`crate::renderer::full::CrosstermRenderer::render_to`],
+//! then configure its header, margin, footer, and maximum height before passing
+//! it to [`Editor::with_renderer`](crate::editor::Editor::with_renderer).
+
 use std::{
     convert::TryInto,
     io::{stdout, Stdout, Write},

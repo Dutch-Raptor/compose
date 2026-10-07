@@ -1,3 +1,5 @@
+//! Policies that decide when heap activity requests a collection.
+
 use compose_library::gc::clean::CleanResult;
 use std::fmt::Debug;
 

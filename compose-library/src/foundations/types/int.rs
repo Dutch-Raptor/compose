@@ -1,3 +1,5 @@
+//! Native mapping and standard methods for Compose integers.
+
 use compose_library::Value;
 use compose_library::bail;
 use compose_library::diag::StrResult;

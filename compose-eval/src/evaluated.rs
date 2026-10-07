@@ -1,3 +1,5 @@
+//! Values produced by evaluation, including non-local control flow.
+
 use crate::Machine;
 use crate::vm::Tracked;
 use compose_library::Value;

@@ -69,7 +69,10 @@ impl WriteColor for ColorBuffer {
     }
 
     fn set_color(&mut self, spec: &ColorSpec) -> io::Result<()> {
-        #![allow(unused_assignments)]
+        #![allow(
+            unused_assignments,
+            reason = "the state assignment is observed by later calls even when this call returns immediately"
+        )]
 
         if self.color == *spec {
             return Ok(());

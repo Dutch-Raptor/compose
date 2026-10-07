@@ -1,3 +1,10 @@
+//! Boundary between Compose and an embedding host.
+//!
+//! Implement [`World`] to supply an entry source, additional files, a
+//! [`Library`], and program I/O. The checker and evaluator keep
+//! the host behind this interface, so filesystem, editor, test, and sandbox
+//! environments can use the same language pipeline.
+
 use crate::Library;
 use crate::diag::FileResult;
 use compose_codespan_reporting::files::Files;

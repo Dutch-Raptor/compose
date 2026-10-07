@@ -1,4 +1,20 @@
 //! Small identity, lifetime, and tracing utilities shared across Compose crates.
+//!
+//! Use [`id`] for strongly typed monotonically allocated identities, [`Static`]
+//! when equality must follow a static value's address, and [`defer`] to run a
+//! mutation when a temporary mutable handle leaves scope. Garbage-collected
+//! runtime types use the re-exported tracing traits and derive support.
+//!
+//! # Example
+//!
+//! ```
+//! let mut value = 0;
+//! {
+//!     let mut value = compose_utils::defer(&mut value, |value| *value += 1);
+//!     *value = 4;
+//! }
+//! assert_eq!(value, 5);
+//! ```
 
 /// Monotonic typed-ID allocation.
 pub mod id;

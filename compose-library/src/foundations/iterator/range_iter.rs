@@ -1,3 +1,5 @@
+//! Iterator state for integer and character ranges.
+
 use crate::diag::SourceResult;
 use compose_library::diag::{StrResult, bail};
 use compose_library::foundations::cast::IntoValue;

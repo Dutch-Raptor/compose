@@ -1,3 +1,9 @@
+//! Heap-managed string-keyed maps.
+//!
+//! [`MapValue`] is the Compose-facing shared handle and [`Map`] is its traced
+//! storage. Construct maps with the active heap so contained values remain
+//! reachable during garbage collection.
+
 use crate::repr::Repr;
 use compose_library::diag::StrResult;
 use compose_library::foundations::cast::IntoValue;

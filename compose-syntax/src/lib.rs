@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "the lossless syntax model retains nodes and helpers for downstream tools beyond the current parser paths"
+)]
 //! Lossless source representation for the Compose static-analysis pipeline.
 //!
 //! This crate turns UTF-8 source into a recovery-capable concrete syntax tree,
@@ -6,6 +9,15 @@
 //! diagnostics, and source edits. Resolution and type checking consume these
 //! trees but live in downstream crates; parsing never assigns semantic identity
 //! or assumes that malformed source prevents later analysis.
+//!
+//! # Example
+//!
+//! ```
+//! use compose_syntax::Source;
+//!
+//! let source = Source::from_string("hello.cmps", "fn main() {}");
+//! assert!(source.root_node().errors().is_empty());
+//! ```
 
 /// Typed, read-only views over the lossless syntax tree.
 pub mod ast;

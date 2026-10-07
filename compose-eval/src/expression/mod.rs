@@ -1,3 +1,5 @@
+//! Expression evaluation dispatch and expression-specific implementations.
+
 use crate::Eval;
 use crate::vm::Machine;
 use compose_library::diag::SourceResult;

@@ -1,3 +1,5 @@
+//! Construction of bounded and unbounded runtime ranges.
+
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};
 use compose_library::Value;

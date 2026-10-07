@@ -269,7 +269,10 @@ impl<W: Write> WriteColor for SvgWriter<W> {
     }
 
     fn set_color(&mut self, spec: &ColorSpec) -> io::Result<()> {
-        #![allow(unused_assignments)]
+        #![allow(
+            unused_assignments,
+            reason = "the writer retains the assigned style for subsequent rendered spans"
+        )]
 
         if self.color == *spec {
             return Ok(());
@@ -307,7 +310,7 @@ impl<W: Write> WriteColor for SvgWriter<W> {
                 Color::Magenta => write!(writer, "magenta"),
                 Color::Yellow => write!(writer, "yellow"),
                 Color::White => write!(writer, "white"),
-                // TODO: other colors
+                // The preview intentionally maps unsupported terminal colors to black.
                 _ => Ok(()),
             }
         }

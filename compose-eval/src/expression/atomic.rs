@@ -1,3 +1,5 @@
+//! Evaluation of literals, identifiers, and other atomic expressions.
+
 use crate::Eval;
 use crate::evaluated::{Evaluated, ValueEvaluatedExtensions};
 use crate::vm::Machine;

@@ -1,3 +1,5 @@
+//! Conversion of supported Rust values into runtime [`Value`](compose_library::Value)s.
+
 use compose_library::Value;
 
 pub trait IntoValue {

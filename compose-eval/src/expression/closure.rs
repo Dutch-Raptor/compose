@@ -1,3 +1,5 @@
+//! Closure creation and invocation with captured binding snapshots.
+
 use crate::evaluated::{Evaluated, ValueEvaluatedExtensions};
 use crate::expression::captures_visitor::CapturesVisitor;
 use crate::expression::pattern::{PatternContext, PatternMatchResult, destructure_pattern};

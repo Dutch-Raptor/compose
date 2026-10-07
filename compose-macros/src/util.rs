@@ -1,3 +1,5 @@
+//! Shared parsing, validation, and token-generation helpers for macros.
+
 use syn::{Attribute, Result};
 
 /// Return an error at the given item.
@@ -77,7 +79,10 @@ pub fn determine_name_and_title(
 }
 
 /// Shorthand for `::compose_library::foundations`.
-#[allow(non_camel_case_types)]
+#[allow(
+    non_camel_case_types,
+    reason = "the token shorthand intentionally renders the lowercase Rust path segment `foundations`"
+)]
 pub struct foundations;
 
 impl quote::ToTokens for foundations {
@@ -162,7 +167,10 @@ impl<T: Parse> Parse for Array<T> {
 }
 
 /// Parse a bare `type Name;` item.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the shared parser accepts bare type declarations for macro branches that are not emitted in every build"
+)]
 pub struct BareType {
     pub attrs: Vec<Attribute>,
     pub type_token: Token![type],

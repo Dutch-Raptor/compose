@@ -1,3 +1,5 @@
+//! Expansion of native types and functions into runtime scopes.
+
 use crate::util::{BareType, bail, foundations};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
@@ -99,7 +101,10 @@ fn rewrite_primitive_base(item: &ItemImpl, ident_ext: &Ident) -> TokenStream {
 
     let self_ty = &item.self_ty;
     quote! {
-        #[allow(non_camel_case_types)]
+        #[allow(
+            non_camel_case_types,
+            reason = "the generated extension trait derives its source type's spelling"
+        )]
         trait #ident_ext {
             #(#sigs)*
         }

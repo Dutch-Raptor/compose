@@ -1,3 +1,5 @@
+//! Mutable evaluation state, calls, scopes, heap storage, and interface dispatch.
+
 mod interfaces;
 mod stack;
 

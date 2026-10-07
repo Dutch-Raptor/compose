@@ -1,3 +1,5 @@
+//! Verified introductory guide to Compose programs and expressions.
+
 use compose_doc_macros::compose_doc;
 
 compose_doc! {

@@ -1,4 +1,8 @@
 //! Resolver-local module namespaces and their stable identities.
+//!
+//! Resolution allocates one [`crate::module::ModuleId`] per namespace and stores the visible
+//! spelling in [`crate::module::Module`]. Other phases use the project graph rather than these
+//! resolver-internal namespace records.
 
 use ecow::EcoString;
 use std::num::NonZeroU64;

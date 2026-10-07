@@ -1,3 +1,9 @@
+//! Explicit shared boxes for state that must outlive one binding.
+//!
+//! [`Boxed`] owns a traced heap handle. Use [`Boxed::new`] to allocate a value,
+//! then access it through the active VM heap; cloning the box preserves shared
+//! identity.
+
 use crate::gc::HeapRef;
 use compose_library::Value;
 use compose_library::gc::{Heap, UntypedRef};

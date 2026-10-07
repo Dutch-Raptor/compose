@@ -1,3 +1,9 @@
+//! Rust representations of the built-in Compose value types.
+//!
+//! Use [`NativeType`] and the registration macros when adding a Rust-backed type.
+//! Collection and reference-like values retain heap handles; primitive wrappers
+//! convert directly through [`crate::foundations::cast`].
+
 pub mod bool;
 pub mod boxed;
 pub mod class;

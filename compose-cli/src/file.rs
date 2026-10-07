@@ -1,3 +1,5 @@
+//! Program discovery, checking, and execution for the file command.
+
 use crate::FileArgs;
 use crate::error::CliError;
 use crate::repl::print_tokens;

@@ -1,3 +1,10 @@
+//! Host operations available to native functions during evaluation.
+//!
+//! [`Vm`] exposes managed allocation, calls, interface dispatch, and the active
+//! [`Engine`]. Native functions accept `&mut dyn Vm`
+//! when they need these services; embedders normally use the evaluator's machine
+//! rather than implementing this trait directly.
+
 use crate::diag::SourceResult;
 use compose_library::Value;
 use compose_library::engine::Engine;
@@ -40,6 +47,9 @@ mod tests {
     use compose_library::Vm;
 
     /// Make sure that Vm is dyn compatible.
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "the function exists solely to make object-safety a compile-time assertion"
+    )]
     fn dyn_compatible(_vm: &mut dyn Vm) {}
 }

@@ -1,3 +1,5 @@
+//! Rust-type reflection into Compose type expressions and parameter metadata.
+
 use crate::repr::separated_list;
 use compose_library::{Value, foundations::types::Type};
 use ecow::{EcoString, eco_format};

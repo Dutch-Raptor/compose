@@ -34,7 +34,11 @@ fn main() {
 /**
 {converted_md}
 */
-#[allow(non_snake_case, dead_code)]
+#[allow(
+    non_snake_case,
+    dead_code,
+    reason = "the generated documentation module preserves the published diagnostic-code title"
+)]
 pub mod {ty_name} {{}}
 
 

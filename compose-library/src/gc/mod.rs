@@ -1,3 +1,10 @@
+//! Traced heap allocation for values shared by the Compose runtime.
+//!
+//! Allocate through [`Heap::alloc`] and retain the returned [`HeapRef`] or
+//! [`UntypedRef`]. Values containing heap references implement [`Trace`]; a
+//! collection keeps only objects reachable from the roots supplied to
+//! [`Heap::clean`].
+
 mod clean;
 mod trigger;
 

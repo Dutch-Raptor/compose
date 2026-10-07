@@ -1,3 +1,5 @@
+//! Evaluation of map literals.
+
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};
 use compose_library::diag::{SourceResult, bail};

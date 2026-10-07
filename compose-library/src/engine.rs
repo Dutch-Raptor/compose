@@ -1,3 +1,8 @@
+//! Shared runtime context for native operations.
+//!
+//! [`Engine`] pairs the active [`World`] with a diagnostic [`Sink`]. Native functions reach source and I/O services
+//! through this context rather than depending on a concrete host.
+
 use compose_library::World;
 use compose_library::sink::Sink;
 use compose_library::world::SyntaxContext;

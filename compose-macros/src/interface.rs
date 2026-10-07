@@ -1,3 +1,5 @@
+//! Expansion of marker traits into native interface metadata.
+
 use crate::kw;
 use crate::util::{determine_name_and_title, foundations, parse_string};
 use proc_macro2::TokenStream;

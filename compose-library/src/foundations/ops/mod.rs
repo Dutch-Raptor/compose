@@ -1,3 +1,9 @@
+//! Primitive runtime operations over [`Value`].
+//!
+//! The evaluator calls these functions after static operator selection. Each
+//! operation either returns a runtime value or a descriptive type/value error;
+//! interface-driven operations live in the evaluator's dispatch path.
+
 mod equality;
 
 use crate::Value;

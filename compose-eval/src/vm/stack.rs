@@ -1,3 +1,5 @@
+//! Call frames and traced runtime state rooted in each frame.
+
 use crate::Machine;
 use compose_library::Library;
 use compose_library::foundations::scope::{Binding, Scopes, VariableAccessError};

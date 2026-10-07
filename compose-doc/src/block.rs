@@ -1,3 +1,5 @@
+//! Parsed fenced blocks and their documentation-testing directives.
+
 use compose_test_support::{AnalysisContract, Stage};
 use std::collections::VecDeque;
 

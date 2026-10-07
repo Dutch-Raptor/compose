@@ -1,3 +1,5 @@
+//! Cursor and rope helpers shared by editor state and renderers.
+
 use ropey::RopeSlice;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

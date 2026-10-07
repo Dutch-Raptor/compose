@@ -1,3 +1,5 @@
+//! Lazy map, filter, take, skip, and related iterator adapters.
+
 use crate::diag::StrResult;
 use compose_library::Value;
 use compose_library::diag::{At, SourceResult, bail};

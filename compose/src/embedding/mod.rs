@@ -226,12 +226,14 @@ fn file(file_path: impl AsRef<Path>) {
     let result = eval(&mut vm);
 
     if let Err(err) = result.value {
-        print_diagnostics(&world, &err, &result.warnings, false).expect("failed to print diagnostics");
+        print_diagnostics(&world, &err, &result.warnings, false)
+            .expect("failed to print diagnostics");
         exit(1);
     }
 
     // print warnings
-    print_diagnostics(&world, &[], &result.warnings, false).expect("failed to print diagnostics");
+    print_diagnostics(&world, &[], &result.warnings, false)
+        .expect("failed to print diagnostics");
 }
 ```
 */

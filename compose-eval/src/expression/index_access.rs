@@ -1,3 +1,5 @@
+//! Indexed reads and indexed assignment targets.
+
 use crate::evaluated::Evaluated;
 use crate::vm::Tracked;
 use crate::{Eval, Machine};

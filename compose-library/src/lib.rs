@@ -1,3 +1,24 @@
+//! Runtime services and native-library definitions used to host Compose programs.
+//!
+//! [`Library`] owns the values and checked declarations available to a program.
+//! [`World`] supplies sources and I/O, while [`Vm`] is the interface native
+//! functions use to allocate values and call Compose code. Embedders normally
+//! implement `World`, start with [`Library::default`], and pass both to the static
+//! checker or evaluator rather than using the lower-level modules directly.
+//!
+//! The [`foundations`] module defines built-in values and functions, [`gc`] owns
+//! managed allocation, and [`diag`] provides diagnostics suitable for CLI or
+//! editor presentation.
+//!
+//! # Example
+//!
+//! ```
+//! use compose_library::Library;
+//!
+//! let library = Library::default();
+//! assert!(library.type_info.types().next().is_some());
+//! ```
+
 // Workaround to refer to self as compose_library instead of crate. Needed for some macros
 extern crate self as compose_library;
 pub mod diag;

@@ -1,3 +1,5 @@
+//! Mark-and-sweep traversal over traced heap roots.
+
 use compose_library::gc::trigger::GcEvent;
 use compose_library::gc::{Heap, Trace};
 use slotmap::SecondaryMap;

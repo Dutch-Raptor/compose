@@ -1,3 +1,5 @@
+//! Runtime lookup for resolved module and associated paths.
+
 use crate::evaluated::Evaluated;
 use crate::{Eval, Machine};
 use compose_library::Value;

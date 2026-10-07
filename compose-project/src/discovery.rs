@@ -1,3 +1,5 @@
+//! Package-boundary discovery and executable target enumeration.
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

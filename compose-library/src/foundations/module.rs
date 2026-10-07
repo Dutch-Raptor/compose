@@ -1,3 +1,10 @@
+//! Runtime modules and member lookup.
+//!
+//! [`Module`] associates a name and optional source file with a shared
+//! [`Scope`]. Hosts use in-memory modules for
+//! native libraries; evaluated source modules retain their file identity for
+//! diagnostics and visibility checks.
+
 use compose_library::Value;
 use compose_library::diag::{SourceResult, bail, error};
 use compose_library::foundations::scope::{Scope, Visibility};

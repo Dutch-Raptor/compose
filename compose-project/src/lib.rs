@@ -1,5 +1,26 @@
-//! Project discovery and source loading shared by compiler and editor consumers.
-//! No operation in this crate evaluates Compose code.
+//! Project discovery, source snapshots, and module graphs for Compose tooling.
+//!
+//! Begin with [`Project`] to discover a package or direct-file target. Load its
+//! sources through [`SourceStore`], then retain the resulting [`ModuleGraph`] as
+//! the common input to resolution, checking, evaluation, and editor features.
+//! [`SourceSnapshot`] lets an editor overlay unsaved text without changing the
+//! filesystem. This crate discovers and loads programs but never evaluates them.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use compose_project::{ModuleGraph, Project, SourceStore};
+//! use std::path::Path;
+//!
+//! # fn load() -> std::io::Result<()> {
+//! let entry = Path::new("main.cmps");
+//! let project = Project::for_entry(entry)?;
+//! let mut sources = SourceStore::default();
+//! let graph = ModuleGraph::build(&project, &mut sources, entry)?;
+//! assert_eq!(graph.modules[0].name, "root");
+//! # Ok(())
+//! # }
+//! ```
 
 mod discovery;
 mod graph;

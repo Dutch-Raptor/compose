@@ -1,3 +1,9 @@
+//! Heap-managed ordered vectors.
+//!
+//! [`VecValue`] is the shared Compose-facing handle and [`Vector`] is its traced
+//! storage. The static checker enforces homogeneous element types; runtime
+//! storage therefore contains ordinary [`Value`] entries.
+
 use crate::repr::Repr;
 use compose_library::diag::{At, SourceResult, StrResult};
 use compose_library::foundations::iterator::{Iter, IterValue, VecIter};

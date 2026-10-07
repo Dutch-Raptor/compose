@@ -110,3 +110,8 @@ compose explain E0003
 ```
 
 This gives examples, explanations, and suggested fixes.
+
+## Development
+
+Source comments, API documentation, and workflow terminology follow the
+[source comments and workflow terminology guide](docs/source-comments-and-workflow-terminology.md).

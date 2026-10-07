@@ -1,3 +1,5 @@
+//! Snapshot iteration over heap-managed vectors.
+
 use compose_library::diag::SourceResult;
 use compose_library::foundations::iterator::ValueIterator;
 use compose_library::foundations::types::Vector;

@@ -1,3 +1,5 @@
+//! Conversion of native return values and errors into Compose call results.
+
 use compose_library::Value;
 use compose_library::diag::{At, SourceResult, StrResult};
 use compose_library::foundations::cast::into_value::IntoValue;

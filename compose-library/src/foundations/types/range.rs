@@ -1,3 +1,9 @@
+//! Bounded and unbounded integer or character ranges.
+//!
+//! [`RangeValue`] is the Compose-facing value; convert it to an iterator when a
+//! consumer needs traversal. [`RangeImpl`] records inclusive/exclusive endpoints
+//! without requiring both bounds.
+
 use crate::repr::Repr;
 use compose_library::diag::{StrResult, bail};
 use compose_library::foundations::cast::{FromValue, IntoValue};
