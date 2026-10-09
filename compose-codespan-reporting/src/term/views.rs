@@ -10,7 +10,7 @@ use crate::diagnostic::{
 };
 use crate::files::{Error, Files, Location};
 use crate::term::Config;
-use crate::term::renderer::{Locus, MultiLabel, Renderer, SingleLabel};
+use crate::term::renderer::{Locus, MultiLabel, Renderer, SingleLabel, SourceLine};
 
 /// Calculate the number of decimal digits in `n`.
 // This floating-point form remains compatible with toolchains affected by
@@ -351,12 +351,14 @@ where
             while let Some((line_index, line)) = lines.next() {
                 renderer.render_snippet_source(
                     outer_padding,
-                    line.number,
-                    &source[line.range.clone()],
                     self.diagnostic.severity,
-                    &line.single_labels,
-                    labeled_file.num_multi_labels,
-                    &line.multi_labels,
+                    SourceLine {
+                        number: line.number,
+                        source: &source[line.range.clone()],
+                        single_labels: &line.single_labels,
+                        num_multi_labels: labeled_file.num_multi_labels,
+                        multi_labels: &line.multi_labels,
+                    },
                 )?;
 
                 // Check to see if we need to render any intermediate stuff
@@ -379,12 +381,14 @@ where
 
                             renderer.render_snippet_source(
                                 outer_padding,
-                                files.line_number(file_id, line_index + 1)?,
-                                &source[files.line_range(file_id, line_index + 1)?],
                                 self.diagnostic.severity,
-                                &[],
-                                labeled_file.num_multi_labels,
-                                labels,
+                                SourceLine {
+                                    number: files.line_number(file_id, line_index + 1)?,
+                                    source: &source[files.line_range(file_id, line_index + 1)?],
+                                    single_labels: &[],
+                                    num_multi_labels: labeled_file.num_multi_labels,
+                                    multi_labels: labels,
+                                },
                             )?;
                         }
                         // More than one line between the current line and the next line.

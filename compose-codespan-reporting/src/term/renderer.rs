@@ -24,6 +24,20 @@ pub struct Locus {
 /// ```
 pub type SingleLabel<'diagnostic> = (LabelStyle, Range<usize>, &'diagnostic str);
 
+/// Source and label layout for one rendered snippet line.
+pub struct SourceLine<'diagnostic> {
+    /// One-based line number shown in the outer gutter.
+    pub number: usize,
+    /// Authored source text for this line.
+    pub source: &'diagnostic str,
+    /// Labels whose complete range lies on this line.
+    pub single_labels: &'diagnostic [SingleLabel<'diagnostic>],
+    /// Number of columns reserved for multi-line labels.
+    pub num_multi_labels: usize,
+    /// Multi-line label segments present on this line.
+    pub multi_labels: &'diagnostic [(usize, LabelStyle, MultiLabel<'diagnostic>)],
+}
+
 /// A multi-line label to render.
 ///
 /// Locations are relative to the start of where the source code is rendered.
@@ -232,13 +246,16 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
     pub fn render_snippet_source(
         &mut self,
         outer_padding: usize,
-        line_number: usize,
-        source: &str,
         severity: Severity,
-        single_labels: &[SingleLabel<'_>],
-        num_multi_labels: usize,
-        multi_labels: &[(usize, LabelStyle, MultiLabel<'_>)],
+        line: SourceLine<'_>,
     ) -> Result<(), Error> {
+        let SourceLine {
+            number: line_number,
+            source,
+            single_labels,
+            num_multi_labels,
+            multi_labels,
+        } = line;
         // Trim trailing newlines, linefeeds, and null chars from source, if they exist.
         // Caret metrics come from the authored line; trimming only removes terminal placeholders.
         let source = source.trim_end_matches(['\n', '\r', '\0'].as_ref());
@@ -1383,6 +1400,6 @@ fn hanging_labels<'labels, 'diagnostic>(
         .iter()
         .enumerate()
         .filter(|(_, (_, _, message))| !message.is_empty())
-        .filter(move |(i, _)| trailing_label.map_or(true, |(j, _)| *i != j))
+        .filter(move |(i, _)| trailing_label.is_none_or(|(j, _)| *i != j))
         .map(|(_, label)| label)
 }
