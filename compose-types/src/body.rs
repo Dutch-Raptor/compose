@@ -59,6 +59,11 @@ struct MemberObligation {
     complete: bool,
 }
 
+struct AssociatedOwner {
+    owner: Option<crate::DeclaredType>,
+    qualifier: Option<crate::DeclaredType>,
+}
+
 compose_utils::define_scoped_id! {
     struct MemberObligationId;
 }
@@ -1106,42 +1111,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 return Completion::Value(ty);
             }
         }
-        let owner_symbol = self.file.symbol(path.target().span());
-        let mut qualifier = None;
-        let owner = if let Expr::QualifiedType(qualified) = path.target() {
-            let target = self.file.annotation_with_self(
-                qualified.target(),
-                &self.generics,
-                self.self_type.as_ref(),
-            );
-            qualifier = qualified.interface().map(|interface| {
-                self.file
-                    .annotation_with_self(interface, &self.generics, self.self_type.as_ref())
-            });
-            if qualifier.is_none()
-                && matches!(&target,crate::DeclaredType::App(identity,_) if self.file.interfaces.contains(identity))
-            {
-                qualifier = Some(target.clone());
-            }
-            Some(target)
-        } else {
-            self.file
-                .symbol(path.target().span())
-                .and_then(|id| self.file.types.get(&id))
-                .cloned()
-                .or_else(|| {
-                    owner_symbol
-                        .and_then(|symbol| {
-                            self.file
-                                .resolution
-                                .symbol_table
-                                .type_parameter_id(symbol)
-                                .filter(|id| self.generics.contains(id))
-                        })
-                        .map(crate::DeclaredType::Param)
-                })
-        };
-        let qualifier_is_interface = qualifier.as_ref().is_none_or(|ty| {
+        let associated = self.associated_owner(path);
+        let qualifier_is_interface = associated.qualifier.as_ref().is_none_or(|ty| {
             matches!(
                 ty,
                 crate::DeclaredType::App(identity, _)
@@ -1154,16 +1125,82 @@ impl<'a, 'b> Body<'a, 'b> {
                 "qualified implementation path requires an interface after `as`",
             ));
         }
+        let members = self.associated_candidates(path, span, &associated);
+        let [symbol] = members.as_slice() else {
+            return Completion::Value(self.error(path.span(), "unsupported associated member"));
+        };
+        let symbol = *symbol;
+        self.file.check_member_access(symbol, path.member().span());
+        let substitutions = self.associated_substitutions(symbol, span, &associated);
+        let ty = self.file.signatures[&symbol].instantiate_with(
+            &mut self.solver,
+            &self.file.origin(span, OriginKind::Definition),
+            substitutions,
+        );
+        self.record_associated_member(path, span, symbol, &ty);
+        Completion::Value(ty)
+    }
+
+    fn associated_owner(&mut self, path: compose_syntax::ast::PathAccess<'_>) -> AssociatedOwner {
+        let owner_symbol = self.file.symbol(path.target().span());
+        if let Expr::QualifiedType(qualified) = path.target() {
+            let target = self.file.annotation_with_self(
+                qualified.target(),
+                &self.generics,
+                self.self_type.as_ref(),
+            );
+            let mut qualifier = qualified.interface().map(|interface| {
+                self.file
+                    .annotation_with_self(interface, &self.generics, self.self_type.as_ref())
+            });
+            if qualifier.is_none()
+                && matches!(&target,crate::DeclaredType::App(identity,_) if self.file.interfaces.contains(identity))
+            {
+                qualifier = Some(target.clone());
+            }
+            return AssociatedOwner {
+                owner: Some(target),
+                qualifier,
+            };
+        }
+        let owner = self
+            .file
+            .symbol(path.target().span())
+            .and_then(|id| self.file.types.get(&id))
+            .cloned()
+            .or_else(|| {
+                owner_symbol
+                    .and_then(|symbol| {
+                        self.file
+                            .resolution
+                            .symbol_table
+                            .type_parameter_id(symbol)
+                            .filter(|id| self.generics.contains(id))
+                    })
+                    .map(crate::DeclaredType::Param)
+            });
+        AssociatedOwner {
+            owner,
+            qualifier: None,
+        }
+    }
+
+    fn associated_candidates(
+        &self,
+        path: compose_syntax::ast::PathAccess<'_>,
+        span: Span,
+        associated: &AssociatedOwner,
+    ) -> Vec<FunctionId> {
         let mut members: Vec<_> = self
             .file
             .library_members
             .iter()
             .filter(|member| {
                 member.name == path.member().as_str()
-                    && if let Some(crate::DeclaredType::App(identity, _)) = &qualifier {
+                    && if let Some(crate::DeclaredType::App(identity, _)) = &associated.qualifier {
                         matches!(&member.owner,crate::DeclaredType::App(name,_) if name == identity)
                     } else {
-                        match (&owner, &member.owner) {
+                        match (&associated.owner, &member.owner) {
                             (Some(ty), crate::DeclaredType::App(interface, _))
                                 if self.file.interfaces.contains(interface) =>
                             {
@@ -1195,73 +1232,79 @@ impl<'a, 'b> Body<'a, 'b> {
         if !inherent.is_empty() {
             members = inherent;
         }
-        if let [symbol] = members.as_slice() {
-            let symbol = *symbol;
-            self.file.check_member_access(symbol, path.member().span());
-            let mut substitutions = BTreeMap::new();
-            if let Some(member) = self
-                .file
-                .library_members
-                .iter()
-                .find(|m| m.symbol == symbol)
-            {
-                if let crate::DeclaredType::App(identity, _) = &member.owner {
-                    if let Some(crate::DeclaredType::App(_, args)) = &qualifier {
-                        let template = self.file.types.values().find(
-                            |ty| matches!(ty,crate::DeclaredType::App(name,_) if name == identity),
-                        );
-                        if let Some(crate::DeclaredType::App(_, parameters)) = template {
-                            for (parameter, argument) in parameters.iter().zip(args) {
-                                if let crate::DeclaredType::Param(id) = parameter {
-                                    substitutions.insert(
-                                        *id,
-                                        argument.lower(
-                                            &mut self.solver,
-                                            &self.file.origin(span, OriginKind::Annotation),
-                                            &BTreeMap::new(),
-                                        ),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    if let Some(self_parameter) = self.file.interface_self.get(identity) {
-                        if let Some(owner) = &owner {
-                            // Qualification by an implementation type fixes Self. Qualification
-                            // by the interface leaves Self for contextual inference.
-                            if !matches!(owner, crate::DeclaredType::App(name, _) if name == identity)
-                            {
-                                let ty = owner.lower(
-                                    &mut self.solver,
-                                    &self.file.origin(span, OriginKind::Annotation),
-                                    &BTreeMap::new(),
+        members
+    }
+
+    fn associated_substitutions(
+        &mut self,
+        symbol: FunctionId,
+        span: Span,
+        associated: &AssociatedOwner,
+    ) -> BTreeMap<TypeParameterId, Ty> {
+        let mut substitutions = BTreeMap::new();
+        if let Some(member) = self
+            .file
+            .library_members
+            .iter()
+            .find(|member| member.symbol == symbol)
+        {
+            if let crate::DeclaredType::App(identity, _) = &member.owner {
+                if let Some(crate::DeclaredType::App(_, args)) = &associated.qualifier {
+                    let template = self.file.types.values().find(
+                        |ty| matches!(ty,crate::DeclaredType::App(name,_) if name == identity),
+                    );
+                    if let Some(crate::DeclaredType::App(_, parameters)) = template {
+                        for (parameter, argument) in parameters.iter().zip(args) {
+                            if let crate::DeclaredType::Param(id) = parameter {
+                                substitutions.insert(
+                                    *id,
+                                    argument.lower(
+                                        &mut self.solver,
+                                        &self.file.origin(span, OriginKind::Annotation),
+                                        &BTreeMap::new(),
+                                    ),
                                 );
-                                substitutions.insert(*self_parameter, ty);
                             }
                         }
                     }
                 }
+                if let Some(self_parameter) = self.file.interface_self.get(identity) {
+                    if let Some(owner) = &associated.owner {
+                        // Qualification by an implementation type fixes Self. Qualification
+                        // by the interface leaves Self for contextual inference.
+                        if !matches!(owner, crate::DeclaredType::App(name, _) if name == identity) {
+                            let ty = owner.lower(
+                                &mut self.solver,
+                                &self.file.origin(span, OriginKind::Annotation),
+                                &BTreeMap::new(),
+                            );
+                            substitutions.insert(*self_parameter, ty);
+                        }
+                    }
+                }
             }
-            let ty = self.file.signatures[&symbol].instantiate_with(
-                &mut self.solver,
-                &self.file.origin(span, OriginKind::Definition),
-                substitutions,
-            );
-            self.file
-                .members
-                .insert(self.file.id(path.span()), symbol.symbol());
-            self.file
-                .members
-                .insert(self.file.id(span), symbol.symbol());
-            self.file
-                .members
-                .insert(self.file.id(path.member().span()), symbol.symbol());
-            self.solver
-                .record_expression(self.file.id(path.span()), ty.clone());
-            Completion::Value(ty)
-        } else {
-            Completion::Value(self.error(path.span(), "unsupported associated member"))
         }
+        substitutions
+    }
+
+    fn record_associated_member(
+        &mut self,
+        path: compose_syntax::ast::PathAccess<'_>,
+        span: Span,
+        symbol: FunctionId,
+        ty: &Ty,
+    ) {
+        self.file
+            .members
+            .insert(self.file.id(path.span()), symbol.symbol());
+        self.file
+            .members
+            .insert(self.file.id(span), symbol.symbol());
+        self.file
+            .members
+            .insert(self.file.id(path.member().span()), symbol.symbol());
+        self.solver
+            .record_expression(self.file.id(path.span()), ty.clone());
     }
 
     fn lambda(&mut self, lambda: Lambda<'_>, expected: Option<&Ty>) -> Completion {
