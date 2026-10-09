@@ -159,7 +159,10 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
                 let Type::Path(path) = &p.ty else {
                     bail!(p.ty, "expected Vec or Option parameter");
                 };
-                first_generic_ty(path.path.segments.last().unwrap())
+                let segment = path.path.segments.last().ok_or_else(|| {
+                    syn::Error::new_spanned(&p.ty, "expected a named container type")
+                })?;
+                first_generic_ty(segment)
                     .ok_or_else(|| syn::Error::new_spanned(&p.ty, "expected one element type"))?
                     .clone()
             } else {
@@ -581,7 +584,7 @@ fn parse_param(
                 name: ident.to_string(),
                 docs: documentation(&attrs),
                 variadic: variadic.is_some(),
-                interface: variadic.flatten(),
+                interface: variadic.and_then(|meta| meta.interface),
                 named: has_attr(&mut attrs, "named"),
             });
         }
@@ -590,16 +593,16 @@ fn parse_param(
     Ok(())
 }
 
-fn take_variadic(attrs: &mut Vec<syn::Attribute>) -> Result<Option<Option<Type>>> {
+fn take_variadic(attrs: &mut Vec<syn::Attribute>) -> Result<Option<VariadicMeta>> {
     let Some(attr) = take_attr(attrs, "variadic") else {
         return Ok(None);
     };
 
     match attr.meta {
-        syn::Meta::Path(_) => Ok(Some(None)),
+        syn::Meta::Path(_) => Ok(Some(VariadicMeta { interface: None })),
         syn::Meta::List(list) => {
             let meta: VariadicMeta = syn::parse2(list.tokens)?;
-            Ok(Some(meta.interface))
+            Ok(Some(meta))
         }
         syn::Meta::NameValue(_) => bail!(attr.meta, "invalid variadic attribute"),
     }
