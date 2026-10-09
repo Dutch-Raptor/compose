@@ -48,6 +48,12 @@ enum ObligationUse {
     Conversion,
 }
 
+fn implementation_type(ty: &crate::DeclaredType) -> Ty {
+    ty.map_leaves(&mut crate::declared::unreachable_leaf, &mut |_| {
+        unreachable!("validated implementation")
+    })
+}
+
 /// A failed structural match, captured before its transaction is rolled back.
 struct Conflict {
     /// Concrete reason that rejects the whole equality.
@@ -446,37 +452,17 @@ impl TypeResolver {
             {
                 continue;
             }
-            let instantiate = |ty: &crate::DeclaredType| -> Ty {
-                ty.map_leaves(&mut crate::declared::unreachable_leaf, &mut |_| {
-                    unreachable!("validated implementation")
-                })
-            };
-            fn substitute(ty: Ty, substitutions: &BTreeMap<TypeParameterId, Ty>) -> Ty {
-                match ty {
-                    Ty::Param(id) => substitutions.get(&id).cloned().unwrap_or(Ty::Param(id)),
-                    Ty::App(n, a) => Ty::App(
-                        n,
-                        a.into_iter()
-                            .map(|t| substitute(t, substitutions))
-                            .collect(),
-                    ),
-                    Ty::Fn(parameters, result) => Ty::Fn(
-                        parameters
-                            .into_iter()
-                            .map(|parameter| {
-                                parameter.map_type(substitute(parameter.ty.clone(), substitutions))
-                            })
-                            .collect(),
-                        Box::new(substitute(*result, substitutions)),
-                    ),
-                    other => other,
-                }
-            }
             let mut arguments = Vec::with_capacity(implementation.bounds.len());
             for (ty, i, mode) in &implementation.bounds {
                 match self.witness(
-                    &substitute(instantiate(ty), &substitutions),
-                    &substitute(instantiate(i), &substitutions),
+                    &compose_typeinfo::coherence::substitute(
+                        &implementation_type(ty),
+                        &substitutions,
+                    ),
+                    &compose_typeinfo::coherence::substitute(
+                        &implementation_type(i),
+                        &substitutions,
+                    ),
                     *mode,
                     active,
                 ) {
