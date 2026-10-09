@@ -1,20 +1,20 @@
 //! Policies that decide when heap activity requests a collection.
 
-use compose_library::gc::clean::CleanResult;
+use compose_library::gc::CollectionStats;
 use std::fmt::Debug;
 
 pub trait GcTriggerPolicy: Debug {
     /// Should this event trigger a clean?
-    fn on_event(&mut self, event: &GcEvent, gc_data: &GcData) -> bool;
+    fn on_event(&mut self, event: &GcEvent, metadata: &HeapMetadata) -> bool;
 
-    fn after_gc(&mut self, clean_result: &CleanResult, gc_data: &GcData);
+    fn after_gc(&mut self, _stats: &CollectionStats, _metadata: &HeapMetadata) {}
 }
 pub enum GcEvent {
     MaybeGc,
 }
 
 #[derive(Debug)]
-pub struct GcData {
+pub struct HeapMetadata {
     pub heap_size: usize,
 }
 
@@ -24,11 +24,7 @@ pub struct SimplePolicy {
 }
 
 impl GcTriggerPolicy for SimplePolicy {
-    fn on_event(&mut self, _: &GcEvent, gc_data: &GcData) -> bool {
-        gc_data.heap_size > self.heap_size_threshold
-    }
-
-    fn after_gc(&mut self, clean_result: &CleanResult, gc_data: &GcData) {
-        dbg!(clean_result, gc_data);
+    fn on_event(&mut self, _: &GcEvent, metadata: &HeapMetadata) -> bool {
+        metadata.heap_size > self.heap_size_threshold
     }
 }

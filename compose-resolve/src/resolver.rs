@@ -485,7 +485,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     .expect("diagnostics must be printed");
             }
 
-            print_diagnostics(self.world, &self.sink.errors, &self.sink.warnings, false)
+            print_diagnostics(self.world, self.sink.errors(), self.sink.warnings(), false)
                 .expect("diagnostics must be printed");
         }
 

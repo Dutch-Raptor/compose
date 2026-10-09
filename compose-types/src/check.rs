@@ -2066,7 +2066,7 @@ fn register_frontend_diagnostics(
         reject_unlinked_items(input.root.root_node(), checker);
     }
 
-    for error in &resolution.sink.errors {
+    for error in resolution.sink.errors() {
         let cause = checker.errors.push(error.clone());
         if let Some(id) = ids.get_expr_id(error.span) {
             checker.roots.insert(id, cause);

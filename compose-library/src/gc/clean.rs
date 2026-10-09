@@ -7,51 +7,47 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 impl Heap {
-    pub fn maybe_gc(&mut self, root: &impl Trace) -> Option<CleanResult> {
+    pub fn maybe_gc(&mut self, root: &impl Trace) -> Option<CollectionStats> {
         if !self.policy.on_event(&GcEvent::MaybeGc, &self.metadata()) {
             return None;
         }
         Some(self.clean(root))
     }
 
-    pub fn clean(&mut self, root: &impl Trace) -> CleanResult {
+    pub fn clean(&mut self, root: &impl Trace) -> CollectionStats {
         let start = Instant::now();
         let mut worklist = VecDeque::new();
 
         root.visit_refs(&mut |key| worklist.push_back(key));
 
-        // Mark phase
         let mut marked = SecondaryMap::new();
         while let Some(key) = worklist.pop_front() {
             if marked.insert(key, ()).is_some() {
-                // already marked
                 continue;
             }
 
             let Some(item) = self.map.get(key) else {
-                // already cleaned
                 continue;
             };
 
             item.visit_refs(&mut |key| worklist.push_back(key));
         }
 
-        let mut sweeped = 0;
+        let mut swept = 0;
         let total_allocated = self.map.len();
 
-        // Sweep phase
         self.map.retain(|key, _| {
             let keep = marked.contains_key(key);
             if !keep {
-                sweeped += 1;
+                swept += 1;
             }
             keep
         });
 
         let gc_duration = start.elapsed();
 
-        let result = CleanResult {
-            sweeped,
+        let result = CollectionStats {
+            swept,
             total_allocated,
             gc_duration,
         };
@@ -63,16 +59,19 @@ impl Heap {
 }
 
 #[derive(Debug)]
-pub struct CleanResult {
-    /// The amount of items removed
-    pub sweeped: usize,
-    /// The amount of allocated items, before cleaning
+pub struct CollectionStats {
+    /// Number of items removed.
+    pub swept: usize,
+    /// Number of allocated items before collection.
     pub total_allocated: usize,
+    /// Time spent tracing and sweeping.
     pub gc_duration: Duration,
 }
 
-impl CleanResult {
+impl CollectionStats {
+    /// Number of items retained after collection.
+    #[must_use]
     pub fn marked(&self) -> usize {
-        self.total_allocated - self.sweeped
+        self.total_allocated - self.swept
     }
 }

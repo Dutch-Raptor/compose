@@ -9,8 +9,8 @@ use std::fmt::Debug;
 
 #[derive(Default, Debug, Clone)]
 pub struct Sink {
-    pub warnings: EcoVec<SourceDiagnostic>,
-    pub errors: EcoVec<SourceDiagnostic>,
+    warnings: EcoVec<SourceDiagnostic>,
+    errors: EcoVec<SourceDiagnostic>,
 }
 
 impl Sink {
@@ -28,5 +28,13 @@ impl Sink {
 
     pub fn take_errors(&mut self) -> EcoVec<SourceDiagnostic> {
         std::mem::take(&mut self.errors)
+    }
+
+    pub fn warnings(&self) -> &[SourceDiagnostic] {
+        &self.warnings
+    }
+
+    pub fn errors(&self) -> &[SourceDiagnostic] {
+        &self.errors
     }
 }

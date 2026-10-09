@@ -12,21 +12,11 @@ use compose_syntax::{FileId, Source, Span};
 use std::io::{Read, Write};
 use std::ops::Range;
 
-/**
-Defines how Compose interacts with the outside world.
-
-[`World`] is an abstraction layer between the Compose runtime and its external environment.
-
-It is responsible for:
-
-- Loading source files and defining the program entrypoint.
-- Providing access to a standard library.
-- Provide I/O primitives for stdout.
-
-This trait allows Compose to be embedded in different environments
-(e.g. CLI tools, editors, tests, or sandboxes) without hard-coding
-filesystem or I/O behaviour.
-*/
+/// Services supplied by the environment embedding Compose.
+///
+/// Implementations own source loading, the program entry point, the available
+/// library, and program I/O. This keeps filesystem and stream policy outside
+/// the language pipeline.
 pub trait World {
     /// Configure suppression of advisory diagnostic codes for this compilation.
     fn diagnostic_policy(&self) -> crate::diag::DiagnosticPolicy {
@@ -35,7 +25,7 @@ pub trait World {
     /// Returns the [`FileId`] of the entrypoint of the program.
     fn entry_point(&self) -> FileId;
 
-    /// Returns the Source identified by the given [`FileId`]
+    /// Returns the source identified by the given [`FileId`].
     ///
     /// # Errors
     ///
@@ -60,7 +50,7 @@ pub trait World {
     /// for the duration of the call.
     fn read(&self, f: &mut dyn FnMut(&mut dyn Read) -> std::io::Result<()>) -> std::io::Result<()>;
 
-    /// Provides read and write access to the programs input and output stream.
+    /// Provides read and write access to the program's input and output streams.
     ///
     /// The provided closure is given exclusive access to the reader and writer
     /// for the duration of the call.

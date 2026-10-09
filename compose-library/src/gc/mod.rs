@@ -8,11 +8,13 @@
 mod clean;
 mod trigger;
 
+pub use clean::CollectionStats;
+pub use trigger::HeapMetadata;
+
 use crate::Value;
 use crate::gc::trigger::{GcTriggerPolicy, SimplePolicy};
 use compose_library::foundations::iterator::Iter;
 use compose_library::foundations::types::{Map, Vector};
-use compose_library::gc::trigger::GcData;
 use slotmap::{SlotMap, new_key_type};
 use std::fmt::Debug;
 use std::ops::Deref;
@@ -90,10 +92,7 @@ pub struct HeapRef<T: HeapObject> {
 // actually required
 impl<T: HeapObject> Clone for HeapRef<T> {
     fn clone(&self) -> Self {
-        HeapRef {
-            key: self.key,
-            _marker: Default::default(),
-        }
+        *self
     }
 }
 impl<T: HeapObject> Copy for HeapRef<T> {}
@@ -175,8 +174,8 @@ impl Heap {
         self.map.insert(value.to_untyped()).into()
     }
 
-    pub fn metadata(&self) -> GcData {
-        GcData {
+    pub fn metadata(&self) -> HeapMetadata {
+        HeapMetadata {
             heap_size: self.map.len(),
         }
     }
@@ -191,6 +190,12 @@ impl Heap {
 
     pub fn get_untyped(&self, key: UntypedRef) -> Option<&HeapItem> {
         self.map.get(key)
+    }
+}
+
+impl Default for Heap {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
