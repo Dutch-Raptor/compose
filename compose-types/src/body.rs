@@ -447,7 +447,7 @@ impl<'a, 'b> Body<'a, 'b> {
             if let Some(requirement) = requirement {
                 origin = origin.with_requirement(requirement);
             }
-            self.solver.declared(expected, origin)
+            self.solver.declared(expected, &origin)
         } else {
             // A source local owns an inference slot. Binding it to already known
             // information reuses that fact's establishment, including aliases.
@@ -1308,7 +1308,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 if let Some(declared) = declared {
                     self.solver.declared(
                         ty,
-                        self.file
+                        &self
+                            .file
                             .origin(annotation.span(), OriginKind::Declaration)
                             .with_requirement(TypeRequirement {
                                 span: annotation.annotation_span(),
@@ -2126,7 +2127,7 @@ pub(crate) fn check_function(
         let ty = if let Some(annotation) = param.type_annotation() {
             body.solver.declared(
                 lowered,
-                Origin::new(
+                &Origin::new(
                     body.file.id(annotation.span()),
                     annotation.annotation_span(),
                     OriginKind::Declaration,

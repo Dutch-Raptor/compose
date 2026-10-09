@@ -48,6 +48,14 @@ enum ObligationUse {
     Conversion,
 }
 
+enum CallableResolution {
+    Callable {
+        parameters: Vec<compose_typeinfo::FunctionParameter<Ty>>,
+        result: Ty,
+    },
+    Unavailable(Ty),
+}
+
 fn implementation_type(ty: &crate::DeclaredType) -> Ty {
     ty.map_leaves(&mut crate::declared::unreachable_leaf, &mut |_| {
         unreachable!("validated implementation")
@@ -376,13 +384,14 @@ impl TypeResolver {
     ) -> bool {
         let actual = self.head(actual);
         match (template, &actual) {
-            (crate::DeclaredType::Param(id), _) => match substitutions.get(id) {
-                Some(previous) => self.head(previous) == actual,
-                None => {
+            (crate::DeclaredType::Param(id), _) => {
+                if let Some(previous) = substitutions.get(id) {
+                    self.head(previous) == actual
+                } else {
                     substitutions.insert(*id, actual);
                     true
                 }
-            },
+            }
             (crate::DeclaredType::Int, Ty::Int)
             | (crate::DeclaredType::Bool, Ty::Bool)
             | (crate::DeclaredType::Str, Ty::Str)
@@ -918,8 +927,28 @@ impl TypeResolver {
             self.validate(&argument.ty);
         }
         let mut provenance = Provenance::default();
-        let resolved = self.resolve(callee, &mut provenance).clone();
-        let (parameters, result) = match resolved {
+        let (parameters, result) =
+            match self.callable_signature(callee, arguments, origin, &mut provenance) {
+                CallableResolution::Callable { parameters, result } => (parameters, result),
+                CallableResolution::Unavailable(result) => {
+                    self.record_expression(origin.expression, result.clone());
+                    return result;
+                }
+            };
+        self.check_call_arguments(arguments, &parameters, &result, origin, &provenance);
+        let result = self.carry_provenance(result, provenance.component(TypePath::Return), origin);
+        self.record_expression(origin.expression, result.clone());
+        result
+    }
+
+    fn callable_signature(
+        &mut self,
+        callee: &Ty,
+        arguments: &[Argument],
+        origin: &Origin,
+        provenance: &mut Provenance,
+    ) -> CallableResolution {
+        let (parameters, result) = match self.resolve(callee, provenance).clone() {
             Ty::Fn(parameters, result) => (parameters, *result),
             Ty::Var(_) => {
                 let parameters: Vec<_> = arguments
@@ -938,72 +967,81 @@ impl TypeResolver {
                 );
                 (parameters, result)
             }
-            Ty::Unknown(unknown) => {
-                let result = Ty::Unknown(unknown);
-                self.record_expression(origin.expression, result.clone());
-                return result;
-            }
+            Ty::Unknown(unknown) => return CallableResolution::Unavailable(Ty::Unknown(unknown)),
             actual => {
-                let id = self.diagnostics.next_id();
-                let actual = self.output(&actual, Some(id));
-                self.diagnostics.push(TypeDiagnostic {
-                    id,
-                    payload: DiagnosticPayload::NotCallable {
-                        actual: actual.clone(),
-                    },
-                    origin: origin.clone(),
-                    inference: provenance.establishment.map(|i| {
-                        Box::new(InferenceEvidence {
-                            origin: self.origins[i].clone(),
-                            inferred: actual.clone(),
-                        })
-                    }),
-                    path: Vec::new(),
-                });
-                let Ty::Var(slot) = self.fresh(origin.clone()) else {
-                    unreachable!()
-                };
-                self.variables[slot].dependencies.push(id);
-                let result = Ty::Unknown(Unknown {
-                    parameter: None,
-                    variable: slot,
-                    causes: vec![id],
-                });
-                self.record_expression(origin.expression, result.clone());
-                return result;
+                let result = self.not_callable(&actual, origin, provenance);
+                return CallableResolution::Unavailable(result);
             }
         };
+        CallableResolution::Callable { parameters, result }
+    }
+
+    fn not_callable(&mut self, actual: &Ty, origin: &Origin, provenance: &Provenance) -> Ty {
+        let id = self.diagnostics.next_id();
+        let actual = self.output(actual, Some(id));
+        self.diagnostics.push(TypeDiagnostic {
+            id,
+            payload: DiagnosticPayload::NotCallable {
+                actual: actual.clone(),
+            },
+            origin: origin.clone(),
+            inference: provenance.establishment.map(|establishment| {
+                Box::new(InferenceEvidence {
+                    origin: self.origins[establishment].clone(),
+                    inferred: actual.clone(),
+                })
+            }),
+            path: Vec::new(),
+        });
+        let Ty::Var(variable) = self.fresh(origin.clone()) else {
+            unreachable!()
+        };
+        self.variables[variable].dependencies.push(id);
+        Ty::Unknown(Unknown {
+            parameter: None,
+            variable,
+            causes: vec![id],
+        })
+    }
+
+    fn check_call_arguments(
+        &mut self,
+        arguments: &[Argument],
+        parameters: &[compose_typeinfo::FunctionParameter<Ty>],
+        result: &Ty,
+        origin: &Origin,
+        provenance: &Provenance,
+    ) {
         let names: Vec<_> = arguments
             .iter()
             .map(|argument| argument.name.clone())
             .collect();
-        if let Ok(matched) = compose_typeinfo::semantic::match_arguments(&parameters, &names) {
+        if let Ok(matched) = compose_typeinfo::semantic::match_arguments(parameters, &names) {
             for (argument, parameter_slot) in arguments.iter().zip(matched) {
                 let expected = &parameters[parameter_slot.index()];
                 let mut argument_origin = argument.origin.clone();
                 argument_origin.call_site = origin.call_site;
-                if self.head(&argument.ty) != Ty::Never {
-                    if self
+                if self.head(&argument.ty) != Ty::Never
+                    && self
                         .existential(&expected.ty, &argument.ty, argument_origin.clone())
                         .is_none()
+                {
+                    if matches!(self.head(&argument.ty), Ty::Fn(_, r) if self.head(&r) == Ty::Never)
                     {
-                        if matches!(self.head(&argument.ty), Ty::Fn(_, r) if self.head(&r) == Ty::Never)
-                        {
-                            self.compatible(&expected.ty, &argument.ty, argument_origin);
-                        } else {
-                            self.equal_with_provenance(
-                                &expected.ty,
-                                &argument.ty,
-                                argument_origin,
-                                provenance.component(TypePath::Parameter(parameter_slot)),
-                            );
-                        }
+                        self.compatible(&expected.ty, &argument.ty, argument_origin);
+                    } else {
+                        self.equal_with_provenance(
+                            &expected.ty,
+                            &argument.ty,
+                            argument_origin,
+                            provenance.component(TypePath::Parameter(parameter_slot)),
+                        );
                     }
                 }
             }
         } else {
             self.equal_with_provenance(
-                &Ty::function_with_parameters(parameters, result.clone()),
+                &Ty::function_with_parameters(parameters.to_vec(), result.clone()),
                 &Ty::function(
                     arguments.iter().map(|a| a.ty.clone()).collect(),
                     result.clone(),
@@ -1012,9 +1050,6 @@ impl TypeResolver {
                 provenance.clone(),
             );
         }
-        let result = self.carry_provenance(result, provenance.component(TypePath::Return), origin);
-        self.record_expression(origin.expression, result.clone());
-        result
     }
 
     /// Resolve leading variables for member discovery without adding constraints.
@@ -1081,11 +1116,11 @@ impl TypeResolver {
 
     /// Attach the source of a known type without introducing an equality.
     /// Structural projections and aliases carry this evidence just like inferred facts.
-    pub(crate) fn declared(&mut self, ty: Ty, origin: Origin) -> Ty {
+    pub(crate) fn declared(&mut self, ty: Ty, origin: &Origin) -> Ty {
         self.validate(&ty);
         let current = self.origins.push(origin.clone());
         let provenance = self.establish(&ty, Provenance::default(), current);
-        self.carry_provenance(ty, provenance, &origin)
+        self.carry_provenance(ty, provenance, origin)
     }
 
     fn equal_with_provenance(
