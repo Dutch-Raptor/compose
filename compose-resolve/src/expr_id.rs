@@ -5,7 +5,7 @@
 //! then join facts through [`ExprId`] without retaining AST wrappers.
 
 use compose_syntax::{Span, SyntaxNode};
-use compose_utils::id::IdStore;
+use compose_utils::id::IdAllocator;
 use indexmap::IndexMap;
 use std::num::NonZeroU64;
 
@@ -49,7 +49,7 @@ impl From<NonZeroU64> for ExprId {
 pub struct ExprIdTable {
     span_to_expr_id: IndexMap<Span, ExprId>,
     expr_id_to_span: IndexMap<ExprId, Span>,
-    id_store: IdStore<ExprId>,
+    id_allocator: IdAllocator<ExprId>,
 }
 
 impl ExprIdTable {
@@ -58,7 +58,7 @@ impl ExprIdTable {
         Self {
             span_to_expr_id: IndexMap::new(),
             expr_id_to_span: IndexMap::new(),
-            id_store: IdStore::new(),
+            id_allocator: IdAllocator::new(),
         }
     }
 
@@ -67,7 +67,7 @@ impl ExprIdTable {
         self.span_to_expr_id
             .entry(span)
             .or_insert_with(|| {
-                let expr_id = self.id_store.allocate();
+                let expr_id = self.id_allocator.allocate();
                 self.expr_id_to_span.insert(expr_id, span);
                 expr_id
             })

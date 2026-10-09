@@ -5,7 +5,7 @@ use crate::{
     TypeKind, TypeTable,
 };
 use compose_typeinfo::{TypeName, TypeParameterId};
-use compose_utils::id::{IdRegistry, IdStore};
+use compose_utils::id::{IdAllocator, IdRegistry};
 use ecow::EcoString;
 use std::collections::HashMap;
 
@@ -26,7 +26,7 @@ pub enum Error {
 #[derive(Default)]
 pub struct TypeLowerer {
     table: TypeTable,
-    binder_owners: IdStore<BinderOwnerId>,
+    binder_owners: IdAllocator<BinderOwnerId>,
     nominals: IdRegistry<TypeName, NominalDeclarationId>,
     parameters: HashMap<TypeParameterId, TypeId>,
 }

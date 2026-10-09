@@ -22,7 +22,7 @@ use compose_syntax::ast::{
 };
 use compose_syntax::{Label, Span};
 use compose_typeinfo::SymbolId;
-use compose_utils::id::IdStore;
+use compose_utils::id::IdAllocator;
 use compose_utils::{defer, trace_fn, trace_log};
 use ecow::eco_format;
 use fxhash::{FxHashMap, FxHashSet};
@@ -77,11 +77,11 @@ pub struct NameResolver<'a, 'w> {
     expr_id_table: &'a ExprIdTable,
     world: &'w dyn World,
     frames: Frames,
-    symbol_ids: IdStore<SymbolId>,
+    symbol_ids: IdAllocator<SymbolId>,
     expr_to_symbol: FxHashMap<ExprId, SymbolId>,
     modules: Vec<Module>,
-    module_ids: IdStore<ModuleId>,
-    scope_ids: IdStore<ScopeId>,
+    module_ids: IdAllocator<ModuleId>,
+    scope_ids: IdAllocator<ScopeId>,
     current_module_idx: usize,
     global: Scope,
     unresolved_symbols: Vec<UnresolvedSymbol>,
@@ -102,8 +102,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     /// Every syntax node that will be resolved must already have an identity in
     /// `expr_id_table`.
     pub fn new(expr_id_table: &'a ExprIdTable, world: &'w dyn World) -> Self {
-        let mut module_ids = IdStore::new();
-        let mut scope_ids = IdStore::new();
+        let mut module_ids = IdAllocator::new();
+        let mut scope_ids = IdAllocator::new();
 
         let first_module_id = module_ids.allocate();
 
@@ -129,7 +129,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             ),
             scope_ids,
             frames: Frames::new(),
-            symbol_ids: IdStore::new(),
+            symbol_ids: IdAllocator::new(),
             module_ids,
             unresolved_symbols: vec![],
             current_module_idx: 1,

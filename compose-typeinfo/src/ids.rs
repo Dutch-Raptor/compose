@@ -7,6 +7,8 @@
 
 use std::num::NonZeroU64;
 
+use compose_utils::id::AtomicIdAllocator;
+
 compose_utils::define_dense_id! {
     /// Position of a field within its class layout.
     #[derive(serde::Serialize, serde::Deserialize)]
@@ -129,11 +131,8 @@ impl From<NonZeroU64> for SymbolId {
 impl SymbolId {
     /// Fresh binder for a native declaration, disjoint from resolver-local symbols.
     pub fn fresh() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 63);
-        Self(
-            NonZeroU64::new(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                .expect("symbol space exhausted"),
-        )
+        static IDS: AtomicIdAllocator<SymbolId> = AtomicIdAllocator::starting_at(1 << 63);
+        IDS.allocate()
     }
     /// Wraps a non-zero integer as a source symbol identity.
     ///
@@ -141,11 +140,6 @@ impl SymbolId {
     /// the symbol table that will consume the ID.
     pub fn new(id: u64) -> Option<Self> {
         NonZeroU64::new(id).map(Self)
-    }
-
-    /// Returns the numerically following identity, saturating at `u64::MAX`.
-    pub fn next(&self) -> Self {
-        Self(self.0.saturating_add(1))
     }
 }
 

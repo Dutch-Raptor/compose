@@ -2,10 +2,11 @@
 //!
 //! Use [`crate::define_dense_id`] for identities that index owned dense storage.
 //! For opaque identities, implement [`Id`] on a role-specific wrapper and use
-//! [`IdStore`] for allocation or [`IdRegistry`] to associate semantic keys with
-//! stable IDs.
+//! [`IdAllocator`] for local allocation, [`AtomicIdAllocator`] for process-wide
+//! allocation, or [`IdRegistry`] to associate semantic keys with stable IDs.
 
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Defines a role-specific identifier backed by a zero-based `u32` index.
 ///
@@ -50,12 +51,12 @@ impl<T: From<NonZeroU64>> Id for T {
 
 #[derive(Debug)]
 /// Monotonic allocator for one identifier type.
-pub struct IdStore<I: Id> {
+pub struct IdAllocator<I: Id> {
     values: NonZeroU64,
     phantom: std::marker::PhantomData<I>,
 }
 
-impl<I: Id> IdStore<I> {
+impl<I: Id> IdAllocator<I> {
     /// Creates a store whose first allocated identifier is one.
     #[must_use]
     pub const fn new() -> Self {
@@ -79,7 +80,56 @@ impl<I: Id> IdStore<I> {
     }
 }
 
-impl<I: Id> Default for IdStore<I> {
+impl<I: Id> Default for IdAllocator<I> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Thread-safe monotonic allocator for a process-wide identity domain.
+#[derive(Debug)]
+pub struct AtomicIdAllocator<I: Id> {
+    next: AtomicU64,
+    phantom: std::marker::PhantomData<I>,
+}
+
+impl<I: Id> AtomicIdAllocator<I> {
+    /// Creates an allocator whose first identity has the backing value one.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self::starting_at(1)
+    }
+
+    /// Creates an allocator with a caller-selected non-zero starting value.
+    ///
+    /// Separate starting values are useful when one semantic owner reserves a
+    /// numeric partition, while the allocator continues to own advancement and
+    /// exhaustion behavior.
+    #[must_use]
+    pub const fn starting_at(first: u64) -> Self {
+        assert!(first != 0, "typed identifiers must be non-zero");
+        Self {
+            next: AtomicU64::new(first),
+            phantom: std::marker::PhantomData,
+        }
+    }
+
+    /// Allocates the next identity.
+    ///
+    /// Panics if the identifier space is exhausted rather than returning a
+    /// previously allocated identity.
+    pub fn allocate(&self) -> I {
+        let id = self
+            .next
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .expect("typed identifier space exhausted");
+        I::from_nonzero_u64(NonZeroU64::new(id).expect("allocator starts above zero"))
+    }
+}
+
+impl<I: Id> Default for AtomicIdAllocator<I> {
     fn default() -> Self {
         Self::new()
     }
@@ -92,7 +142,7 @@ impl<I: Id> Default for IdStore<I> {
 #[derive(Debug)]
 pub struct IdRegistry<K, I: Id> {
     entries: std::collections::HashMap<K, I>,
-    ids: IdStore<I>,
+    ids: IdAllocator<I>,
 }
 
 impl<K, I> IdRegistry<K, I>
@@ -105,7 +155,7 @@ where
     pub fn new() -> Self {
         Self {
             entries: std::collections::HashMap::new(),
-            ids: IdStore::new(),
+            ids: IdAllocator::new(),
         }
     }
 
@@ -134,7 +184,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::IdRegistry;
+    use super::{AtomicIdAllocator, IdRegistry};
     use std::num::NonZeroU64;
 
     crate::define_dense_id! {
@@ -160,6 +210,13 @@ mod tests {
 
         assert_eq!(first, repeated);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn atomic_allocator_advances_one_identity_domain() {
+        let allocator = AtomicIdAllocator::<TestId>::new();
+
+        assert_ne!(allocator.allocate(), allocator.allocate());
     }
 
     #[test]

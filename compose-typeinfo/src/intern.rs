@@ -6,21 +6,24 @@
 //! independently allocated source types equal.
 
 use crate::SymbolId;
+use compose_utils::id::AtomicIdAllocator;
 use ecow::EcoString;
 use std::fmt;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct TypeIdentity(NonZeroU64);
 
+impl From<NonZeroU64> for TypeIdentity {
+    fn from(value: NonZeroU64) -> Self {
+        Self(value)
+    }
+}
+
 impl TypeIdentity {
     fn fresh() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(
-            NonZeroU64::new(NEXT.fetch_add(1, Ordering::Relaxed))
-                .expect("type identity space exhausted"),
-        )
+        static IDS: AtomicIdAllocator<TypeIdentity> = AtomicIdAllocator::new();
+        IDS.allocate()
     }
 }
 
