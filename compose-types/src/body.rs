@@ -1586,65 +1586,19 @@ impl<'a, 'b> Body<'a, 'b> {
             .items()
             .map(|arg| match arg {
                 Arg::Named(named) => Some(named.name().as_str().to_owned()),
-                _ => None,
+                Arg::Pos(_) => None,
             })
             .collect();
         let matched = expected_parameters
             .as_ref()
             .map(|parameters| compose_typeinfo::semantic::match_arguments(parameters, &names));
-        let argument_expressions: Vec<_> = call
-            .args()
-            .items()
-            .map(|argument| match argument {
-                Arg::Pos(expression) => self.file.id(expression.span()),
-                Arg::Named(named) => self.file.id(named.expr().span()),
-            })
-            .collect();
-        if let (Some(parameters), Some(Ok(parameter_indices))) = (&expected_parameters, &matched) {
-            let mut normalized: Vec<_> = parameters
-                .iter()
-                .map(|parameter| match parameter.mode {
-                    compose_typeinfo::ParameterMode::Positional => None,
-                    compose_typeinfo::ParameterMode::Variadic => {
-                        Some(crate::NormalizedArgument::Variadic(Vec::new()))
-                    }
-                    compose_typeinfo::ParameterMode::OptionalNamed => {
-                        Some(crate::NormalizedArgument::Default)
-                    }
-                })
-                .collect();
-            for (expression, parameter) in argument_expressions
-                .iter()
-                .copied()
-                .zip(parameter_indices.iter().copied())
-            {
-                if let Some(crate::NormalizedArgument::Variadic(expressions)) =
-                    &mut normalized[parameter.index()]
-                {
-                    expressions.push(expression);
-                } else {
-                    normalized[parameter.index()] =
-                        Some(crate::NormalizedArgument::Explicit(expression));
-                }
-            }
-            if let Some(arguments) = normalized.into_iter().collect::<Option<Vec<_>>>() {
-                self.normalized_calls.insert(
-                    self.file.id(call.span()),
-                    crate::NormalizedCall { arguments },
-                );
-            }
-        }
-        let mut matching_failed = false;
-        if let Some(Err(message)) = &matched {
-            if !expected_parameters.as_ref().is_some_and(|p| {
-                p.iter()
-                    .all(|p| p.mode == compose_typeinfo::ParameterMode::Positional)
-            }) || names.iter().any(Option::is_some)
-            {
-                self.file.error(call.args().span(), message.clone());
-                matching_failed = true;
-            }
-        }
+        self.record_normalized_call(call, expected_parameters.as_deref(), matched.as_ref());
+        let matching_failed = self.report_argument_match_failure(
+            call,
+            expected_parameters.as_deref(),
+            &names,
+            matched.as_ref(),
+        );
         for (index, arg) in call.args().items().enumerate() {
             let expression = match arg {
                 Arg::Pos(expr) => expr,
@@ -1700,6 +1654,71 @@ impl<'a, 'b> Body<'a, 'b> {
         } else {
             Completion::UnreachableValue(ty)
         }
+    }
+
+    fn record_normalized_call(
+        &mut self,
+        call: FuncCall<'_>,
+        parameters: Option<&[compose_typeinfo::FunctionParameter<Ty>]>,
+        matched: Option<&Result<Vec<compose_typeinfo::FunctionParameterSlot>, String>>,
+    ) {
+        let (Some(parameters), Some(Ok(parameter_indices))) = (parameters, matched) else {
+            return;
+        };
+        let mut normalized: Vec<_> = parameters
+            .iter()
+            .map(|parameter| match parameter.mode {
+                compose_typeinfo::ParameterMode::Positional => None,
+                compose_typeinfo::ParameterMode::Variadic => {
+                    Some(crate::NormalizedArgument::Variadic(Vec::new()))
+                }
+                compose_typeinfo::ParameterMode::OptionalNamed => {
+                    Some(crate::NormalizedArgument::Default)
+                }
+            })
+            .collect();
+        for (argument, parameter) in call.args().items().zip(parameter_indices) {
+            let expression = match argument {
+                Arg::Pos(expression) => self.file.id(expression.span()),
+                Arg::Named(named) => self.file.id(named.expr().span()),
+            };
+            if let Some(crate::NormalizedArgument::Variadic(expressions)) =
+                &mut normalized[parameter.index()]
+            {
+                expressions.push(expression);
+            } else {
+                normalized[parameter.index()] =
+                    Some(crate::NormalizedArgument::Explicit(expression));
+            }
+        }
+        if let Some(arguments) = normalized.into_iter().collect::<Option<Vec<_>>>() {
+            self.normalized_calls.insert(
+                self.file.id(call.span()),
+                crate::NormalizedCall { arguments },
+            );
+        }
+    }
+
+    fn report_argument_match_failure(
+        &mut self,
+        call: FuncCall<'_>,
+        parameters: Option<&[compose_typeinfo::FunctionParameter<Ty>]>,
+        names: &[Option<String>],
+        matched: Option<&Result<Vec<compose_typeinfo::FunctionParameterSlot>, String>>,
+    ) -> bool {
+        let Some(Err(message)) = matched else {
+            return false;
+        };
+        let positional_only = parameters.is_some_and(|parameters| {
+            parameters
+                .iter()
+                .all(|parameter| parameter.mode == compose_typeinfo::ParameterMode::Positional)
+        });
+        if positional_only && names.iter().all(Option::is_none) {
+            return false;
+        }
+        self.file.error(call.args().span(), message.clone());
+        true
     }
 
     /// Unify completing elements under the library's Vec identity.
