@@ -10,9 +10,9 @@ use compose_library::SourceDiagnostic;
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::ast::ty::{Type as AstType, TypeForm};
 use compose_syntax::ast::{
-    Arg, AssignOp, AstNode, BinOp, CodeBlock, Condition, Conditional, Expr, FnItem, FuncCall,
-    Ident, Lambda, LetBinding, ParamKind, Pattern, Statement, UnOp, body_is_malformed,
-    code_statements,
+    Arg, AssignOp, AstNode, BinOp, Binary, CodeBlock, Condition, Conditional, Expr, FnItem,
+    FuncCall, Ident, Lambda, LetBinding, ParamKind, Pattern, Statement, UnOp, Unary,
+    body_is_malformed, code_statements,
 };
 use compose_syntax::{Label, Span, SyntaxNode};
 use compose_typeinfo::{FunctionId, TypeParameterId};
@@ -70,6 +70,12 @@ struct EnclosingBodyContext {
     unreachable: bool,
     result_requirement: Option<TypeRequirement>,
     loop_depth: usize,
+}
+
+struct BindingAnnotation {
+    ty: Ty,
+    source: Span,
+    requirement: Option<TypeRequirement>,
 }
 
 compose_utils::define_scoped_id! {
@@ -393,21 +399,9 @@ impl<'a, 'b> Body<'a, 'b> {
     fn let_binding(&mut self, binding: LetBinding<'_>) -> Completion {
         let initial_value = binding.initial_value();
         let uninitialized = initial_value.is_none();
-        let annotation = binding.type_annotation().map(|ty| {
-            let owner = self.file.origin(binding.span(), OriginKind::Annotation);
-            let (lowered, declared) = self.local_annotation(ty, &owner);
-            let requirement_span = ty.annotation_span();
-            (
-                lowered,
-                ty.span(),
-                declared.map(|declared| TypeRequirement {
-                    span: requirement_span,
-                    ty: declared,
-                }),
-            )
-        });
+        let annotation = self.binding_annotation(binding);
         let value = match initial_value {
-            Some(expr) => self.expr_expected(expr, annotation.as_ref().map(|entry| &entry.0)),
+            Some(expr) => self.expr_expected(expr, annotation.as_ref().map(|entry| &entry.ty)),
             None => Completion::Value(self.error(
                 binding.span(),
                 "uninitialized locals are not supported by static checking",
@@ -442,27 +436,27 @@ impl<'a, 'b> Body<'a, 'b> {
             return Completion::NoNormalValue;
         };
         let can_annotate = annotation.is_none();
-        let ty = if let Some((expected, annotation_span, requirement)) = annotation {
+        let ty = if let Some(annotation) = annotation {
             let span = binding
                 .initial_value()
                 .map_or_else(|| binding.span(), |expr| expr.span());
             let mut origin = self.file.origin(span, OriginKind::Annotation);
-            if let Some(requirement) = requirement.clone() {
+            if let Some(requirement) = annotation.requirement.clone() {
                 origin = origin.with_requirement(requirement);
             }
-            self.solver.compatible(&expected, &actual, origin);
+            self.solver.compatible(&annotation.ty, &actual, origin);
             let mut origin = Origin::new(
-                self.file.id(annotation_span),
+                self.file.id(annotation.source),
                 binding
                     .type_annotation()
                     .expect("annotation exists")
                     .annotation_span(),
                 OriginKind::Declaration,
             );
-            if let Some(requirement) = requirement {
+            if let Some(requirement) = annotation.requirement {
                 origin = origin.with_requirement(requirement);
             }
-            self.solver.declared(expected, &origin)
+            self.solver.declared(annotation.ty, &origin)
         } else {
             // A source local owns an inference slot. Binding it to already known
             // information reuses that fact's establishment, including aliases.
@@ -499,6 +493,20 @@ impl<'a, 'b> Body<'a, 'b> {
         } else {
             Completion::NoNormalValue
         }
+    }
+
+    fn binding_annotation(&mut self, binding: LetBinding<'_>) -> Option<BindingAnnotation> {
+        let annotation = binding.type_annotation()?;
+        let owner = self.file.origin(binding.span(), OriginKind::Annotation);
+        let (ty, declared) = self.local_annotation(annotation, &owner);
+        Some(BindingAnnotation {
+            ty,
+            source: annotation.span(),
+            requirement: declared.map(|ty| TypeRequirement {
+                span: annotation.annotation_span(),
+                ty,
+            }),
+        })
     }
 
     /// Retain the return expression and declared result as diagnostic context.
@@ -2044,79 +2052,8 @@ impl<'a, 'b> Body<'a, 'b> {
         let span = expr.span();
         let origin = self.file.origin(span, OriginKind::Definition);
         let ty = match expr {
-            Expr::Unary(unary) => {
-                let value = self.expr(unary.expr());
-                let expected = match unary.op() {
-                    UnOp::Plus | UnOp::Minus => Ty::Int,
-                    UnOp::Bang => Ty::Bool,
-                    _ => return Completion::Value(self.error(span, "unsupported unary operator")),
-                };
-                if let Some(actual) = value.type_for_check() {
-                    self.solver.compatible(
-                        &expected,
-                        actual,
-                        self.file
-                            .origin(unary.expr().span(), OriginKind::argument(0)),
-                    );
-                }
-                return if value.completes_normally() {
-                    Completion::Value(expected)
-                } else {
-                    Completion::UnreachableValue(expected)
-                };
-            }
-            Expr::Binary(binary) => {
-                let lhs = self.expr(binary.lhs());
-                let rhs = self.expr(binary.rhs());
-                if matches!(binary.op(), BinOp::Eq | BinOp::Neq) {
-                    let identity = compose_typeinfo::semantic::partial_eq_identity();
-                    if let (Some(left), Some(right)) = (lhs.type_for_check(), rhs.type_for_check())
-                    {
-                        self.solver.require_bound(
-                            left.clone(),
-                            Ty::App(identity.clone(), vec![right.clone()]),
-                            compose_typeinfo::EvidenceMode::Dynamic,
-                            origin,
-                        );
-                        self.file
-                            .operator_dispatch
-                            .insert(self.file.id(span), identity);
-                    }
-                    return if lhs.completes_normally() && rhs.completes_normally() {
-                        Completion::Value(Ty::Bool)
-                    } else {
-                        Completion::UnreachableValue(Ty::Bool)
-                    };
-                }
-                let expected = match binary.op() {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => Ty::Int,
-                    BinOp::And | BinOp::Or => Ty::Bool,
-                    _ => return Completion::Value(self.error(span, "unsupported binary operator")),
-                };
-                if let Some(lhs) = lhs.type_for_check() {
-                    self.solver.compatible(
-                        &expected,
-                        lhs,
-                        self.file
-                            .origin(binary.lhs().span(), OriginKind::argument(0)),
-                    );
-                }
-                if let Some(rhs) = rhs.type_for_check() {
-                    self.solver.compatible(
-                        &expected,
-                        rhs,
-                        self.file
-                            .origin(binary.rhs().span(), OriginKind::argument(1)),
-                    );
-                }
-                let short_circuit =
-                    matches!(binary.op(), BinOp::And | BinOp::Or) && lhs.completes_normally();
-                return if (lhs.completes_normally() && rhs.completes_normally()) || short_circuit {
-                    Completion::Value(expected)
-                } else {
-                    Completion::UnreachableValue(expected)
-                };
-            }
+            Expr::Unary(unary) => return self.unary_expression(unary),
+            Expr::Binary(binary) => return self.binary_expression(binary),
             Expr::Array(literal) => return self.vector_literal(literal),
             Expr::ClassLiteral(literal) => return self.class_literal(literal),
             Expr::FieldAccess(access) => return self.class_field(access),
@@ -2153,6 +2090,84 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => self.error(span, "unsupported expression in static checking"),
         };
         Completion::Value(ty)
+    }
+
+    fn unary_expression(&mut self, unary: Unary<'_>) -> Completion {
+        let value = self.expr(unary.expr());
+        let expected = match unary.op() {
+            UnOp::Plus | UnOp::Minus => Ty::Int,
+            UnOp::Bang => Ty::Bool,
+            _ => {
+                return Completion::Value(self.error(unary.span(), "unsupported unary operator"));
+            }
+        };
+        if let Some(actual) = value.type_for_check() {
+            self.solver.compatible(
+                &expected,
+                actual,
+                self.file
+                    .origin(unary.expr().span(), OriginKind::argument(0)),
+            );
+        }
+        if value.completes_normally() {
+            Completion::Value(expected)
+        } else {
+            Completion::UnreachableValue(expected)
+        }
+    }
+
+    fn binary_expression(&mut self, binary: Binary<'_>) -> Completion {
+        let lhs = self.expr(binary.lhs());
+        let rhs = self.expr(binary.rhs());
+        if matches!(binary.op(), BinOp::Eq | BinOp::Neq) {
+            let identity = compose_typeinfo::semantic::partial_eq_identity();
+            if let (Some(left), Some(right)) = (lhs.type_for_check(), rhs.type_for_check()) {
+                self.solver.require_bound(
+                    left.clone(),
+                    Ty::App(identity.clone(), vec![right.clone()]),
+                    compose_typeinfo::EvidenceMode::Dynamic,
+                    self.file.origin(binary.span(), OriginKind::Definition),
+                );
+                self.file
+                    .operator_dispatch
+                    .insert(self.file.id(binary.span()), identity);
+            }
+            return if lhs.completes_normally() && rhs.completes_normally() {
+                Completion::Value(Ty::Bool)
+            } else {
+                Completion::UnreachableValue(Ty::Bool)
+            };
+        }
+        let expected = match binary.op() {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => Ty::Int,
+            BinOp::And | BinOp::Or => Ty::Bool,
+            _ => {
+                return Completion::Value(self.error(binary.span(), "unsupported binary operator"));
+            }
+        };
+        if let Some(lhs) = lhs.type_for_check() {
+            self.solver.compatible(
+                &expected,
+                lhs,
+                self.file
+                    .origin(binary.lhs().span(), OriginKind::argument(0)),
+            );
+        }
+        if let Some(rhs) = rhs.type_for_check() {
+            self.solver.compatible(
+                &expected,
+                rhs,
+                self.file
+                    .origin(binary.rhs().span(), OriginKind::argument(1)),
+            );
+        }
+        let short_circuit =
+            matches!(binary.op(), BinOp::And | BinOp::Or) && lhs.completes_normally();
+        if (lhs.completes_normally() && rhs.completes_normally()) || short_circuit {
+            Completion::Value(expected)
+        } else {
+            Completion::UnreachableValue(expected)
+        }
     }
 }
 
