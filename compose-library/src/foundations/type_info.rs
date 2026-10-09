@@ -32,10 +32,20 @@ pub trait NativeInterface {
     }
 }
 
-/// Collect the default library's checked types and temporary Vec intrinsic.
+/// Collect the default library's checked types, interfaces, and functions.
 pub fn standard_type_info() -> TypeInfoRegistry {
     let mut registry = TypeInfoBuilder::new();
     crate::interfaces::add_conversion_declarations(&mut registry);
+    add_partial_equality(&mut registry);
+    add_native_types(&mut registry);
+    add_display(&mut registry);
+    add_global_functions(&mut registry);
+    registry
+        .finish()
+        .expect("standard-library declarations must be valid")
+}
+
+fn add_partial_equality(registry: &mut TypeInfoBuilder) {
     let equality = compose_typeinfo::semantic::partial_eq_definition();
     let application = DeclaredType::App(
         equality.identity.clone(),
@@ -47,6 +57,9 @@ pub fn standard_type_info() -> TypeInfoRegistry {
             .collect(),
     );
     registry.add_type("PartialEq", equality, application);
+}
+
+fn add_native_types(registry: &mut TypeInfoBuilder) {
     let definition = VecValue::definition();
     let ty = DeclaredType::App(
         definition.identity.clone(),
@@ -60,6 +73,9 @@ pub fn standard_type_info() -> TypeInfoRegistry {
     registry.set_vector(definition.identity.clone());
     registry.add_type("Vec", definition, ty);
     registry.add_type("String", Str::definition(), DeclaredType::Str);
+}
+
+fn add_display(registry: &mut TypeInfoBuilder) {
     let display = compose_typeinfo::semantic::display_identity();
     let display_ty = DeclaredType::App(display.clone(), vec![]);
     registry.add_type(
@@ -92,6 +108,9 @@ pub fn standard_type_info() -> TypeInfoRegistry {
             compose_typeinfo::EvidenceMode::Dynamic,
         )],
     });
+}
+
+fn add_global_functions(registry: &mut TypeInfoBuilder) {
     use crate::foundations::global_funcs::{assert, panic, print, println};
     use crate::foundations::types::func::NativeFunc;
     for data in [
@@ -105,9 +124,6 @@ pub fn standard_type_info() -> TypeInfoRegistry {
             data.signature().expect("checked output callable").clone(),
         );
     }
-    registry
-        .finish()
-        .expect("standard-library declarations must be valid")
 }
 
 #[cfg(test)]
@@ -116,7 +132,7 @@ mod tests {
     use compose_typeinfo::{FunctionParameter, Receiver, TypeExpr};
     #[compose_macros::func]
     fn size(text: Str) -> usize {
-        text.0.len()
+        text.0.chars().count()
     }
 
     #[test]

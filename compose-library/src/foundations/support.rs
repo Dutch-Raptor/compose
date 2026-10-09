@@ -17,7 +17,7 @@ pub fn eval_predicate(
     value: Value,
     callee: &str,
 ) -> SourceResult<bool> {
-    let span = predicate.span;
+    let span = predicate.span();
     let args = Args::new(span, iter::once(value));
     match predicate.call(vm, args)? {
         Value::Bool(b) => Ok(b),
@@ -43,7 +43,7 @@ pub fn eval_func(
     func: &Func,
     args: impl IntoIterator<Item = Value>,
 ) -> SourceResult<Value> {
-    func.call(vm, Args::new(func.span, args))
+    func.call(vm, Args::new(func.span(), args))
 }
 
 fn predicate_hint(value: &Value) -> Option<&'static str> {

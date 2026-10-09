@@ -114,14 +114,14 @@ impl Value {
     pub fn tap(self, vm: &mut dyn Vm, side_effect: Func) -> SourceResult<Self> {
         vm.call_func(
             &side_effect,
-            Args::new(side_effect.span, iter::once(self.clone())),
+            Args::new(side_effect.span(), iter::once(self.clone())),
         )?;
         Ok(self)
     }
 
     #[func(runtime_only)]
     pub fn pipe(self, vm: &mut dyn Vm, transform: Func) -> SourceResult<Self> {
-        vm.call_func(&transform, Args::new(transform.span, iter::once(self)))
+        vm.call_func(&transform, Args::new(transform.span(), iter::once(self)))
     }
 
     #[func(runtime_only)]

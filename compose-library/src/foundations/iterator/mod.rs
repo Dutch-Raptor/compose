@@ -345,7 +345,7 @@ impl IterValue {
             let k = eval_func(vm, &key_mapper, [v.clone()])?;
 
             let Value::Str(Str(key)) = k else {
-                bail!(key_mapper.span, "key mapper must return a string");
+                bail!(key_mapper.span(), "key mapper must return a string");
             };
 
             let v = eval_func(vm, &value_mapper, [v.clone()])?;

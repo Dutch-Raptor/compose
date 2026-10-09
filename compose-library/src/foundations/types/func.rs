@@ -23,12 +23,12 @@ use std::sync::LazyLock;
 #[derive(Clone, Debug, PartialEq)]
 #[ty(cast)]
 pub struct Func {
-    pub type_arguments: std::collections::BTreeMap<
+    pub(crate) type_arguments: std::collections::BTreeMap<
         compose_typeinfo::TypeParameterId,
         compose_typeinfo::semantic::DeclaredType,
     >,
-    pub kind: FuncKind,
-    pub span: Span,
+    pub(crate) kind: FuncKind,
+    span: Span,
 }
 
 impl Func {
@@ -110,12 +110,12 @@ impl Func {
     pub fn field(&self, field: &str, access_span: Span, sink: &mut Sink) -> StrResult<&Value> {
         let scope = self
             .scope()
-            .ok_or("Cannot access fields on user-defined functions")?;
+            .ok_or("cannot access fields on user-defined functions")?;
         match scope.get(field) {
             Some(binding) => Ok(binding.read_checked(access_span, sink)),
             None => match self.name() {
                 Some(name) => bail!("function `{name}` does not contain field `{field}`"),
-                None => bail!("Function does not contain field `{field}`"),
+                None => bail!("function does not contain field `{field}`"),
             },
         }
     }
@@ -123,23 +123,19 @@ impl Func {
     pub fn path(&self, path: &str, access_span: Span, sink: &mut Sink) -> StrResult<&Value> {
         let scope = self
             .scope()
-            .ok_or("Cannot access fields on user-defined functions")?;
+            .ok_or("cannot access fields on user-defined functions")?;
         match scope.get(path) {
             Some(binding) => Ok(binding.read_checked(access_span, sink)),
             None => match self.name() {
                 Some(name) => bail!("function `{name}` does not contain associated field `{path}`"),
-                None => bail!("Function does not contain associated field `{path}`"),
+                None => bail!("function does not contain associated field `{path}`"),
             },
         }
     }
 
     pub fn is_associated_function(&self) -> bool {
         match &self.kind {
-            FuncKind::Native(n) => match n.fn_type {
-                FuncType::Method => false,
-                FuncType::MethodMut => false,
-                FuncType::Associated => true,
-            },
+            FuncKind::Native(native) => native.fn_type == FuncType::Associated,
             FuncKind::Closure(closure) => closure.func_type == FuncType::Associated,
             FuncKind::Forwarding { .. } => false,
         }
@@ -246,12 +242,6 @@ impl From<Closure> for Func {
     fn from(closure: Closure) -> Self {
         FuncKind::Closure(Box::new(closure)).into()
     }
-}
-
-#[derive(Debug)]
-pub struct ParamInfo {
-    /// Source-visible callable name.
-    pub name: &'static str,
 }
 
 cast! {
