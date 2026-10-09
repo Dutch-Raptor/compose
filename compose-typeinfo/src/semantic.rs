@@ -110,7 +110,7 @@ impl<T> FunctionParameter<T> {
     }
 
     /// Creates a parameter that consumes the remaining positional arguments.
-    pub fn variadic(name: Option<String>, ty: T) -> Self {
+    pub const fn variadic(name: Option<String>, ty: T) -> Self {
         Self {
             name,
             ty,
@@ -119,7 +119,7 @@ impl<T> FunctionParameter<T> {
     }
 
     /// Creates an optional named parameter.
-    pub fn optional(name: String, ty: T) -> Self {
+    pub const fn optional(name: String, ty: T) -> Self {
         Self {
             name: Some(name),
             ty,
@@ -138,15 +138,19 @@ impl<T> FunctionParameter<T> {
 }
 
 /// Validate the ordered positional, variadic, then optional-named regions.
+///
+/// # Errors
+///
+/// Returns a description when names repeat or parameter modes occur out of order.
 pub fn validate_parameters<T>(parameters: &[FunctionParameter<T>]) -> Result<(), String> {
     let mut saw_variadic = false;
     let mut saw_named = false;
     let mut names = std::collections::BTreeSet::new();
     for parameter in parameters {
-        if let Some(name) = &parameter.name {
-            if !names.insert(name) {
-                return Err(format!("duplicate parameter `{name}`"));
-            }
+        if let Some(name) = &parameter.name
+            && !names.insert(name)
+        {
+            return Err(format!("duplicate parameter `{name}`"));
         }
         match parameter.mode {
             ParameterMode::Positional if saw_variadic || saw_named => {
@@ -167,13 +171,18 @@ pub fn validate_parameters<T>(parameters: &[FunctionParameter<T>]) -> Result<(),
                     .as_ref()
                     .ok_or("named parameter requires a name")?;
             }
-            _ => {}
+            ParameterMode::Positional => {}
         }
     }
     Ok(())
 }
 
 /// Match each supplied argument to its declared parameter without evaluating values.
+///
+/// # Errors
+///
+/// Returns a description when the signature is invalid or the supplied argument
+/// names and positions cannot be matched to it.
 pub fn match_arguments<T>(
     parameters: &[FunctionParameter<T>],
     arguments: &[Option<String>],
@@ -299,7 +308,8 @@ impl<V, E> TypeExpr<V, E> {
     }
 
     /// Build a nominal application; callers are responsible for checking arity.
-    pub fn app(name: TypeName, arguments: Vec<Self>) -> Self {
+    #[must_use]
+    pub const fn app(name: TypeName, arguments: Vec<Self>) -> Self {
         Self::App(name, arguments)
     }
 
@@ -411,6 +421,8 @@ impl<V, E> TypeExpr<V, E> {
     }
 }
 
+type HoleNamer<'a, E> = &'a dyn Fn(&E) -> Option<usize>;
+
 /// A borrowed formatting view that leaves the underlying type unchanged.
 struct TypeDisplay<'a, V, E> {
     /// The complete type tree to render.
@@ -420,7 +432,7 @@ struct TypeDisplay<'a, V, E> {
     /// Select recovery leaves to highlight in diagnostic snippets.
     hole: Option<&'a dyn Fn(&E) -> bool>,
     /// Assign stable display identities to selected recovery leaves.
-    hole_name: Option<&'a dyn Fn(&E) -> Option<usize>>,
+    hole_name: Option<HoleNamer<'a, E>>,
 }
 
 impl<V, E> fmt::Display for TypeDisplay<'_, V, E> {

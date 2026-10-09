@@ -23,6 +23,8 @@ macro_rules! define_dense_id {
         impl $name {
             /// Creates an identity from its zero-based storage index.
             ///
+            /// # Panics
+            ///
             /// Panics when the index cannot be represented by this identity.
             #[must_use]
             $visibility fn from_index(index: usize) -> Self {
@@ -108,6 +110,8 @@ impl<I: Id> IdAllocator<I> {
 
     /// Returns the current identifier and advances the store.
     ///
+    /// # Panics
+    ///
     /// Panics if the identifier space is exhausted rather than returning a
     /// previously allocated identity.
     pub fn allocate(&mut self) -> I {
@@ -145,6 +149,10 @@ impl<I: Id> AtomicIdAllocator<I> {
     /// Separate starting values are useful when one semantic owner reserves a
     /// numeric partition, while the allocator continues to own advancement and
     /// exhaustion behavior.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `first` is zero.
     #[must_use]
     pub const fn starting_at(first: u64) -> Self {
         assert!(first != 0, "typed identifiers must be non-zero");
@@ -155,6 +163,8 @@ impl<I: Id> AtomicIdAllocator<I> {
     }
 
     /// Allocates the next identity.
+    ///
+    /// # Panics
     ///
     /// Panics if the identifier space is exhausted rather than returning a
     /// previously allocated identity.

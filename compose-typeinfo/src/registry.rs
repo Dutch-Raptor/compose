@@ -12,6 +12,8 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
+type NominalArities = HashMap<TypeName, usize>;
+
 /// A library export pairing a declaration with its annotation template.
 #[derive(Debug, Clone)]
 pub struct RegisteredType {
@@ -251,11 +253,11 @@ impl TypeInfoBuilder {
     /// indexed. No partial registry is produced.
     pub fn finish(self) -> Result<TypeInfoRegistry, Vec<DeclarationError>> {
         let mut errors = Vec::new();
-        let identities = self.index_declarations(&mut errors);
+        let nominal_arities = self.index_declarations(&mut errors);
 
-        self.validate_declarations(&identities, &mut errors);
-        self.validate_implementations(&identities, &mut errors);
-        self.validate_vector(&identities, &mut errors);
+        self.validate_declarations(&nominal_arities, &mut errors);
+        self.validate_implementations(&nominal_arities, &mut errors);
+        self.validate_vector(&nominal_arities, &mut errors);
 
         if errors.is_empty() {
             Ok(self.into_registry())
@@ -266,15 +268,15 @@ impl TypeInfoBuilder {
 
     /// Index names and nominal identities before validating references, allowing
     /// declarations to refer to definitions that appear later in the builder.
-    fn index_declarations(&self, errors: &mut Vec<DeclarationError>) -> HashMap<TypeName, usize> {
+    fn index_declarations(&self, errors: &mut Vec<DeclarationError>) -> NominalArities {
         let mut exports = BTreeSet::new();
-        let mut identities = HashMap::new();
+        let mut nominal_arities = HashMap::new();
 
         for draft in &self.types {
             if !exports.insert(draft.name.clone()) {
                 errors.push(error(&draft.name, DeclarationErrorKind::DuplicateExport));
             }
-            if identities
+            if nominal_arities
                 .insert(
                     draft.definition.identity.clone(),
                     draft.definition.parameters.len(),
@@ -293,23 +295,23 @@ impl TypeInfoBuilder {
             }
         }
 
-        identities
+        nominal_arities
     }
 
     fn validate_declarations(
         &self,
-        identities: &HashMap<TypeName, usize>,
+        nominal_arities: &NominalArities,
         errors: &mut Vec<DeclarationError>,
     ) {
         for draft in &self.types {
-            validate_type_draft(draft, identities, errors);
+            validate_type_draft(draft, nominal_arities, errors);
         }
         for draft in &self.functions {
             validate_signature(
                 &draft.name,
                 &draft.signature,
                 &HashSet::new(),
-                identities,
+                nominal_arities,
                 &mut Vec::new(),
                 errors,
             );
@@ -318,7 +320,7 @@ impl TypeInfoBuilder {
 
     fn validate_implementations(
         &self,
-        identities: &HashMap<TypeName, usize>,
+        nominal_arities: &NominalArities,
         errors: &mut Vec<DeclarationError>,
     ) {
         let interfaces: HashSet<_> = self
@@ -328,54 +330,82 @@ impl TypeInfoBuilder {
             .map(|draft| draft.definition.identity.clone())
             .collect();
         for (index, implementation) in self.implementations.iter().enumerate() {
-            let export = implementation.interface.to_string();
-            if !matches!(&implementation.interface, DeclaredType::App(name, _) if interfaces.contains(name))
-            {
+            self.validate_implementation(
+                index,
+                implementation,
+                &interfaces,
+                nominal_arities,
+                errors,
+            );
+        }
+        self.validate_reserved_witnesses(errors);
+    }
+
+    fn validate_implementation(
+        &self,
+        index: usize,
+        implementation: &crate::InterfaceImplementation,
+        interfaces: &HashSet<TypeName>,
+        nominal_arities: &NominalArities,
+        errors: &mut Vec<DeclarationError>,
+    ) {
+        let export = implementation.interface.to_string();
+        if !matches!(&implementation.interface, DeclaredType::App(name, _) if interfaces.contains(name))
+        {
+            errors.push(error(&export, DeclarationErrorKind::InvalidInterface));
+        }
+        let mut scope = HashSet::new();
+        collect_parameters(&implementation.target, &mut scope);
+        collect_parameters(&implementation.interface, &mut scope);
+        validate_type(
+            &export,
+            &implementation.interface,
+            &scope,
+            nominal_arities,
+            &mut Vec::new(),
+            errors,
+        );
+        validate_type(
+            &export,
+            &implementation.target,
+            &scope,
+            nominal_arities,
+            &mut Vec::new(),
+            errors,
+        );
+        for (ty, interface, _) in &implementation.bounds {
+            validate_type(
+                &export,
+                ty,
+                &scope,
+                nominal_arities,
+                &mut Vec::new(),
+                errors,
+            );
+            validate_type(
+                &export,
+                interface,
+                &scope,
+                nominal_arities,
+                &mut Vec::new(),
+                errors,
+            );
+            if !matches!(interface, DeclaredType::App(name, _) if interfaces.contains(name)) {
                 errors.push(error(&export, DeclarationErrorKind::InvalidInterface));
             }
-            let mut scope = HashSet::new();
-            collect_parameters(&implementation.target, &mut scope);
-            collect_parameters(&implementation.interface, &mut scope);
-            validate_type(
-                &export,
-                &implementation.interface,
-                &scope,
-                identities,
-                &mut Vec::new(),
-                errors,
-            );
-            validate_type(
-                &export,
-                &implementation.target,
-                &scope,
-                identities,
-                &mut Vec::new(),
-                errors,
-            );
-            for (ty, interface, _) in &implementation.bounds {
-                validate_type(&export, ty, &scope, identities, &mut Vec::new(), errors);
-                validate_type(
-                    &export,
-                    interface,
-                    &scope,
-                    identities,
-                    &mut Vec::new(),
-                    errors,
-                );
-                if !matches!(interface, DeclaredType::App(name, _) if interfaces.contains(name)) {
-                    errors.push(error(&export, DeclarationErrorKind::InvalidInterface));
-                }
-            }
-            if self.implementations[..index]
-                .iter()
-                .any(|other| crate::coherence::implementations_overlap(other, implementation))
-            {
-                errors.push(error(
-                    &export,
-                    DeclarationErrorKind::OverlappingImplementation,
-                ));
-            }
         }
+        if self.implementations[..index]
+            .iter()
+            .any(|other| crate::coherence::implementations_overlap(other, implementation))
+        {
+            errors.push(error(
+                &export,
+                DeclarationErrorKind::OverlappingImplementation,
+            ));
+        }
+    }
+
+    fn validate_reserved_witnesses(&self, errors: &mut Vec<DeclarationError>) {
         let templates = self
             .types
             .iter()
@@ -396,13 +426,13 @@ impl TypeInfoBuilder {
 
     fn validate_vector(
         &self,
-        identities: &HashMap<TypeName, usize>,
+        nominal_arities: &NominalArities,
         errors: &mut Vec<DeclarationError>,
     ) {
         if let Some(vector) = self
             .vector
             .as_ref()
-            .filter(|vector| identities.get(*vector) != Some(&1))
+            .filter(|vector| nominal_arities.get(*vector) != Some(&1))
         {
             errors.push(DeclarationError {
                 export: vector.to_string(),
@@ -525,6 +555,7 @@ impl TypeInfoRegistry {
     }
 
     /// Library-owned coherent witness templates.
+    #[must_use]
     pub fn implementations(&self) -> &[crate::InterfaceImplementation] {
         &self.implementations
     }
@@ -575,7 +606,7 @@ fn error(export: &str, kind: DeclarationErrorKind) -> DeclarationError {
 
 fn validate_type_draft(
     draft: &TypeDraft,
-    identities: &HashMap<TypeName, usize>,
+    nominal_arities: &NominalArities,
     errors: &mut Vec<DeclarationError>,
 ) {
     let owner_scope = validate_binder_ids(&draft.name, &draft.definition.parameters, &[], errors);
@@ -608,7 +639,7 @@ fn validate_type_draft(
         &draft.name,
         &draft.ty,
         &owner_scope,
-        identities,
+        nominal_arities,
         &mut vec![DeclarationPath::TypeTemplate],
         errors,
     );
@@ -619,7 +650,7 @@ fn validate_type_draft(
             &draft.name,
             fields,
             &owner_scope,
-            identities,
+            nominal_arities,
             &mut Vec::new(),
             errors,
         ),
@@ -638,7 +669,7 @@ fn validate_type_draft(
                     &draft.name,
                     &variant.fields,
                     &owner_scope,
-                    identities,
+                    nominal_arities,
                     &mut path,
                     errors,
                 );
@@ -660,7 +691,7 @@ fn validate_type_draft(
             &draft.name,
             &method.signature,
             &HashSet::new(),
-            identities,
+            nominal_arities,
             &mut path,
             errors,
         );
@@ -672,7 +703,7 @@ fn validate_fields(
     export: &str,
     fields: &[crate::FieldDefinition],
     scope: &HashSet<TypeParameterId>,
-    identities: &HashMap<TypeName, usize>,
+    nominal_arities: &NominalArities,
     path: &mut Vec<DeclarationPath>,
     errors: &mut Vec<DeclarationError>,
 ) {
@@ -686,7 +717,7 @@ fn validate_fields(
                 kind: DeclarationErrorKind::DuplicateField(field.name.clone()),
             });
         }
-        validate_type(export, &field.ty, scope, identities, path, errors);
+        validate_type(export, &field.ty, scope, nominal_arities, path, errors);
         path.pop();
     }
 }
@@ -695,7 +726,7 @@ fn validate_signature(
     export: &str,
     signature: &CallableSignature,
     enclosing: &HashSet<TypeParameterId>,
-    identities: &HashMap<TypeName, usize>,
+    nominal_arities: &NominalArities,
     path: &mut Vec<DeclarationPath>,
     errors: &mut Vec<DeclarationError>,
 ) {
@@ -730,15 +761,22 @@ fn validate_signature(
         path.push(DeclarationPath::Parameter(
             FunctionParameterSlot::from_index(index),
         ));
-        validate_type(export, &parameter.ty, &scope, identities, path, errors);
+        validate_type(export, &parameter.ty, &scope, nominal_arities, path, errors);
         path.pop();
     }
     for (ty, interface, _) in &signature.bounds {
-        validate_type(export, ty, &scope, identities, path, errors);
-        validate_type(export, interface, &scope, identities, path, errors);
+        validate_type(export, ty, &scope, nominal_arities, path, errors);
+        validate_type(export, interface, &scope, nominal_arities, path, errors);
     }
     path.push(DeclarationPath::Result);
-    validate_type(export, &signature.result, &scope, identities, path, errors);
+    validate_type(
+        export,
+        &signature.result,
+        &scope,
+        nominal_arities,
+        path,
+        errors,
+    );
     path.pop();
 }
 
@@ -769,7 +807,7 @@ fn validate_type(
     export: &str,
     ty: &DeclaredType,
     scope: &HashSet<TypeParameterId>,
-    identities: &HashMap<TypeName, usize>,
+    nominal_arities: &NominalArities,
     path: &mut Vec<DeclarationPath>,
     errors: &mut Vec<DeclarationError>,
 ) {
@@ -789,7 +827,7 @@ fn validate_type(
             }
         }
         DeclaredType::App(identity, arguments) => {
-            match identities.get(identity) {
+            match nominal_arities.get(identity) {
                 None => errors.push(DeclarationError {
                     export: export.into(),
                     path: path.clone(),
@@ -811,7 +849,7 @@ fn validate_type(
                 path.push(DeclarationPath::TypeArgument(TypeArgumentSlot::from_index(
                     index,
                 )));
-                validate_type(export, argument, scope, identities, path, errors);
+                validate_type(export, argument, scope, nominal_arities, path, errors);
                 path.pop();
             }
         }
@@ -826,11 +864,11 @@ fn validate_type(
                 path.push(DeclarationPath::Parameter(
                     FunctionParameterSlot::from_index(index),
                 ));
-                validate_type(export, &parameter.ty, scope, identities, path, errors);
+                validate_type(export, &parameter.ty, scope, nominal_arities, path, errors);
                 path.pop();
             }
             path.push(DeclarationPath::Result);
-            validate_type(export, result, scope, identities, path, errors);
+            validate_type(export, result, scope, nominal_arities, path, errors);
             path.pop();
         }
         DeclaredType::Unknown(_) | DeclaredType::Var(_) => {

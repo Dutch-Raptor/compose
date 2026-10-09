@@ -63,11 +63,13 @@ pub struct FunctionId(SymbolId);
 impl FunctionId {
     /// Retain a symbol identity after establishing that it denotes a callable.
     /// Prefer the resolver's checked conversion when a symbol table is available.
+    #[must_use]
     pub const fn from_symbol(symbol: SymbolId) -> Self {
         Self(symbol)
     }
 
     /// The identity used by mixed symbol tables and resolution.
+    #[must_use]
     pub const fn symbol(self) -> SymbolId {
         self.0
     }
@@ -87,11 +89,13 @@ pub struct FieldId(SymbolId);
 impl FieldId {
     /// Retain a symbol identity after establishing that it denotes a field.
     /// Prefer the resolver's checked conversion when a symbol table is available.
+    #[must_use]
     pub const fn from_symbol(symbol: SymbolId) -> Self {
         Self(symbol)
     }
 
     /// The identity used by mixed symbol tables and resolution.
+    #[must_use]
     pub const fn symbol(self) -> SymbolId {
         self.0
     }
@@ -122,16 +126,19 @@ impl TypeParameterId {
     ///
     /// The caller must establish the symbol's role from its declaration or generic
     /// scope. A `SymbolId` itself contains no information about that role.
+    #[must_use]
     pub const fn from_symbol(symbol: SymbolId) -> Self {
         Self(symbol)
     }
 
     /// Allocate a synthetic binder using the shared fresh-symbol allocator.
+    #[must_use]
     pub fn fresh() -> Self {
         Self(SymbolId::fresh())
     }
 
     /// The underlying identity used for resolution and diagnostic name lookup.
+    #[must_use]
     pub const fn symbol(self) -> SymbolId {
         self.0
     }

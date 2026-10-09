@@ -38,7 +38,8 @@ pub enum Name {
 
 impl Name {
     /// Creates a name whose identity comes from a resolved source symbol.
-    pub fn source(symbol: SymbolId) -> Self {
+    #[must_use]
+    pub const fn source(symbol: SymbolId) -> Self {
         Self::Source(symbol)
     }
 
@@ -51,8 +52,8 @@ impl Name {
 impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Name::Source(symbol) => write!(f, "{symbol:?}"),
-            Name::Std(name) => write!(f, "{name}"),
+            Self::Source(symbol) => write!(f, "{symbol:?}"),
+            Self::Std(name) => write!(f, "{name}"),
         }
     }
 }
@@ -76,7 +77,8 @@ impl TypeName {
     }
 
     /// Borrow the display name associated with this identity.
-    pub fn name(&self) -> &Name {
+    #[must_use]
+    pub const fn name(&self) -> &Name {
         &self.name
     }
 }
@@ -98,7 +100,8 @@ impl InterfaceName {
     }
 
     /// Creates an interface name backed by a resolved source symbol.
-    pub fn source(symbol: SymbolId) -> Self {
+    #[must_use]
+    pub const fn source(symbol: SymbolId) -> Self {
         Self(Name::source(symbol))
     }
 
@@ -108,7 +111,8 @@ impl InterfaceName {
     }
 
     /// Borrow the display name associated with this identity.
-    pub fn name(&self) -> &Name {
+    #[must_use]
+    pub const fn name(&self) -> &Name {
         &self.0
     }
 }

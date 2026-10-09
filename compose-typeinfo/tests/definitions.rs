@@ -6,7 +6,7 @@ use compose_typeinfo::{
 };
 
 #[test]
-fn nominal_definitions_preserve_generic_fields_variants_and_methods() {
+fn nominal_definitions_preserve_generic_fields_variants_and_methods() -> Result<(), &'static str> {
     let parameter = TypeParameterId::fresh();
     let identity = TypeName::new("Container");
     let item = T::Param(parameter);
@@ -59,10 +59,11 @@ fn nominal_definitions_preserve_generic_fields_variants_and_methods() {
     );
     assert_eq!(definition.methods[0].signature.parameters[1].ty, item);
     let DefinitionKind::Enum(variants) = sum.kind else {
-        panic!("enum definition");
+        return Err("expected an enum definition");
     };
     assert_eq!(variants[0].fields[0].ty, T::Param(parameter));
-    assert_eq!(definition.clone().identity, identity);
+    assert_eq!(definition.identity, identity);
+    Ok(())
 }
 
 #[test]

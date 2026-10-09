@@ -402,14 +402,10 @@ mod tests {
         let blanket = InterfaceImplementation {
             target: t.clone(),
             interface: T::App(into.clone(), vec![u.clone()]),
-            bounds: vec![(
-                u.clone(),
-                T::App(from.clone(), vec![t]),
-                EvidenceMode::Concrete,
-            )],
+            bounds: vec![(u, T::App(from.clone(), vec![t]), EvidenceMode::Concrete)],
         };
         let reserved = T::App(into.clone(), vec![T::Param(TypeParameterId::fresh())]);
-        assert!(reserved_conflicts([reserved.clone()], &[blanket.clone()]).is_empty());
+        assert!(reserved_conflicts([reserved.clone()], std::slice::from_ref(&blanket)).is_empty());
         let forbidden = InterfaceImplementation {
             target: T::Str,
             interface: T::App(from.clone(), vec![T::App(into.clone(), vec![T::Str])]),
