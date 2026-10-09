@@ -27,80 +27,86 @@ pub fn write_diagnostics(
     config: &Config,
 ) -> Result<(), compose_codespan_reporting::files::Error> {
     for diag in warnings.iter().chain(errors) {
-        let mut diagnostic = match diag.severity {
-            Severity::Error => diagnostic::Diagnostic::error(),
-            Severity::Warning => diagnostic::Diagnostic::warning(),
-            Severity::Note => diagnostic::Diagnostic::note(),
-        }
-        .with_message(diag.message.clone())
-        .with_labels_iter(
-            diag_label(diag)
-                .into_iter()
-                .chain(diag.labels.iter().flat_map(create_label)),
-        );
-
-        for fix in &diag.fixes {
-            let Some(file_id) = fix.span.id() else {
-                continue;
-            };
-            let mut engine = PatchEngine::new();
-            let Ok(source) = world.source(file_id) else {
-                continue;
-            };
-            let Some(snippet) = source.span_text(fix.span) else {
-                continue;
-            };
-            let Some(offset) = fix.span.range().map(|r| r.start) else {
-                continue;
-            };
-
-            engine.add_patches(fix.patches.iter().cloned());
-            let Ok(patched) = engine.apply_all_with_offset(snippet, offset) else {
-                continue;
-            };
-
-            let message = format!(
-                "suggested fix: {}:\n`{}`",
-                fix.message.trim_end_matches(':'),
-                patched
-            );
-            match fix.display {
-                FixDisplay::Inline { span } => diagnostic
-                    .labels
-                    .extend(create_label(&Label::secondary(span, message))),
-                FixDisplay::Footer => {
-                    diagnostic.notes.push(message);
-                }
-            }
-        }
-
-        diagnostic
-            .notes
-            .extend(diag.notes.iter().map(|n| format!("note: {n}")));
-        diagnostic
-            .notes
-            .extend(diag.hints.iter().map(|h| format!("help: {h}")));
-
-        if let Some(code) = &diag.code {
-            diagnostic = diagnostic.with_code(code.code).with_note(eco_format!(
-                "help: for more information about this error, try `compose explain {}`",
-                code.code
-            ))
-        }
-
+        let diagnostic = render_diagnostic(world, diag);
         term::emit(writer, config, &world, &diagnostic)?;
-
-        for point in &diag.trace {
-            let message = point.value.to_string();
-            let mut help = diagnostic::Diagnostic::help().with_message(message);
-            if let (Some(id), Some(range)) = (point.span.id(), point.span.range()) {
-                help = help.with_label(diagnostic::Label::primary(id, range));
-            }
-
-            term::emit(writer, config, &world, &help)?;
-        }
+        write_trace(world, writer, config, diag)?;
     }
 
+    Ok(())
+}
+
+fn render_diagnostic(
+    world: &dyn World,
+    source: &SourceDiagnostic,
+) -> diagnostic::Diagnostic<FileId> {
+    let mut rendered = match source.severity {
+        Severity::Error => diagnostic::Diagnostic::error(),
+        Severity::Warning => diagnostic::Diagnostic::warning(),
+        Severity::Note => diagnostic::Diagnostic::note(),
+    }
+    .with_message(source.message.clone())
+    .with_labels_iter(
+        diag_label(source)
+            .into_iter()
+            .chain(source.labels.iter().flat_map(create_label)),
+    );
+
+    for fix in &source.fixes {
+        add_fix_preview(world, &mut rendered, fix);
+    }
+    rendered
+        .notes
+        .extend(source.notes.iter().map(|note| format!("note: {note}")));
+    rendered
+        .notes
+        .extend(source.hints.iter().map(|hint| format!("help: {hint}")));
+    if let Some(code) = &source.code {
+        rendered = rendered.with_code(code.code).with_note(eco_format!(
+            "help: for more information about this error, try `compose explain {}`",
+            code.code
+        ));
+    }
+    rendered
+}
+
+fn add_fix_preview(world: &dyn World, diagnostic: &mut diagnostic::Diagnostic<FileId>, fix: &Fix) {
+    let Some(message) = render_fix_preview(world, fix) else {
+        return;
+    };
+    match fix.display {
+        FixDisplay::Inline { span } => diagnostic
+            .labels
+            .extend(create_label(&Label::secondary(span, message))),
+        FixDisplay::Footer => diagnostic.notes.push(message),
+    }
+}
+
+fn render_fix_preview(world: &dyn World, fix: &Fix) -> Option<String> {
+    let source = world.source(fix.span.id()?).ok()?;
+    let snippet = source.span_text(fix.span)?;
+    let offset = fix.span.range()?.start;
+    let mut engine = PatchEngine::new();
+    engine.add_patches(fix.patches.iter().cloned());
+    let patched = engine.apply_all_with_offset(snippet, offset).ok()?;
+    Some(format!(
+        "suggested fix: {}:\n`{patched}`",
+        fix.message.trim_end_matches(':')
+    ))
+}
+
+fn write_trace(
+    world: &dyn World,
+    writer: &mut dyn WriteColor,
+    config: &Config,
+    diagnostic: &SourceDiagnostic,
+) -> Result<(), compose_codespan_reporting::files::Error> {
+    for point in &diagnostic.trace {
+        let mut help = diagnostic::Diagnostic::help().with_message(point.value.to_string());
+        if let (Some(id), Some(range)) = (point.span.id(), point.span.range()) {
+            help = help.with_label(diagnostic::Label::primary(id, range));
+        }
+        term::emit(writer, config, &world, &help)?;
+    }
     Ok(())
 }
 
@@ -115,12 +121,10 @@ pub fn write_diagnostics_to_string(
 
     let mut output = String::new();
 
-    write_diagnostics(world, warnings, errors, color_writer, &config)
+    write_diagnostics(world, errors, warnings, color_writer, &config)
         .expect("failed to write diagnostics");
 
-    output.push_str(
-        &String::from_utf8(diags_buffer).expect("failed to convert diagnostics to string"),
-    );
+    output.push_str(&String::from_utf8(diags_buffer).expect("diagnostics are valid UTF-8"));
     output.trim_end().to_string()
 }
 
@@ -549,7 +553,7 @@ impl<T> Trace<T> for SourceResult<T> {
                     Some(error_range)
                         if error.span.id() == span.id()
                             && trace_range.start <= error_range.start
-                            && error_range.end >= trace_range.end => {}
+                            && error_range.end <= trace_range.end => {}
                     _ => error.trace.push(Spanned::new(make_point(), span)),
                 }
             }
@@ -647,7 +651,7 @@ where
 /// A result type with a file-related error.
 pub type FileResult<T> = Result<T, FileError>;
 
-/// An error that occurred while trying to load of a file.
+/// An error that occurred while trying to load a file.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub enum FileError {
     /// A file was not found at this path.
@@ -717,5 +721,82 @@ impl From<FromUtf8Error> for FileError {
 impl From<FileError> for EcoString {
     fn from(err: FileError) -> Self {
         eco_format!("{err}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Library;
+    use compose_syntax::Source;
+
+    struct TestWorld {
+        source: Source,
+        library: Library,
+    }
+
+    impl TestWorld {
+        fn new() -> Self {
+            Self {
+                source: Source::from_string("diagnostic-test", "value"),
+                library: Library::empty(),
+            }
+        }
+    }
+
+    impl World for TestWorld {
+        fn entry_point(&self) -> FileId {
+            self.source.id()
+        }
+
+        fn source(&self, file_id: FileId) -> FileResult<Source> {
+            (file_id == self.source.id())
+                .then(|| self.source.clone())
+                .ok_or_else(|| FileError::NotFound(file_id.path().0.clone()))
+        }
+
+        fn library(&self) -> &Library {
+            &self.library
+        }
+
+        fn write(
+            &self,
+            _write: &mut dyn FnMut(&mut dyn io::Write) -> io::Result<()>,
+        ) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn read(
+            &self,
+            _read: &mut dyn FnMut(&mut dyn io::Read) -> io::Result<()>,
+        ) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn string_rendering_places_warnings_before_errors() {
+        let world = TestWorld::new();
+        let error = SourceDiagnostic::error(Span::detached(), "error message");
+        let warning = SourceDiagnostic::warning(Span::detached(), "warning message");
+
+        let rendered = write_diagnostics_to_string(&world, &[error], &[warning]);
+
+        let warning_position = rendered.find("warning message").expect("rendered warning");
+        let error_position = rendered.find("error message").expect("rendered error");
+        assert!(warning_position < error_position);
+    }
+
+    #[test]
+    fn trace_omits_calls_that_contain_the_primary_error() {
+        let file = FileId::fake("trace-test");
+        let error = SourceDiagnostic::error(Span::fake(file, 3..5), "failure");
+        let result: SourceResult<()> = Err(eco_vec![error]);
+
+        let errors = result
+            .trace(|| TracePoint::Call(None), Span::fake(file, 0..8))
+            .expect_err("fixture error");
+
+        assert!(errors[0].trace.is_empty());
     }
 }
