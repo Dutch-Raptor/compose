@@ -448,4 +448,3 @@ the optional no-concrete-members advisory lint.
 
 This consolidated document supersedes the recommendations in
 [the earlier bounds-options comparison](interface-concrete-bounds-options.md).
-

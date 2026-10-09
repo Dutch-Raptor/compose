@@ -9,6 +9,6 @@ fn seed() -> Int { 7 }
 
 pub mod detail {
     use super::{seed};
-    
+
     pub fn read() -> Int { seed() }
 }

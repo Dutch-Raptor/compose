@@ -16,8 +16,12 @@ members = [
     "compose-doc-macros",
     "compose-doc",
     "compose-codespan-reporting",
-    "compose-types", "compose-resolve", "compose-project", "compose-test-support",
-    "compose-ir"]
+    "compose-types",
+    "compose-resolve",
+    "compose-project",
+    "compose-test-support",
+    "compose-ir",
+]
 
 exclude = ["editors/zed"]
 
