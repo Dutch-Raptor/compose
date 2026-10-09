@@ -136,6 +136,10 @@ impl ProgramResolution {
         self.graph_modules.get(&module).copied()
     }
 
+    fn resolver_module(&self, graph_module: ModuleId) -> Option<crate::module::ModuleId> {
+        self.resolver_modules.get(&graph_module).copied()
+    }
+
     pub(crate) fn binding_symbol(&self, module: ModuleId, name: &str) -> Option<crate::SymbolId> {
         let binding = self.index.modules[module.index()].bindings.get(name)?;
         Some(
@@ -191,7 +195,11 @@ impl NameResolver<'_, '_> {
         self.frames.bind_lexical(name.get().clone(), symbol);
     }
     /// Resolve one declared tree against pre-collected declaration identities.
-    /// All graph sources must already be indexed in the resolver's ExprIdTable.
+    /// All graph sources must already be indexed in the resolver's `ExprIdTable`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the expression table omits syntax from `graph`.
     pub fn resolve_program(&mut self, graph: &ModuleGraph) -> ResolutionResult {
         let index = ProgramIndex::link(graph);
         for diagnostic in &index.diagnostics {
@@ -200,13 +208,70 @@ impl NameResolver<'_, '_> {
                 diagnostic.message.clone(),
             ));
         }
-        self.modules[1].name = "root".into();
+        let (graph_modules, resolver_modules) = self.prepare_program_modules(graph, &index);
+        let symbols = self.declare_program_symbols(graph, &index, &resolver_modules);
+        let alias_symbols = self.declare_alias_symbols(&index, &symbols, &resolver_modules);
+        self.link_alias_chains(&index, &alias_symbols);
+        self.program = Some(ProgramResolution {
+            index,
+            symbols,
+            alias_symbols,
+            graph_modules,
+            resolver_modules,
+        });
+        for (module_id, module) in graph.modules() {
+            self.resolve_program_module(module_id, module);
+        }
+        ResolutionResult {
+            program: self.program.clone(),
+            modules: self.modules.clone(),
+            symbol_table: self.symbol_table.clone(),
+            sink: self.sink.clone(),
+            usages: self.symbol_usage.clone(),
+            unresolved_symbols: self.unresolved_symbols.clone(),
+            scopes: self.frames.to_scopes(),
+            expr_to_symbol: self.expr_to_symbol.clone(),
+            lambda_captures: self.lambda_captures.clone(),
+        }
+    }
+
+    fn prepare_program_modules(
+        &mut self,
+        graph: &ModuleGraph,
+        index: &ProgramIndex,
+    ) -> (
+        fxhash::FxHashMap<crate::module::ModuleId, ModuleId>,
+        fxhash::FxHashMap<ModuleId, crate::module::ModuleId>,
+    ) {
+        self.modules
+            .iter_mut()
+            .find(|module| module.id == self.current_module)
+            .expect("standalone root module should exist")
+            .name = "root".into();
         for module in index.modules.iter().skip(1) {
             self.modules.push(crate::module::Module {
                 name: module.path.clone().into(),
                 id: self.module_ids.allocate(),
             });
         }
+        let graph_modules: fxhash::FxHashMap<_, _> = graph
+            .modules()
+            .zip(self.modules.iter().skip(1))
+            .map(|((graph_id, _), module)| (module.id, graph_id))
+            .collect();
+        let resolver_modules = graph_modules
+            .iter()
+            .map(|(resolver, graph)| (*graph, *resolver))
+            .collect();
+        (graph_modules, resolver_modules)
+    }
+
+    fn declare_program_symbols(
+        &mut self,
+        graph: &ModuleGraph,
+        index: &ProgramIndex,
+        resolver_modules: &fxhash::FxHashMap<ModuleId, crate::module::ModuleId>,
+    ) -> BTreeMap<DeclarationId, crate::SymbolId> {
         let mut symbols = BTreeMap::new();
         for (declaration_id, declaration) in index.declarations.iter() {
             let id = self.symbol_ids.allocate();
@@ -218,7 +283,7 @@ impl NameResolver<'_, '_> {
             let mut symbol = Symbol::new(
                 declaration.name.clone().into(),
                 id,
-                self.modules[declaration.home.index() + 1].id,
+                resolver_modules[&declaration.home],
                 origin,
             );
             symbol.with_kind(match declaration.kind {
@@ -239,6 +304,15 @@ impl NameResolver<'_, '_> {
             }
             symbols.insert(declaration_id, id);
         }
+        symbols
+    }
+
+    fn declare_alias_symbols(
+        &mut self,
+        index: &ProgramIndex,
+        symbols: &BTreeMap<DeclarationId, crate::SymbolId>,
+        resolver_modules: &fxhash::FxHashMap<ModuleId, crate::module::ModuleId>,
+    ) -> BTreeMap<Span, crate::SymbolId> {
         let mut alias_symbols = BTreeMap::new();
         for module in &index.modules {
             for (name, binding) in &module.bindings {
@@ -248,7 +322,7 @@ impl NameResolver<'_, '_> {
                     let mut alias = Symbol::new(
                         name.clone().into(),
                         id,
-                        self.modules[binding.home.index() + 1].id,
+                        resolver_modules[&binding.home],
                         SymbolOrigin::Import(self.expr_id(binding.span)),
                     );
                     alias
@@ -259,6 +333,14 @@ impl NameResolver<'_, '_> {
                 }
             }
         }
+        alias_symbols
+    }
+
+    fn link_alias_chains(
+        &mut self,
+        index: &ProgramIndex,
+        alias_symbols: &BTreeMap<Span, crate::SymbolId>,
+    ) {
         for module in &index.modules {
             for binding in module
                 .bindings
@@ -271,51 +353,38 @@ impl NameResolver<'_, '_> {
                 {
                     self.symbol_table
                         .get_mut(alias_symbols[&binding.span])
-                        .unwrap()
+                        .expect("explicit alias symbol should be declared")
                         .alias_of(*target);
                 }
             }
         }
-        let graph_modules = graph
-            .modules()
-            .zip(self.modules.iter().skip(1))
-            .map(|((graph_id, _), module)| (module.id, graph_id))
-            .collect();
-        self.program = Some(ProgramResolution {
-            index,
-            symbols,
-            alias_symbols,
-            graph_modules,
-        });
-        for (module_id, module) in graph.modules() {
-            self.graph_module = Some(module_id);
-            self.current_module = self.modules[module_id.index() + 1].id;
-            self.frames.enter_frame(
-                self.scope_ids.allocate(),
-                ScopeSource::module(self.current_module_id()),
-            );
-            let body = module.body_node();
-            self.resolve_code(
-                body.children().filter_map(SyntaxNode::cast).collect(),
-                body.children().filter_map(SyntaxNode::cast).collect(),
-                body.children().filter_map(SyntaxNode::cast).collect(),
-                body.children().filter_map(SyntaxNode::cast).collect(),
-                body.children().filter_map(SyntaxNode::cast).collect(),
-                body.children().filter_map(SyntaxNode::cast).collect(),
-            );
-            self.frames.exit_frame();
-        }
-        ResolutionResult {
-            program: self.program.clone(),
-            modules: self.modules.clone(),
-            symbol_table: self.symbol_table.clone(),
-            sink: self.sink.clone(),
-            usages: self.symbol_usage.clone(),
-            unresolved_symbols: self.unresolved_symbols.clone(),
-            scopes: self.frames.to_scopes(),
-            expr_to_symbol: self.expr_to_symbol.clone(),
-            lambda_captures: self.lambda_captures.clone(),
-        }
+    }
+
+    fn resolve_program_module(
+        &mut self,
+        module_id: ModuleId,
+        module: &compose_project::ModuleNode,
+    ) {
+        self.graph_module = Some(module_id);
+        self.current_module = self
+            .program
+            .as_ref()
+            .and_then(|program| program.resolver_module(module_id))
+            .expect("linked graph module should have a resolver module");
+        self.frames.enter_frame(
+            self.scope_ids.allocate(),
+            ScopeSource::module(self.current_module_id()),
+        );
+        let body = module.body_node();
+        self.resolve_code(
+            body.children().filter_map(SyntaxNode::cast).collect(),
+            body.children().filter_map(SyntaxNode::cast).collect(),
+            body.children().filter_map(SyntaxNode::cast).collect(),
+            body.children().filter_map(SyntaxNode::cast).collect(),
+            body.children().filter_map(SyntaxNode::cast).collect(),
+            body.children().filter_map(SyntaxNode::cast).collect(),
+        );
+        self.frames.exit_frame();
     }
 
     fn source_path(&self, components: &[&str]) -> Result<DeclarationId, PathError> {

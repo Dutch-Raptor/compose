@@ -64,6 +64,8 @@ pub struct ProgramResolution {
     pub alias_symbols: std::collections::BTreeMap<Span, SymbolId>,
     /// Project-graph identity corresponding to each resolver-local module.
     graph_modules: FxHashMap<ModuleId, compose_project::ModuleId>,
+    /// Resolver-local identity corresponding to each project-graph module.
+    resolver_modules: FxHashMap<compose_project::ModuleId, ModuleId>,
 }
 
 struct LambdaFrame {
