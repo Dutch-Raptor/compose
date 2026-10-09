@@ -125,7 +125,10 @@ fn builder_reports_structured_declaration_invariant_failures() {
     let errors = builder.finish().expect_err("declaration must be rejected");
     assert!(errors.iter().any(|error| {
         error.kind == DeclarationErrorKind::DuplicateBinder
-            && error.path == [DeclarationPath::TypeParameter(1)]
+            && error.path
+                == [DeclarationPath::TypeParameter(
+                    compose_typeinfo::TypeParameterSlot::from_index(1),
+                )]
     }));
     assert!(errors.iter().any(|error| {
         error.kind == DeclarationErrorKind::UnboundParameter(escaped)

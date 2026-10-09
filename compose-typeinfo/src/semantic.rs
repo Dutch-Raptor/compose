@@ -3,7 +3,7 @@
 //! Choose the [`TypeExpr`] variable and error payloads for the phase that owns the
 //! value. Declarations use the provided [`crate::semantic::DeclaredType`] alias; inference supplies
 //! live variables, and completed results use an uninhabited variable payload.
-use crate::{TypeName, TypeParameterId};
+use crate::{FunctionParameterSlot, TypeArgumentSlot, TypeName, TypeParameterId};
 use std::fmt;
 
 /// A type tree shared by declarations, inference, and checked results.
@@ -177,17 +177,18 @@ pub fn validate_parameters<T>(parameters: &[FunctionParameter<T>]) -> Result<(),
 pub fn match_arguments<T>(
     parameters: &[FunctionParameter<T>],
     arguments: &[Option<String>],
-) -> Result<Vec<usize>, String> {
+) -> Result<Vec<FunctionParameterSlot>, String> {
     validate_parameters(parameters)?;
     let positional_parameters: Vec<_> = parameters
         .iter()
         .enumerate()
         .filter(|(_, parameter)| parameter.mode == ParameterMode::Positional)
-        .map(|(index, _)| index)
+        .map(|(index, _)| FunctionParameterSlot::from_index(index))
         .collect();
     let variadic_parameter = parameters
         .iter()
-        .position(|parameter| parameter.mode == ParameterMode::Variadic);
+        .position(|parameter| parameter.mode == ParameterMode::Variadic)
+        .map(FunctionParameterSlot::from_index);
     let mut positional_count = 0;
     let mut saw_named = false;
     let mut seen_names = std::collections::BTreeSet::new();
@@ -206,6 +207,7 @@ pub fn match_arguments<T>(
                         parameter.mode == ParameterMode::OptionalNamed
                             && parameter.name.as_ref() == Some(name)
                     })
+                    .map(FunctionParameterSlot::from_index)
                     .ok_or_else(|| format!("unknown named argument `{name}`"))?,
             );
         } else {
@@ -254,9 +256,9 @@ impl<V, C> Unknown<V, C> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TypePath {
     /// A nominal type argument by declaration order.
-    Argument(usize),
+    Argument(TypeArgumentSlot),
     /// A function parameter by call order.
-    Parameter(usize),
+    Parameter(FunctionParameterSlot),
     /// The result of a function type.
     Return,
 }
@@ -323,8 +325,10 @@ impl<V, E> TypeExpr<V, E> {
     /// Follow a diagnostic path, returning `None` if its shape no longer matches.
     pub fn at_path(&self, path: &[TypePath]) -> Option<&Self> {
         path.iter().try_fold(self, |ty, step| match (ty, step) {
-            (Self::App(_, args), TypePath::Argument(i)) => args.get(*i),
-            (Self::Fn(args, _), TypePath::Parameter(i)) => args.get(*i).map(|p| &p.ty),
+            (Self::App(_, args), TypePath::Argument(slot)) => args.get(slot.index()),
+            (Self::Fn(args, _), TypePath::Parameter(slot)) => {
+                args.get(slot.index()).map(|parameter| &parameter.ty)
+            }
             (Self::Fn(_, result), TypePath::Return) => Some(result.as_ref()),
             _ => None,
         })
@@ -383,14 +387,14 @@ impl<V, E> TypeExpr<V, E> {
                 TypeExpr::Unknown(e) if test(e) => out.push(path.clone()),
                 TypeExpr::App(_, args) => {
                     for (i, t) in args.iter().enumerate() {
-                        path.push(TypePath::Argument(i));
+                        path.push(TypePath::Argument(TypeArgumentSlot::from_index(i)));
                         walk(t, test, path, out);
                         path.pop();
                     }
                 }
                 TypeExpr::Fn(args, ret) => {
                     for (i, parameter) in args.iter().enumerate() {
-                        path.push(TypePath::Parameter(i));
+                        path.push(TypePath::Parameter(FunctionParameterSlot::from_index(i)));
                         walk(&parameter.ty, test, path, out);
                         path.pop();
                     }

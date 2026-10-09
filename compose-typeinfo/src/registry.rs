@@ -6,7 +6,8 @@
 //! one atomic declaration environment.
 use crate::semantic::DeclaredType;
 use crate::{
-    CallableSignature, DefinitionKind, Receiver, TypeDefinition, TypeName, TypeParameterId,
+    CallableSignature, DefinitionKind, FunctionParameterSlot, Receiver, TypeArgumentSlot,
+    TypeDefinition, TypeName, TypeParameterId, TypeParameterSlot,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -38,7 +39,7 @@ pub enum DeclarationPath {
     /// The annotation template exported for a type name.
     TypeTemplate,
     /// A generic binder by declaration order.
-    TypeParameter(usize),
+    TypeParameter(TypeParameterSlot),
     /// A struct or variant field.
     Field(String),
     /// An enum variant.
@@ -46,11 +47,11 @@ pub enum DeclarationPath {
     /// A declared method.
     Method(String),
     /// A callable parameter by declaration order.
-    Parameter(usize),
+    Parameter(FunctionParameterSlot),
     /// A callable result.
     Result,
     /// A nominal type argument.
-    TypeArgument(usize),
+    TypeArgument(TypeArgumentSlot),
     /// The temporary collection-literal and iteration intrinsic.
     VectorIntrinsic,
 }
@@ -715,7 +716,9 @@ fn validate_signature(
     for (index, parameter) in signature.type_parameters.iter().enumerate() {
         if !names.insert(&parameter.name) {
             let mut parameter_path = path.clone();
-            parameter_path.push(DeclarationPath::TypeParameter(index));
+            parameter_path.push(DeclarationPath::TypeParameter(
+                TypeParameterSlot::from_index(index),
+            ));
             errors.push(DeclarationError {
                 export: export.into(),
                 path: parameter_path,
@@ -724,7 +727,9 @@ fn validate_signature(
         }
     }
     for (index, parameter) in signature.parameters.iter().enumerate() {
-        path.push(DeclarationPath::Parameter(index));
+        path.push(DeclarationPath::Parameter(
+            FunctionParameterSlot::from_index(index),
+        ));
         validate_type(export, &parameter.ty, &scope, identities, path, errors);
         path.pop();
     }
@@ -747,7 +752,9 @@ fn validate_binder_ids(
     for (index, id) in ids.iter().copied().enumerate() {
         if !scope.insert(id) {
             let mut binder_path = path.to_vec();
-            binder_path.push(DeclarationPath::TypeParameter(index));
+            binder_path.push(DeclarationPath::TypeParameter(
+                TypeParameterSlot::from_index(index),
+            ));
             errors.push(DeclarationError {
                 export: export.into(),
                 path: binder_path,
@@ -801,7 +808,9 @@ fn validate_type(
                 Some(_) => {}
             }
             for (index, argument) in arguments.iter().enumerate() {
-                path.push(DeclarationPath::TypeArgument(index));
+                path.push(DeclarationPath::TypeArgument(TypeArgumentSlot::from_index(
+                    index,
+                )));
                 validate_type(export, argument, scope, identities, path, errors);
                 path.pop();
             }
@@ -814,7 +823,9 @@ fn validate_type(
                 ));
             }
             for (index, parameter) in parameters.iter().enumerate() {
-                path.push(DeclarationPath::Parameter(index));
+                path.push(DeclarationPath::Parameter(
+                    FunctionParameterSlot::from_index(index),
+                ));
                 validate_type(export, &parameter.ty, scope, identities, path, errors);
                 path.pop();
             }
@@ -848,7 +859,9 @@ fn validate_receiver(
     };
     if !receiver_matches(draft, signature, &first.ty) {
         let mut receiver_path = path.to_vec();
-        receiver_path.push(DeclarationPath::Parameter(0));
+        receiver_path.push(DeclarationPath::Parameter(
+            FunctionParameterSlot::from_index(0),
+        ));
         errors.push(DeclarationError {
             export: draft.name.clone(),
             path: receiver_path,

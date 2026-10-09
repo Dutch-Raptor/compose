@@ -1614,11 +1614,12 @@ impl<'a, 'b> Body<'a, 'b> {
                 .zip(parameter_indices.iter().copied())
             {
                 if let Some(crate::NormalizedArgument::Variadic(expressions)) =
-                    &mut normalized[parameter]
+                    &mut normalized[parameter.index()]
                 {
                     expressions.push(expression);
                 } else {
-                    normalized[parameter] = Some(crate::NormalizedArgument::Explicit(expression));
+                    normalized[parameter.index()] =
+                        Some(crate::NormalizedArgument::Explicit(expression));
                 }
             }
             if let Some(arguments) = normalized.into_iter().collect::<Option<Vec<_>>>() {
@@ -1651,7 +1652,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 .and_then(|index| {
                     expected_parameters
                         .as_ref()
-                        .and_then(|parameters| parameters.get(*index))
+                        .and_then(|parameters| parameters.get(index.index()))
                 })
                 .map(|parameter| &parameter.ty);
             let value = self.expr_expected(expression, expected);

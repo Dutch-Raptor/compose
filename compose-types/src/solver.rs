@@ -11,7 +11,10 @@ use crate::{
     Origin, OriginKind, Outcome, Signature, Ty, TyVarId, Type, TypeDiagnostic, TypePath, Unknown,
 };
 use compose_resolve::{ExprId, SymbolId};
-use compose_typeinfo::{EvidenceParameterSlot, FunctionId, ImplementationId, TypeParameterId};
+use compose_typeinfo::{
+    EvidenceParameterSlot, FunctionId, FunctionParameterSlot, ImplementationId, TypeArgumentSlot,
+    TypeParameterId,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A failed structural match, captured before its transaction is rolled back.
@@ -951,8 +954,8 @@ impl TypeResolver {
             .map(|argument| argument.name.clone())
             .collect();
         if let Ok(matched) = compose_typeinfo::semantic::match_arguments(&parameters, &names) {
-            for (argument, index) in arguments.iter().zip(matched) {
-                let expected = &parameters[index];
+            for (argument, parameter_slot) in arguments.iter().zip(matched) {
+                let expected = &parameters[parameter_slot.index()];
                 let mut argument_origin = argument.origin.clone();
                 argument_origin.call_site = origin.call_site;
                 if self.head(&argument.ty) != Ty::Never {
@@ -968,7 +971,7 @@ impl TypeResolver {
                                 &expected.ty,
                                 &argument.ty,
                                 argument_origin,
-                                provenance.component(TypePath::Parameter(index)),
+                                provenance.component(TypePath::Parameter(parameter_slot)),
                             );
                         }
                     }
@@ -1168,7 +1171,7 @@ impl TypeResolver {
             (Ty::App(an, a), Ty::App(bn, b)) if an == bn && a.len() == b.len() => {
                 let mut outcome = Outcome::Satisfied;
                 for (index, (a, b)) in a.iter().zip(b).enumerate() {
-                    let step = TypePath::Argument(index);
+                    let step = TypePath::Argument(TypeArgumentSlot::from_index(index));
                     let mut child = path.clone();
                     child.push(step);
                     if self.unify(
@@ -1214,13 +1217,14 @@ impl TypeResolver {
                         }));
                     }
                     let mut child = path.clone();
-                    child.push(TypePath::Parameter(index));
+                    let parameter_slot = FunctionParameterSlot::from_index(index);
+                    child.push(TypePath::Parameter(parameter_slot));
                     if self.unify(
                         &a.ty,
                         &b.ty,
                         current,
-                        expected_provenance.component(TypePath::Parameter(index)),
-                        actual_provenance.component(TypePath::Parameter(index)),
+                        expected_provenance.component(TypePath::Parameter(parameter_slot)),
+                        actual_provenance.component(TypePath::Parameter(parameter_slot)),
                         child,
                     )? == Outcome::Blocked
                     {
@@ -1310,14 +1314,14 @@ impl TypeResolver {
         match ty {
             Ty::App(_, args) => {
                 for (index, element) in args.iter().enumerate() {
-                    let step = TypePath::Argument(index);
+                    let step = TypePath::Argument(TypeArgumentSlot::from_index(index));
                     let child = self.establish(element, provenance.component(step), current);
                     provenance.components.insert(step, child);
                 }
             }
             Ty::Fn(parameters, result) => {
                 for (index, parameter) in parameters.iter().enumerate() {
-                    let path = TypePath::Parameter(index);
+                    let path = TypePath::Parameter(FunctionParameterSlot::from_index(index));
                     let child = self.establish(&parameter.ty, provenance.component(path), current);
                     provenance.components.insert(path, child);
                 }

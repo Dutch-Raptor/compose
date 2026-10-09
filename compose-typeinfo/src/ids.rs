@@ -27,6 +27,21 @@ compose_utils::define_dense_id! {
     pub struct EvidenceParameterSlot;
 }
 
+compose_utils::define_dense_id! {
+    /// Position of a callable parameter within its signature.
+    pub struct FunctionParameterSlot;
+}
+
+compose_utils::define_dense_id! {
+    /// Position of a generic binder within its declaration.
+    pub struct TypeParameterSlot;
+}
+
+compose_utils::define_dense_id! {
+    /// Position of an argument within a nominal type application.
+    pub struct TypeArgumentSlot;
+}
+
 /// A unique identifier for a resolved source symbol.
 ///
 /// This lives below both `compose-resolve` and `compose-library` so type
