@@ -9,9 +9,10 @@ mod storage;
 pub use diagnostics::Diagnostics;
 pub use facts::{NormalizedArgument, NormalizedCall, PlaceCapability, TypedCapture};
 pub use model::{
-    AnnotationSite, AnnotationSuggestion, Argument, Branch, CallSite, CallableKind, Completion,
-    DiagnosticKind, DiagnosticPayload, InferenceEvidence, InferenceSubject, Origin, OriginKind,
-    Outcome, Signature, Ty, Type, TypeDiagnostic, TypePath, TypeRequirement, Unknown,
+    AnnotationSite, AnnotationSuggestion, Argument, Branch, CallArgumentSlot, CallSite,
+    CallableKind, Completion, ConditionalBranchSlot, DiagnosticKind, DiagnosticPayload,
+    InferenceEvidence, InferenceSubject, Origin, OriginKind, Outcome, Signature, Ty, Type,
+    TypeDiagnostic, TypePath, TypeRequirement, Unknown,
 };
 pub use solver::{CheckedEvidence, EvidenceSource, TypeResolver, TypingResult};
 pub use storage::{DiagnosticId, TyVarId};

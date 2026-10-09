@@ -4,6 +4,16 @@ use crate::{DiagnosticId, TyVarId};
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::Span;
 
+compose_utils::define_dense_id! {
+    /// Position of an argument within one authored call.
+    pub struct CallArgumentSlot;
+}
+
+compose_utils::define_dense_id! {
+    /// Position of a branch within one conditional expression.
+    pub struct ConditionalBranchSlot;
+}
+
 /// A body-local type that may still contain inference variables.
 pub type Ty = compose_typeinfo::TypeExpr<TyVarId, Unknown>;
 /// A checked result with recovery information but no live inference variables.
@@ -21,8 +31,8 @@ pub enum OriginKind {
     Assignment,
     /// An actual argument at a call site.
     Argument {
-        /// Zero-based position in the call's argument list, not an identity.
-        index: usize,
+        /// Position in the call's authored argument list.
+        index: CallArgumentSlot,
     },
     /// Explicit or implicit returned expression.
     Return,
@@ -38,11 +48,31 @@ pub enum OriginKind {
     BranchResult {
         /// Resolved expression identity of the enclosing conditional.
         conditional: ExprId,
-        /// Zero-based branch position: then is 0, explicit else is 1.
-        index: usize,
+        /// Branch position: then is 0, explicit else begins at 1.
+        index: ConditionalBranchSlot,
         /// Whether the missing else fixes the conditional's result to unit.
         implicit_else: bool,
     },
+}
+
+impl OriginKind {
+    /// Identifies an argument requirement by its authored call position.
+    #[must_use]
+    pub fn argument(index: usize) -> Self {
+        Self::Argument {
+            index: CallArgumentSlot::from_index(index),
+        }
+    }
+
+    /// Identifies a conditional result requirement by its branch position.
+    #[must_use]
+    pub fn branch_result(conditional: ExprId, index: usize, implicit_else: bool) -> Self {
+        Self::BranchResult {
+            conditional,
+            index: ConditionalBranchSlot::from_index(index),
+            implicit_else,
+        }
+    }
 }
 
 /// Result of submitting one equality; diagnostics remain owned by the body.

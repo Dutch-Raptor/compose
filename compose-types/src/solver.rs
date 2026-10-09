@@ -779,11 +779,7 @@ impl TypeResolver {
             {
                 let expected = result.get_or_insert_with(|| self.fresh(origin.clone()));
                 let mut source = branch.origin;
-                source.kind = OriginKind::BranchResult {
-                    conditional: origin.expression,
-                    index,
-                    implicit_else,
-                };
+                source.kind = OriginKind::branch_result(origin.expression, index, implicit_else);
                 self.compatible(expected, value, source);
             }
         }

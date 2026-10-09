@@ -16,6 +16,7 @@ use compose_syntax::ast::{
 };
 use compose_syntax::{Label, Span, SyntaxNode};
 use compose_typeinfo::{FunctionId, TypeParameterId};
+use compose_utils::id::ScopedIdStore;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// A binding retains completion, access mode, and any local assignment trace.
@@ -57,6 +58,10 @@ struct MemberObligation {
     waiting_on: Option<TyVarId>,
     complete: bool,
 }
+
+compose_utils::define_scoped_id! {
+    struct MemberObligationId;
+}
 /// One module/function body. Resolved symbols provide scope identity; this map
 /// intentionally contains no enclosing function's locals.
 struct Body<'a, 'b> {
@@ -75,9 +80,9 @@ struct Body<'a, 'b> {
     loop_depth: usize,
     /// The declaration which supplies the expected result, retained for explanations.
     result_requirement: Option<TypeRequirement>,
-    obligations: Vec<MemberObligation>,
-    ready_obligations: VecDeque<usize>,
-    obligation_watchers: BTreeMap<TyVarId, Vec<usize>>,
+    obligations: ScopedIdStore<MemberObligationId, MemberObligation>,
+    ready_obligations: VecDeque<MemberObligationId>,
+    obligation_watchers: BTreeMap<TyVarId, Vec<MemberObligationId>>,
     unreachable: bool,
     inferred_result: bool,
     /// Syntax-derived call facts that do not belong to equality solving.
@@ -101,7 +106,7 @@ impl<'a, 'b> Body<'a, 'b> {
             result: None,
             loop_depth: 0,
             result_requirement: None,
-            obligations: Vec::new(),
+            obligations: ScopedIdStore::new(),
             ready_obligations: VecDeque::new(),
             obligation_watchers: BTreeMap::new(),
             unreachable: false,
@@ -711,8 +716,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let output = self
             .solver
             .fresh_dependent(&receiver, self.file.origin(access, OriginKind::Definition));
-        let id = self.obligations.len();
-        self.obligations.push(MemberObligation {
+        let id = self.obligations.push(MemberObligation {
             receiver,
             output: output.clone(),
             target,
@@ -742,7 +746,7 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
-    fn fail_obligation(&mut self, id: usize, span: Span, message: impl Into<String>) {
+    fn fail_obligation(&mut self, id: MemberObligationId, span: Span, message: impl Into<String>) {
         let cause = self.file.error(span, message);
         let unknown = self
             .solver
@@ -875,7 +879,7 @@ impl<'a, 'b> Body<'a, 'b> {
             .collect()
     }
 
-    fn resolve_member_obligation(&mut self, id: usize) {
+    fn resolve_member_obligation(&mut self, id: MemberObligationId) {
         let head = self.solver.head(&self.obligations[id].receiver);
         match head {
             Ty::Var(variable) => {
@@ -991,10 +995,8 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.solver.compatible(
                         &expected.ty,
                         &receiver,
-                        self.file.origin(
-                            self.obligations[id].target,
-                            OriginKind::Argument { index: 0 },
-                        ),
+                        self.file
+                            .origin(self.obligations[id].target, OriginKind::argument(0)),
                     );
                     let method_parameters: Vec<_> = parameters.collect();
                     let method_result = *result;
@@ -1016,7 +1018,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                     .solver
                                     .owner_origin(&actual.ty)
                                     .unwrap_or_else(|| {
-                                        self.file.origin(access, OriginKind::Argument { index })
+                                        self.file.origin(access, OriginKind::argument(index))
                                     })
                                     .with_call_site(crate::CallSite {
                                         callee: self.obligations[id].member,
@@ -1486,11 +1488,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let branch_origin = |block: CodeBlock<'_>, index| {
             (
                 result_span(block.to_untyped()),
-                OriginKind::BranchResult {
-                    conditional: id,
-                    index,
-                    implicit_else,
-                },
+                OriginKind::branch_result(id, index, implicit_else),
             )
         };
         let (span, kind) = branch_origin(cond.consequent(), 0);
@@ -1661,7 +1659,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 arguments.push(Argument {
                     name: names[index].clone(),
                     ty: ty.clone(),
-                    origin: self.file.origin(arg.span(), OriginKind::Argument { index }),
+                    origin: self.file.origin(arg.span(), OriginKind::argument(index)),
                 });
             } else {
                 all_types_available = false;
@@ -1726,8 +1724,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.solver.compatible(
                     element,
                     ty,
-                    self.file
-                        .origin(expr.span(), OriginKind::Argument { index }),
+                    self.file.origin(expr.span(), OriginKind::argument(index)),
                 );
             }
         }
@@ -1792,7 +1789,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         &expected,
                         &ty,
                         self.file
-                            .origin(node.iterable().span(), OriginKind::Argument { index: 0 }),
+                            .origin(node.iterable().span(), OriginKind::argument(0)),
                     );
                     element
                 }
@@ -1939,7 +1936,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         &expected,
                         actual,
                         self.file
-                            .origin(unary.expr().span(), OriginKind::Argument { index: 0 }),
+                            .origin(unary.expr().span(), OriginKind::argument(0)),
                     );
                 }
                 return if value.completes_normally() {
@@ -1981,7 +1978,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         &expected,
                         lhs,
                         self.file
-                            .origin(binary.lhs().span(), OriginKind::Argument { index: 0 }),
+                            .origin(binary.lhs().span(), OriginKind::argument(0)),
                     );
                 }
                 if let Some(rhs) = rhs.type_for_check() {
@@ -1989,7 +1986,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         &expected,
                         rhs,
                         self.file
-                            .origin(binary.rhs().span(), OriginKind::Argument { index: 1 }),
+                            .origin(binary.rhs().span(), OriginKind::argument(1)),
                     );
                 }
                 let short_circuit =
