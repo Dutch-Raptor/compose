@@ -234,6 +234,11 @@ struct IncompleteDefinition {
     variables: Vec<TyVarId>,
 }
 
+struct FinalizedInterfaces {
+    evidence: BTreeMap<ExprId, Vec<CheckedEvidence>>,
+    coercions: BTreeMap<ExprId, (Type, compose_typeinfo::TypeName, Option<ImplementationId>)>,
+}
+
 /// One body, with requirements submitted in semantic source order.
 ///
 /// Types containing inference variables or error holes belong exclusively to
@@ -1244,7 +1249,7 @@ impl TypeResolver {
                     current,
                     &expected_provenance,
                     &actual_provenance,
-                    path,
+                    &path,
                 ),
             (Ty::Fn(a, ar), Ty::Fn(b, br)) if Self::function_parameters_match(a, b) => self
                 .unify_functions(
@@ -1293,12 +1298,12 @@ impl TypeResolver {
         current: OriginId,
         expected_provenance: &Provenance,
         actual_provenance: &Provenance,
-        path: Vec<TypePath>,
+        path: &[TypePath],
     ) -> Result<Outcome, Box<Conflict>> {
         let mut outcome = Outcome::Satisfied;
         for (index, (expected, actual)) in expected.iter().zip(actual).enumerate() {
             let step = TypePath::Argument(TypeArgumentSlot::from_index(index));
-            let mut child = path.clone();
+            let mut child = path.to_vec();
             child.push(step);
             if self.unify(
                 expected,
@@ -1568,7 +1573,46 @@ impl TypeResolver {
     /// Report unaccounted-for holes and freeze all recorded types, including
     /// partial types after errors. Consumes the session; no live variables escape.
     pub fn finish(mut self) -> TypingResult {
-        // Group independently missing holes by their earliest source definition.
+        self.finalize_unknowns();
+        self.attach_inference_contexts();
+        self.attach_annotation_suggestions();
+        let interfaces = self.finalize_interfaces();
+        TypingResult {
+            normalized_calls: BTreeMap::new(),
+            place_capabilities: BTreeMap::new(),
+            captures: BTreeMap::new(),
+            evidence: interfaces.evidence,
+            instantiations: self
+                .instantiations
+                .iter()
+                .map(|(expr, substitutions)| {
+                    (
+                        *expr,
+                        substitutions
+                            .iter()
+                            .map(|(id, ty)| (*id, self.output(ty, None)))
+                            .collect(),
+                    )
+                })
+                .collect(),
+            coercions: interfaces.coercions,
+            expression_types: self
+                .expressions
+                .iter()
+                .map(|(id, ty)| (*id, self.output(ty, None)))
+                .collect(),
+            binding_types: self
+                .bindings
+                .iter()
+                .map(|(id, ty)| (*id, self.output(ty, None)))
+                .collect(),
+            non_completing: self.non_completing,
+            diagnostics: self.diagnostics,
+            external_errors: self.external_errors,
+        }
+    }
+
+    fn finalize_unknowns(&mut self) {
         let mut groups: Vec<IncompleteDefinition> = Vec::new();
         for (id, variable) in self.variables.iter() {
             if variable.binding.is_some() {
@@ -1625,6 +1669,9 @@ impl TypeResolver {
                 );
             }
         }
+    }
+
+    fn attach_inference_contexts(&mut self) {
         // Freeze annotation contexts only after every hole has its own cause.
         // Otherwise a different definition's unresolved component could be
         // incorrectly attributed to the diagnostic currently being emitted.
@@ -1644,6 +1691,9 @@ impl TypeResolver {
         for (id, ty) in contexts {
             self.diagnostics.set_inference_context(id, ty);
         }
+    }
+
+    fn attach_annotation_suggestions(&mut self) {
         let sites: Vec<_> = self
             .annotation_sites
             .iter()
@@ -1680,6 +1730,9 @@ impl TypeResolver {
         for (id, suggestion) in suggestions {
             self.diagnostics.set_annotation_suggestion(id, suggestion);
         }
+    }
+
+    fn finalize_interfaces(&mut self) -> FinalizedInterfaces {
         let mut coercions = BTreeMap::new();
         let mut evidence: BTreeMap<ExprId, Vec<CheckedEvidence>> = BTreeMap::new();
         let mut failed = std::collections::HashSet::new();
@@ -1734,38 +1787,9 @@ impl TypeResolver {
                 });
             }
         }
-        TypingResult {
-            normalized_calls: BTreeMap::new(),
-            place_capabilities: BTreeMap::new(),
-            captures: BTreeMap::new(),
+        FinalizedInterfaces {
             evidence,
-            instantiations: self
-                .instantiations
-                .iter()
-                .map(|(expr, substitutions)| {
-                    (
-                        *expr,
-                        substitutions
-                            .iter()
-                            .map(|(id, ty)| (*id, self.output(ty, None)))
-                            .collect(),
-                    )
-                })
-                .collect(),
             coercions,
-            expression_types: self
-                .expressions
-                .iter()
-                .map(|(id, ty)| (*id, self.output(ty, None)))
-                .collect(),
-            binding_types: self
-                .bindings
-                .iter()
-                .map(|(id, ty)| (*id, self.output(ty, None)))
-                .collect(),
-            non_completing: self.non_completing,
-            diagnostics: self.diagnostics,
-            external_errors: self.external_errors,
         }
     }
 
