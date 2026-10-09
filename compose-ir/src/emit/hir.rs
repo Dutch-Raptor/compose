@@ -541,131 +541,16 @@ impl BodyEmitter<'_, '_> {
                 let place = self.emit_field_place(access, ty)?;
                 hir::NodeKind::Load(place)
             }
-            Expr::ClassLiteral(literal) => {
-                let mut fields = Vec::new();
-                for field in literal.fields() {
-                    let value = self.emit_expr(field.value())?;
-                    let (_, layout) = self.field_layout(field.name().span())?;
-                    let slot = layout.slot.index();
-                    if fields.len() <= slot {
-                        fields.resize(slot + 1, None);
-                    }
-                    fields[slot] = Some(value);
-                }
-                let fields = fields
-                    .into_iter()
-                    .map(|field| {
-                        field.ok_or(Error::MissingFact {
-                            span: literal.span(),
-                            fact: "class literal field value",
-                        })
-                    })
-                    .collect::<Result<_, _>>()?;
-                hir::NodeKind::AllocateClass { fields }
-            }
-            Expr::Unary(unary) => {
-                let argument = self.emit_expr(unary.expr())?;
-                let operation = match unary.op() {
-                    UnOp::Plus => {
-                        self.values.insert(id, argument);
-                        return Ok(argument);
-                    }
-                    UnOp::Minus => crate::Intrinsic::IntNeg,
-                    UnOp::Bang => crate::Intrinsic::BoolNot,
-                    UnOp::Tilde | UnOp::Star => {
-                        return Err(Error::Unsupported {
-                            span: expression.span(),
-                            construct: "unary operator",
-                        });
-                    }
-                };
-                hir::NodeKind::Intrinsic {
-                    operation,
-                    arguments: eco_vec![argument],
-                }
-            }
-            Expr::Binary(binary) => {
-                if matches!(binary.op(), BinOp::And | BinOp::Or) {
-                    return self.emit_short_circuit(binary, id, ty);
-                }
-                let operation = match binary.op() {
-                    BinOp::Add => crate::Intrinsic::IntAdd,
-                    BinOp::Sub => crate::Intrinsic::IntSub,
-                    BinOp::Mul => crate::Intrinsic::IntMul,
-                    BinOp::Div => crate::Intrinsic::IntDiv,
-                    BinOp::Mod => crate::Intrinsic::IntRem,
-                    BinOp::And | BinOp::Or => unreachable!("handled before eager operands"),
-                    BinOp::Eq | BinOp::Neq => {
-                        return Err(Error::Unsupported {
-                            span: expression.span(),
-                            construct: "interface-dispatched equality",
-                        });
-                    }
-                    BinOp::Lt
-                    | BinOp::Lte
-                    | BinOp::Gt
-                    | BinOp::Gte
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor
-                    | BinOp::BitShl
-                    | BinOp::BitShr => {
-                        return Err(Error::Unsupported {
-                            span: expression.span(),
-                            construct: "binary operator",
-                        });
-                    }
-                };
-                let lhs = self.emit_expr(binary.lhs())?;
-                let rhs = self.emit_expr(binary.rhs())?;
-                hir::NodeKind::Intrinsic {
-                    operation,
-                    arguments: eco_vec![lhs, rhs],
-                }
-            }
+            Expr::ClassLiteral(literal) => self.emit_class_literal(literal)?,
+            Expr::Unary(unary) => return self.emit_unary(unary, id, ty),
+            Expr::Binary(binary) => return self.emit_binary(binary, id, ty),
             Expr::Conditional(conditional) => {
                 return self.emit_conditional(conditional, id, ty);
             }
             Expr::WhileLoop(loop_expression) => {
                 return self.emit_while(loop_expression, id, ty);
             }
-            Expr::Lambda(lambda) => {
-                let function = self
-                    .lambda_ids
-                    .get(&id)
-                    .copied()
-                    .ok_or(Error::MissingFact {
-                        span: lambda.span(),
-                        fact: "lambda HIR identity",
-                    })?;
-                let captures = self
-                    .typing
-                    .captures
-                    .get(&id)
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                    .map(|(index, capture)| {
-                        let local = self.local_ids.get(&capture.source).copied().ok_or(
-                            Error::MissingFact {
-                                span: lambda.span(),
-                                fact: "enclosing capture local",
-                            },
-                        )?;
-                        let capture_ty = self.types.lower(&capture.ty)?;
-                        let value = self.push(
-                            capture_ty,
-                            hir::NodeKind::Load(hir::Place::Local(local)),
-                            lambda.span(),
-                        );
-                        Ok(hir::ClosureCapture {
-                            local: LocalId::from_index(index),
-                            value,
-                        })
-                    })
-                    .collect::<Result<_, Error>>()?;
-                hir::NodeKind::Closure { function, captures }
-            }
+            Expr::Lambda(lambda) => return self.emit_lambda_value(lambda, id, ty),
             _ => {
                 return Err(Error::Unsupported {
                     span: expression.span(),
@@ -675,6 +560,167 @@ impl BodyEmitter<'_, '_> {
         };
         let value = self.push(ty, kind, expression.span());
         self.values.insert(id, value);
+        Ok(value)
+    }
+
+    fn emit_class_literal(
+        &mut self,
+        literal: compose_syntax::ast::ClassLiteral<'_>,
+    ) -> Result<hir::NodeKind, Error> {
+        let mut fields = Vec::new();
+        for field in literal.fields() {
+            let value = self.emit_expr(field.value())?;
+            let (_, layout) = self.field_layout(field.name().span())?;
+            let slot = layout.slot.index();
+            if fields.len() <= slot {
+                fields.resize(slot + 1, None);
+            }
+            fields[slot] = Some(value);
+        }
+        let fields = fields
+            .into_iter()
+            .map(|field| {
+                field.ok_or(Error::MissingFact {
+                    span: literal.span(),
+                    fact: "class literal field value",
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(hir::NodeKind::AllocateClass { fields })
+    }
+
+    fn emit_unary(
+        &mut self,
+        unary: compose_syntax::ast::Unary<'_>,
+        expression: ExprId,
+        result: TypeId,
+    ) -> Result<NodeId, Error> {
+        let argument = self.emit_expr(unary.expr())?;
+        let operation = match unary.op() {
+            UnOp::Plus => {
+                self.values.insert(expression, argument);
+                return Ok(argument);
+            }
+            UnOp::Minus => crate::Intrinsic::IntNeg,
+            UnOp::Bang => crate::Intrinsic::BoolNot,
+            UnOp::Tilde | UnOp::Star => {
+                return Err(Error::Unsupported {
+                    span: unary.span(),
+                    construct: "unary operator",
+                });
+            }
+        };
+        let value = self.push(
+            result,
+            hir::NodeKind::Intrinsic {
+                operation,
+                arguments: eco_vec![argument],
+            },
+            unary.span(),
+        );
+        self.values.insert(expression, value);
+        Ok(value)
+    }
+
+    fn emit_binary(
+        &mut self,
+        binary: compose_syntax::ast::Binary<'_>,
+        expression: ExprId,
+        result: TypeId,
+    ) -> Result<NodeId, Error> {
+        if matches!(binary.op(), BinOp::And | BinOp::Or) {
+            return self.emit_short_circuit(binary, expression, result);
+        }
+        let operation = match binary.op() {
+            BinOp::Add => crate::Intrinsic::IntAdd,
+            BinOp::Sub => crate::Intrinsic::IntSub,
+            BinOp::Mul => crate::Intrinsic::IntMul,
+            BinOp::Div => crate::Intrinsic::IntDiv,
+            BinOp::Mod => crate::Intrinsic::IntRem,
+            BinOp::And | BinOp::Or => unreachable!("handled before eager operands"),
+            BinOp::Eq | BinOp::Neq => {
+                return Err(Error::Unsupported {
+                    span: binary.span(),
+                    construct: "interface-dispatched equality",
+                });
+            }
+            BinOp::Lt
+            | BinOp::Lte
+            | BinOp::Gt
+            | BinOp::Gte
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::BitShl
+            | BinOp::BitShr => {
+                return Err(Error::Unsupported {
+                    span: binary.span(),
+                    construct: "binary operator",
+                });
+            }
+        };
+        let lhs = self.emit_expr(binary.lhs())?;
+        let rhs = self.emit_expr(binary.rhs())?;
+        let value = self.push(
+            result,
+            hir::NodeKind::Intrinsic {
+                operation,
+                arguments: eco_vec![lhs, rhs],
+            },
+            binary.span(),
+        );
+        self.values.insert(expression, value);
+        Ok(value)
+    }
+
+    fn emit_lambda_value(
+        &mut self,
+        lambda: compose_syntax::ast::Lambda<'_>,
+        expression: ExprId,
+        result: TypeId,
+    ) -> Result<NodeId, Error> {
+        let function = self
+            .lambda_ids
+            .get(&expression)
+            .copied()
+            .ok_or(Error::MissingFact {
+                span: lambda.span(),
+                fact: "lambda HIR identity",
+            })?;
+        let captures = self
+            .typing
+            .captures
+            .get(&expression)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, capture)| {
+                let local =
+                    self.local_ids
+                        .get(&capture.source)
+                        .copied()
+                        .ok_or(Error::MissingFact {
+                            span: lambda.span(),
+                            fact: "enclosing capture local",
+                        })?;
+                let capture_ty = self.types.lower(&capture.ty)?;
+                let value = self.push(
+                    capture_ty,
+                    hir::NodeKind::Load(hir::Place::Local(local)),
+                    lambda.span(),
+                );
+                Ok(hir::ClosureCapture {
+                    local: LocalId::from_index(index),
+                    value,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+        let value = self.push(
+            result,
+            hir::NodeKind::Closure { function, captures },
+            lambda.span(),
+        );
+        self.values.insert(expression, value);
         Ok(value)
     }
 
