@@ -118,7 +118,19 @@ impl TypeDiagnostic {
     }
 
     fn render(&self, symbols: Option<&SymbolTable>) -> SourceDiagnostic {
-        let message = match &self.payload {
+        let mut diagnostic = SourceDiagnostic::error(self.origin.span, self.message(symbols));
+        diagnostic.label_message = Some(self.origin_label().into());
+        self.add_missing_implementation_hint(&mut diagnostic, symbols);
+        self.add_inference_evidence(&mut diagnostic, symbols);
+        add_requirement_label(&mut diagnostic, &self.origin);
+        self.add_call_context(&mut diagnostic);
+        self.add_annotation_advice(&mut diagnostic, symbols);
+        self.add_mismatch_note(&mut diagnostic, symbols);
+        diagnostic
+    }
+
+    fn message(&self, symbols: Option<&SymbolTable>) -> String {
+        match &self.payload {
             DiagnosticPayload::MissingImplementation {
                 actual,
                 interface,
@@ -162,8 +174,32 @@ impl TypeDiagnostic {
             DiagnosticPayload::CannotInfer { holes, .. } => {
                 format!("cannot infer {holes} types at this definition")
             }
-        };
-        let mut diagnostic = SourceDiagnostic::error(self.origin.span, message);
+        }
+    }
+
+    const fn origin_label(&self) -> &'static str {
+        match self.origin.kind {
+            OriginKind::BranchResult {
+                implicit_else: true,
+                ..
+            } => "this branch must match the implicit () alternative",
+            OriginKind::BranchResult { .. } => "incompatible branch result",
+            OriginKind::Return => "incompatible return value",
+            OriginKind::Argument { .. } => "incompatible argument",
+            OriginKind::Condition => "condition must be Bool",
+            OriginKind::Assignment => "incompatible assignment",
+            OriginKind::Annotation => "initializer does not match this annotation",
+            OriginKind::Definition | OriginKind::Call | OriginKind::Declaration => {
+                "type requirement originates here"
+            }
+        }
+    }
+
+    fn add_missing_implementation_hint(
+        &self,
+        diagnostic: &mut SourceDiagnostic,
+        symbols: Option<&SymbolTable>,
+    ) {
         if let DiagnosticPayload::MissingImplementation {
             actual,
             interface,
@@ -184,24 +220,13 @@ impl TypeDiagnostic {
                 diagnostic.hints.push("preserve the receiver's original type through a generic parameter with a concrete bound; an erased value cannot recover access to its original concrete members".into());
             }
         }
-        diagnostic.label_message = Some(
-            match self.origin.kind {
-                OriginKind::BranchResult {
-                    implicit_else: true,
-                    ..
-                } => "this branch must match the implicit () alternative",
-                OriginKind::BranchResult { .. } => "incompatible branch result",
-                OriginKind::Return => "incompatible return value",
-                OriginKind::Argument { .. } => "incompatible argument",
-                OriginKind::Condition => "condition must be Bool",
-                OriginKind::Assignment => "incompatible assignment",
-                OriginKind::Annotation => "initializer does not match this annotation",
-                OriginKind::Definition | OriginKind::Call | OriginKind::Declaration => {
-                    "type requirement originates here"
-                }
-            }
-            .into(),
-        );
+    }
+
+    fn add_inference_evidence(
+        &self,
+        diagnostic: &mut SourceDiagnostic,
+        symbols: Option<&SymbolTable>,
+    ) {
         if let Some(inference) = &self.inference {
             let origin = &inference.origin;
             let subject = origin.subject.as_ref().map_or_else(
@@ -233,9 +258,11 @@ impl TypeDiagnostic {
             diagnostic
                 .labels
                 .push(Label::secondary(origin.span, message));
-            add_requirement_label(&mut diagnostic, origin);
+            add_requirement_label(diagnostic, origin);
         }
-        add_requirement_label(&mut diagnostic, &self.origin);
+    }
+
+    fn add_call_context(&self, diagnostic: &mut SourceDiagnostic) {
         // Argument checks and argument-count checks describe the enclosing call.
         // A non-callable value fails before there is an argument list to check.
         if (matches!(self.origin.kind, OriginKind::Argument { .. })
@@ -250,6 +277,13 @@ impl TypeDiagnostic {
                 .labels
                 .push(Label::secondary(call.callee, message));
         }
+    }
+
+    fn add_annotation_advice(
+        &self,
+        diagnostic: &mut SourceDiagnostic,
+        symbols: Option<&SymbolTable>,
+    ) {
         if let DiagnosticPayload::CannotInfer {
             inferred,
             annotation,
@@ -308,20 +342,22 @@ impl TypeDiagnostic {
                     .push("add a type annotation at this definition".into());
             }
         }
-        if !self.path.is_empty() {
-            if let DiagnosticPayload::Mismatch { expected, actual } = &self.payload {
-                // Align the types after the source renderer's `note: ` prefix.
-                diagnostic.notes.push(
-                    format!(
-                        "expected type `{}`\n         found type `{}`",
-                        expected.display_with_symbols(symbols),
-                        actual.display_with_symbols(symbols)
-                    )
-                    .into(),
-                );
-            }
+    }
+
+    fn add_mismatch_note(&self, diagnostic: &mut SourceDiagnostic, symbols: Option<&SymbolTable>) {
+        if !self.path.is_empty()
+            && let DiagnosticPayload::Mismatch { expected, actual } = &self.payload
+        {
+            // Align the types after the source renderer's `note: ` prefix.
+            diagnostic.notes.push(
+                format!(
+                    "expected type `{}`\n         found type `{}`",
+                    expected.display_with_symbols(symbols),
+                    actual.display_with_symbols(symbols)
+                )
+                .into(),
+            );
         }
-        diagnostic
     }
 }
 
