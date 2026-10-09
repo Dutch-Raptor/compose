@@ -109,7 +109,9 @@ impl<'a, 'b> Body<'a, 'b> {
     fn new(file: &'a mut Checker<'b>) -> Self {
         let mut solver = TypeResolver::new();
         solver.interfaces(file.interfaces.clone(), file.implementations.clone());
-        solver.interface_requirements = file.interface_requirements.clone();
+        solver
+            .interface_requirements
+            .clone_from(&file.interface_requirements);
         Self {
             file,
             solver,
@@ -270,16 +272,16 @@ impl<'a, 'b> Body<'a, 'b> {
     fn local_annotation(
         &mut self,
         annotation: AstType<'_>,
-        owner: Origin,
+        owner: &Origin,
     ) -> (Ty, Option<crate::DeclaredType>) {
         if Self::annotation_contains_infer(annotation) {
-            (self.lower_local_annotation(annotation, &owner), None)
+            (self.lower_local_annotation(annotation, owner), None)
         } else {
             let declared =
                 self.file
                     .annotation_with_self(annotation, &self.generics, self.self_type.as_ref());
             self.file.warn_existential(&declared, annotation.span());
-            let lowered = declared.lower(&mut self.solver, &owner, &BTreeMap::new());
+            let lowered = declared.lower(&mut self.solver, owner, &BTreeMap::new());
             (lowered, Some(declared))
         }
     }
@@ -393,7 +395,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let uninitialized = initial_value.is_none();
         let annotation = binding.type_annotation().map(|ty| {
             let owner = self.file.origin(binding.span(), OriginKind::Annotation);
-            let (lowered, declared) = self.local_annotation(ty, owner);
+            let (lowered, declared) = self.local_annotation(ty, &owner);
             let requirement_span = ty.annotation_span();
             (
                 lowered,
@@ -599,7 +601,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
                 Completion::NoNormalValue
             }
-            _ => Completion::Value(
+            Statement::ModuleImport(_) => Completion::Value(
                 self.error(statement.span(), "unsupported statement in static checking"),
             ),
         }
@@ -609,18 +611,14 @@ impl<'a, 'b> Body<'a, 'b> {
     fn place_capability(&self, expr: Expr<'_>) -> Option<crate::PlaceCapability> {
         match expr {
             Expr::Ident(name) => {
-                let Some(symbol) = self.file.symbol(name.span()) else {
-                    return None;
-                };
-                if let Some(binding) = self.bindings.get(&symbol) {
+                let symbol = self.file.symbol(name.span())?;
+                self.bindings.get(&symbol).map(|binding| {
                     if binding.mutable {
-                        Some(crate::PlaceCapability::Mutable)
+                        crate::PlaceCapability::Mutable
                     } else {
-                        Some(crate::PlaceCapability::ReadOnly)
+                        crate::PlaceCapability::ReadOnly
                     }
-                } else {
-                    None
-                }
+                })
             }
             Expr::FieldAccess(_) => Some(crate::PlaceCapability::Mutable),
             Expr::Parenthesized(par) => self.place_capability(par.expr()),
@@ -1111,13 +1109,12 @@ impl<'a, 'b> Body<'a, 'b> {
     fn associated(&mut self, path: compose_syntax::ast::PathAccess<'_>, span: Span) -> Completion {
         if self.file.resolution.program.is_some()
             && let Some(symbol) = self.file.function(path.span())
+            && self.file.signatures.contains_key(&symbol)
         {
-            if self.file.signatures.contains_key(&symbol) {
-                let ty = self.builtin(symbol, span);
-                self.solver
-                    .record_expression(self.file.id(span), ty.clone());
-                return Completion::Value(ty);
-            }
+            let ty = self.builtin(symbol, span);
+            self.solver
+                .record_expression(self.file.id(span), ty.clone());
+            return Completion::Value(ty);
         }
         let associated = self.associated_owner(path);
         let qualifier_is_interface = associated.qualifier.as_ref().is_none_or(|ty| {
@@ -1255,40 +1252,40 @@ impl<'a, 'b> Body<'a, 'b> {
             .library_members
             .iter()
             .find(|member| member.symbol == symbol)
+            && let crate::DeclaredType::App(identity, _) = &member.owner
         {
-            if let crate::DeclaredType::App(identity, _) = &member.owner {
-                if let Some(crate::DeclaredType::App(_, args)) = &associated.qualifier {
-                    let template = self.file.types.values().find(
+            if let Some(crate::DeclaredType::App(_, args)) = &associated.qualifier {
+                let template =
+                    self.file.types.values().find(
                         |ty| matches!(ty,crate::DeclaredType::App(name,_) if name == identity),
                     );
-                    if let Some(crate::DeclaredType::App(_, parameters)) = template {
-                        for (parameter, argument) in parameters.iter().zip(args) {
-                            if let crate::DeclaredType::Param(id) = parameter {
-                                substitutions.insert(
-                                    *id,
-                                    argument.lower(
-                                        &mut self.solver,
-                                        &self.file.origin(span, OriginKind::Annotation),
-                                        &BTreeMap::new(),
-                                    ),
-                                );
-                            }
+                if let Some(crate::DeclaredType::App(_, parameters)) = template {
+                    for (parameter, argument) in parameters.iter().zip(args) {
+                        if let crate::DeclaredType::Param(id) = parameter {
+                            substitutions.insert(
+                                *id,
+                                argument.lower(
+                                    &mut self.solver,
+                                    &self.file.origin(span, OriginKind::Annotation),
+                                    &BTreeMap::new(),
+                                ),
+                            );
                         }
                     }
                 }
-                if let Some(self_parameter) = self.file.interface_self.get(identity) {
-                    if let Some(owner) = &associated.owner {
-                        // Qualification by an implementation type fixes Self. Qualification
-                        // by the interface leaves Self for contextual inference.
-                        if !matches!(owner, crate::DeclaredType::App(name, _) if name == identity) {
-                            let ty = owner.lower(
-                                &mut self.solver,
-                                &self.file.origin(span, OriginKind::Annotation),
-                                &BTreeMap::new(),
-                            );
-                            substitutions.insert(*self_parameter, ty);
-                        }
-                    }
+            }
+            if let Some(self_parameter) = self.file.interface_self.get(identity)
+                && let Some(owner) = &associated.owner
+            {
+                // Qualification by an implementation type fixes Self. Qualification
+                // by the interface leaves Self for contextual inference.
+                if !matches!(owner, crate::DeclaredType::App(name, _) if name == identity) {
+                    let ty = owner.lower(
+                        &mut self.solver,
+                        &self.file.origin(span, OriginKind::Annotation),
+                        &BTreeMap::new(),
+                    );
+                    substitutions.insert(*self_parameter, ty);
                 }
             }
         }
@@ -1385,7 +1382,7 @@ impl<'a, 'b> Body<'a, 'b> {
             } else if param.name().is_none() {
                 self.error(param.span(), "only simple lambda parameters are supported")
             } else if let Some(annotation) = param.type_annotation() {
-                let (ty, declared) = self.local_annotation(annotation, owner.clone());
+                let (ty, declared) = self.local_annotation(annotation, owner);
                 if let Some(declared) = declared {
                     self.solver.declared(
                         ty,
@@ -1486,7 +1483,11 @@ impl<'a, 'b> Body<'a, 'b> {
         self.restore_enclosing_body(enclosing);
     }
 
-    fn enter_nested_body(&mut self, result: Ty, inferred_result: bool) -> EnclosingBodyContext {
+    const fn enter_nested_body(
+        &mut self,
+        result: Ty,
+        inferred_result: bool,
+    ) -> EnclosingBodyContext {
         EnclosingBodyContext {
             result: self.result.replace(result),
             inferred_result: std::mem::replace(&mut self.inferred_result, inferred_result),
@@ -1532,18 +1533,18 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         self.solver
             .record_completion(self.file.id(expr.span()), value.clone());
-        if let (Some(expected), Some(actual)) = (expected, value.type_for_check()) {
-            if let Some(ty) = self.solver.existential(
+        if let (Some(expected), Some(actual)) = (expected, value.type_for_check())
+            && let Some(ty) = self.solver.existential(
                 expected,
                 actual,
                 self.file.origin(expr.span(), OriginKind::Annotation),
-            ) {
-                return if value.completes_normally() {
-                    Completion::Value(ty)
-                } else {
-                    Completion::UnreachableValue(ty)
-                };
-            }
+            )
+        {
+            return if value.completes_normally() {
+                Completion::Value(ty)
+            } else {
+                Completion::UnreachableValue(ty)
+            };
         }
         value
     }
@@ -1691,8 +1692,8 @@ impl<'a, 'b> Body<'a, 'b> {
             &names,
             matched.as_ref(),
         );
-        for (index, arg) in call.args().items().enumerate() {
-            let expression = match arg {
+        for (index, supplied) in call.args().items().enumerate() {
+            let expression = match supplied {
                 Arg::Pos(expr) => expr,
                 Arg::Named(named) => named.expr(),
             };
@@ -1700,10 +1701,10 @@ impl<'a, 'b> Body<'a, 'b> {
                 .as_ref()
                 .and_then(|matched| matched.as_ref().ok())
                 .and_then(|indices| indices.get(index))
-                .and_then(|index| {
+                .and_then(|parameter_slot| {
                     expected_parameters
                         .as_ref()
-                        .and_then(|parameters| parameters.get(index.index()))
+                        .and_then(|parameters| parameters.get(parameter_slot.index()))
                 })
                 .map(|parameter| &parameter.ty);
             let value = self.expr_expected(expression, expected);
@@ -1712,7 +1713,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 arguments.push(Argument {
                     name: names[index].clone(),
                     ty: ty.clone(),
-                    origin: self.file.origin(arg.span(), OriginKind::argument(index)),
+                    origin: self
+                        .file
+                        .origin(supplied.span(), OriginKind::argument(index)),
                 });
             } else {
                 all_types_available = false;
@@ -1870,10 +1873,7 @@ impl<'a, 'b> Body<'a, 'b> {
     /// Check a boolean condition and body; normal completion produces Unit.
     fn while_loop(&mut self, node: compose_syntax::ast::WhileLoop<'_>) -> Completion {
         let completes = self.condition(node.condition());
-
-        self.loop_depth += 1;
-        self.block(node.body().to_untyped());
-        self.loop_depth -= 1;
+        self.loop_body(node.body());
 
         if completes {
             Completion::Value(Ty::Unit)
@@ -1921,12 +1921,10 @@ impl<'a, 'b> Body<'a, 'b> {
                 name,
                 if completes {
                     Completion::Value(element)
+                } else if iterable.type_for_check().is_some() {
+                    Completion::UnreachableValue(element)
                 } else {
-                    if iterable.type_for_check().is_some() {
-                        Completion::UnreachableValue(element)
-                    } else {
-                        Completion::NoNormalValue
-                    }
+                    Completion::NoNormalValue
                 },
                 false,
             );
@@ -1937,9 +1935,7 @@ impl<'a, 'b> Body<'a, 'b> {
             );
         }
 
-        self.loop_depth += 1;
-        self.block(node.body().to_untyped());
-        self.loop_depth -= 1;
+        self.loop_body(node.body());
 
         if completes {
             Completion::Value(Ty::Unit)
@@ -1948,6 +1944,12 @@ impl<'a, 'b> Body<'a, 'b> {
         } else {
             Completion::NoNormalValue
         }
+    }
+
+    fn loop_body(&mut self, body: CodeBlock<'_>) {
+        self.loop_depth += 1;
+        self.block(body.to_untyped());
+        self.loop_depth -= 1;
     }
 
     fn class_literal(&mut self, literal: compose_syntax::ast::ClassLiteral<'_>) -> Completion {
@@ -2263,11 +2265,10 @@ pub(crate) fn check_function(
         };
         for name in names {
             let binding_ty = if param.is_variadic() {
-                body.file
-                    .vector
-                    .clone()
-                    .map(|vector| Ty::App(vector, vec![ty.clone()]))
-                    .unwrap_or_else(|| body.error(param.span(), "variadic binding requires Vec"))
+                body.file.vector.clone().map_or_else(
+                    || body.error(param.span(), "variadic binding requires Vec"),
+                    |vector| Ty::App(vector, vec![ty.clone()]),
+                )
             } else {
                 ty.clone()
             };
