@@ -55,7 +55,7 @@ impl Module {
             );
         };
 
-        if binding.visibility != Visibility::Public {
+        if binding.visibility() != Visibility::Public {
             let mut err = error!(
                 access_span, "cannot access private binding `{path}` in module `{}`", self.name;
                 label_message: "this binding is private";

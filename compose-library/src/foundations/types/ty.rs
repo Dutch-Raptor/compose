@@ -7,7 +7,7 @@
 use super::func::{FuncKind, FuncType};
 use compose_library::Value;
 use compose_library::diag::StrResult;
-use compose_library::foundations::scope::{Scope, UnBoundError, UnboundItem};
+use compose_library::foundations::scope::{Scope, UnboundError, UnboundItem};
 use compose_library::gc::{Trace, UntypedRef};
 use compose_library::sink::Sink;
 use compose_macros::{cast, ty};
@@ -114,7 +114,7 @@ impl Type {
         path: &str,
         access_span: Span,
         sink: &mut Sink,
-    ) -> Result<&Value, UnBoundError> {
+    ) -> Result<&Value, UnboundError> {
         self.scope()
             .try_get(path)
             .map_err(|e| e.with_item(UnboundItem::AssociatedFieldOrFunction(self.name().into())))

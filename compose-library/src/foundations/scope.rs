@@ -34,31 +34,14 @@ pub trait NativeScope {
 
 pub static EMPTY_SCOPE: LazyLock<Scope> = LazyLock::new(Scope::new_lexical);
 
-/**
-Manages Bindings, Lexical Scopes, and Flow Scopes as well as access to the standard library.
-
-Scopes are organised as a stack of [`Scope`]s. Each scope contains a map of variable names to [`Binding`]s.
-
-# Scope kinds
-
-Compose has two kinds of scopes: lexical and flow. Lexical scopes are used to define long-lived variables
-and work very similarly to scopes in other languages. In general, a lexical scope is created when a block
-is entered, and destroyed when it is exited. Flow scopes are used to define temporary variables that are
-only valid within a particular expression or statement. This shows up in pattern matching like
-`x is Int y && y > 0`, where `y` is a flow variable.
-
-These scope kinds live in a single stack with flow and lexical scopes interleaved.
-New flow bindings are always bound to the top flow `Scope`, and can only be bound when the top scope is a flow scope.
-Lexical bindings are bound to the top lexical `Scope`, but it can be below other flow scopes.
-
-# At least one lexical scope is present
-At least one lexical scope must be present in the stack at all times.
-This 'bottom' scope represents the global scope for a module.
-*/
+/// Active runtime scopes with an optional standard-library namespace.
+///
+/// Lexical and flow scopes share one stack. The bottom lexical scope is always
+/// retained; flow scopes may temporarily sit above the active lexical scope.
 #[derive(Clone)]
 pub struct Scopes<'a> {
-    pub stack: Vec<Scope>,
-    pub lib: Option<&'a Library>,
+    stack: Vec<Scope>,
+    lib: Option<&'a Library>,
 }
 
 impl<'a> Scopes<'a> {
@@ -70,19 +53,12 @@ impl<'a> Scopes<'a> {
     }
 
     pub fn top_lexical(&self) -> &Scope {
-        self.stack
-            .iter()
-            .rev()
-            .find(|s| s.kind() == ScopeKind::Lexical)
-            .expect("At least one lexical scope must be present")
+        &self.stack[self.top_lexical_index()]
     }
 
     pub fn top_lexical_mut(&mut self) -> &mut Scope {
-        self.stack
-            .iter_mut()
-            .rev()
-            .find(|s| s.kind() == ScopeKind::Lexical)
-            .expect("At least one lexical scope must be present")
+        let index = self.top_lexical_index();
+        &mut self.stack[index]
     }
 
     pub fn top_flow(&self) -> Option<&Scope> {
@@ -100,21 +76,9 @@ impl<'a> Scopes<'a> {
     }
 
     pub fn clear_top_lexical(&mut self) {
-        let position_from_end = self
-            .stack
-            .iter()
-            .rev()
-            .position(|s| s.kind() == ScopeKind::Lexical)
-            .expect("At least one lexical scope must be present");
-
-        let top_lexical_pos = self.stack.len() - position_from_end - 1;
-        self.stack.truncate(top_lexical_pos + 1); // clear any flow scopes above it
-
-        self.stack
-            .last_mut()
-            .expect("At least one lexical scope must be present")
-            .map
-            .clear();
+        let index = self.top_lexical_index();
+        self.stack.truncate(index + 1);
+        self.stack[index].map.clear();
     }
 
     pub fn enter_lexical(&mut self) {
@@ -124,20 +88,9 @@ impl<'a> Scopes<'a> {
 
     #[track_caller]
     pub fn exit_lexical(&mut self) {
-        let position_from_end = self
-            .stack
-            .iter()
-            .rev()
-            .position(|s| s.kind() == ScopeKind::Lexical)
-            .expect("At least one lexical scope must be present");
-        let position = self.stack.len() - position_from_end - 1;
-        self.stack.truncate(position);
-        // check that there is still a lexical scope present
-        self.stack
-            .iter()
-            .rev()
-            .find(|s| s.kind() == ScopeKind::Lexical)
-            .expect("At least one lexical scope must be present");
+        let index = self.top_lexical_index();
+        assert!(index != 0, "cannot exit the bottom lexical scope");
+        self.stack.truncate(index);
         trace_log!("exited_lexical");
     }
 
@@ -147,14 +100,12 @@ impl<'a> Scopes<'a> {
 
     #[track_caller]
     pub fn exit_flow(&mut self) -> Scope {
-        match self.stack.pop() {
-            Some(s) if s.kind() == ScopeKind::Flow => s,
-            Some(s) => panic!(
-                "At least one flow scope must be present: {:?}, {:?}",
-                s, self.stack
-            ),
-            None => panic!("At least one scope must be present"),
-        }
+        assert_eq!(
+            self.stack.last().map(Scope::kind),
+            Some(ScopeKind::Flow),
+            "cannot exit a flow scope when none is active"
+        );
+        self.stack.pop().expect("active flow scope")
     }
 
     pub fn get(&self, name: &str) -> Result<&Binding, VariableAccessError> {
@@ -167,10 +118,7 @@ impl<'a> Scopes<'a> {
     }
 
     pub fn get_mut(&mut self, name: &str) -> Result<&mut Binding, VariableAccessError> {
-        // Check if the variable is defined in the current scope first.
-        // This is done separately because creating an error requires access to `&self`,
-        // but we need a mutable borrow later.
-        // So we call `get(name)?` here to handle errors, then search mutably afterward.
+        // Resolve first so error construction does not overlap the mutable search.
         let _ = self.get(name)?;
 
         self.stack
@@ -181,8 +129,8 @@ impl<'a> Scopes<'a> {
                 || match self.lib.and_then(|base| base.global.scope().get(name)) {
                     Some(_) => VariableAccessError::MutateConstant(name.into()),
                     None => {
-                        debug_assert!(false, "This should have been caught by the get() call");
-                        VariableAccessError::Unbound(UnBoundError {
+                        debug_assert!(false, "the immutable lookup already validated this name");
+                        VariableAccessError::Unbound(UnboundError {
                             name: name.into(),
                             item: UnboundItem::Variable,
                             possible_misspellings: Vec::new(),
@@ -199,11 +147,18 @@ impl<'a> Scopes<'a> {
             .chain(self.lib.iter().map(|lib| lib.global.scope()))
             .flat_map(|scope| scope.map.keys());
 
-        VariableAccessError::Unbound(UnBoundError {
+        VariableAccessError::Unbound(UnboundError {
             possible_misspellings: similar_idents(&name, all_idents),
             item: UnboundItem::Variable,
             name,
         })
+    }
+
+    fn top_lexical_index(&self) -> usize {
+        self.stack
+            .iter()
+            .rposition(|scope| scope.kind() == ScopeKind::Lexical)
+            .expect("scope stack always contains a lexical scope")
     }
 }
 
@@ -223,7 +178,7 @@ impl Debug for Scopes<'_> {
 
 #[derive(Debug, Clone)]
 pub enum VariableAccessError {
-    Unbound(UnBoundError),
+    Unbound(UnboundError),
     /// Attempted to mutate a constant. Contains the name of the constant that was attempted to mutate.
     MutateConstant(EcoString),
 }
@@ -233,16 +188,16 @@ impl IntoSourceDiagnostic for VariableAccessError {
         match self {
             VariableAccessError::Unbound(err) => err.to_diag(span),
             VariableAccessError::MutateConstant(name) => error!(
-                span, "Cannot mutate constant `{name}`";
+                span, "cannot mutate constant `{name}`";
                 label_message: "is a constant from the standard library";
-                hint: "Constants can be shadowed, but not mutated.";
+                hint: "constants can be shadowed, but not mutated";
             ),
         }
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct UnBoundError {
+pub struct UnboundError {
     pub name: EcoString,
     pub item: UnboundItem,
     pub possible_misspellings: Vec<EcoString>,
@@ -256,14 +211,14 @@ pub enum UnboundItem {
     AssociatedFieldOrFunction(EcoString),
 }
 
-impl UnBoundError {
+impl UnboundError {
     pub fn with_item(self, item: UnboundItem) -> Self {
         Self { item, ..self }
     }
     pub fn to_diag(self, span: Span) -> SourceDiagnostic {
         let mut diag = match &self.item {
             UnboundItem::Variable => error!(
-                span, "Unbound variable: `{}`", self.name;
+                span, "unbound variable `{}`", self.name;
                 label_message: "this variable is unbound here";
                 code: &E0011_UNBOUND_VARIABLE
             ),
@@ -272,7 +227,7 @@ impl UnBoundError {
                 label_message: "this field or method does not exist on type `{ty}`";
             ),
             UnboundItem::FieldOrMethod(_) => error!(
-                span, "Unbound field or method: `{}`", self.name;
+                span, "unbound field or method `{}`", self.name;
                 label_message: "this field or method is unbound here";
             ),
             UnboundItem::AssociatedFieldOrFunction(assoc) => error!(
@@ -293,7 +248,7 @@ impl UnBoundError {
         }
 
         Some(eco_format!(
-            "Did you mean one of these?\n{}.",
+            "did you mean one of these?\n{}",
             self.possible_misspellings
                 .iter()
                 .map(|i| eco_format!("  - `{i}`"))
@@ -303,7 +258,7 @@ impl UnBoundError {
     }
 }
 
-impl<T> At<T> for Result<T, UnBoundError> {
+impl<T> At<T> for Result<T, UnboundError> {
     fn at(self, span: Span) -> SourceResult<T> {
         self.map_err(|err| eco_vec!(err.to_diag(span)))
     }
@@ -319,8 +274,8 @@ pub enum ScopeKind {
     Lexical,
 }
 
+/// Stores bindings within one runtime scope.
 #[derive(Debug, Default, Clone)]
-/// Stores Bindings within a scope.
 pub struct Scope {
     kind: ScopeKind,
     map: IndexMap<EcoString, Binding>,
@@ -347,7 +302,7 @@ impl Scope {
         Ok(match self.map.entry(name) {
             Entry::Occupied(mut entry) => {
                 if entry.get().kind == BindingKind::Constant {
-                    bail!("Cannot redefine a constant in the same scope");
+                    bail!("cannot redefine a constant in the same scope");
                 }
                 entry.insert(binding);
                 entry.into_mut()
@@ -420,8 +375,8 @@ impl Scope {
         self.map.get_mut(name)
     }
 
-    pub fn try_get(&self, name: &str) -> Result<&Binding, UnBoundError> {
-        self.map.get(name).ok_or_else(|| UnBoundError {
+    pub fn try_get(&self, name: &str) -> Result<&Binding, UnboundError> {
+        self.map.get(name).ok_or_else(|| UnboundError {
             name: name.into(),
             item: UnboundItem::Variable,
             possible_misspellings: self.get_similar_bindings(name),
@@ -439,7 +394,7 @@ fn similar_idents(name: &str, idents: impl IntoIterator<Item = impl AsRef<str>>)
         .filter_map(|ident| {
             let ident = ident.as_ref();
             let score = jaro_winkler(name, ident);
-            (score > 0.8).then(|| (EcoString::from(ident), score))
+            (score > 0.8).then_some((EcoString::from(ident), score))
         })
         .collect();
     similar_idents.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
@@ -463,7 +418,7 @@ pub struct Binding {
     value: Value,
     span: Span,
     kind: BindingKind,
-    pub visibility: Visibility,
+    visibility: Visibility,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -608,7 +563,35 @@ impl Binding {
         self.kind
     }
 
+    pub fn visibility(&self) -> Visibility {
+        self.visibility
+    }
+
     pub fn is_mutable(&self) -> bool {
         self.kind.is_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScopeKind, Scopes};
+
+    #[test]
+    fn failed_scope_exits_preserve_the_bottom_lexical_scope() {
+        let mut scopes = Scopes::default();
+
+        let lexical = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            scopes.exit_lexical();
+        }));
+        assert!(lexical.is_err());
+        assert_eq!(scopes.stack.len(), 1);
+        assert_eq!(scopes.stack[0].kind(), ScopeKind::Lexical);
+
+        let flow = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            scopes.exit_flow();
+        }));
+        assert!(flow.is_err());
+        assert_eq!(scopes.stack.len(), 1);
+        assert_eq!(scopes.stack[0].kind(), ScopeKind::Lexical);
     }
 }
