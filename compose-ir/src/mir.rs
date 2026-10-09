@@ -40,6 +40,19 @@ pub struct Function {
     pub source: Option<SourceId>,
 }
 
+impl Function {
+    /// Returns every function-local value identity in block and operation order.
+    #[must_use]
+    pub fn value_ids(&self) -> impl ExactSizeIterator<Item = ValueId> {
+        let count = self
+            .blocks
+            .iter()
+            .map(|block| block.operations.len())
+            .sum::<usize>();
+        (0..count).map(ValueId::from_index)
+    }
+}
+
 /// One concrete callable parameter and its lowered default thunk.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Parameter {

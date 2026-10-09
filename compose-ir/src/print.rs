@@ -1,6 +1,6 @@
 //! Stable textual forms for reviews, fixtures, and diagnostics.
 
-use crate::{hir, mir};
+use crate::{BlockId, FieldSlot, HirFunctionId, MirFunctionId, NodeId, RegionId, hir, mir};
 use std::fmt;
 
 /// Returns a deterministic HIR view. The format is intended for humans and
@@ -29,6 +29,7 @@ impl fmt::Display for Hir<'_> {
         for (index, class) in self.0.classes.iter().enumerate() {
             writeln!(formatter, "  class c{index}: t{} {{", class.ty.index())?;
             for (slot, field) in class.fields.iter().enumerate() {
+                let slot = FieldSlot::from_index(slot);
                 writeln!(
                     formatter,
                     "    field {slot} {}: t{}",
@@ -39,18 +40,21 @@ impl fmt::Display for Hir<'_> {
             writeln!(formatter, "  }}")?;
         }
         for (index, function) in self.0.functions.iter().enumerate() {
+            let function_id = HirFunctionId::from_index(index);
             writeln!(
                 formatter,
-                "  fn f{index} {} -> t{} {{",
+                "  fn f{function_id} {} -> t{} {{",
                 function.name,
                 function.result.index()
             )?;
             for (region_index, region) in function.regions.iter().enumerate() {
-                writeln!(formatter, "    region r{region_index}:")?;
+                let region_id = RegionId::from_index(region_index);
+                writeln!(formatter, "    region r{region_id}:")?;
                 for (node_index, node) in region.nodes.iter().enumerate() {
+                    let node_id = NodeId::from_index(node_index);
                     writeln!(
                         formatter,
-                        "      n{node_index}: t{} = {:?}",
+                        "      n{node_id}: t{} = {:?}",
                         node.ty.index(),
                         node.kind
                     )?;
@@ -73,16 +77,18 @@ impl fmt::Display for Mir<'_> {
             writeln!(formatter, "  type t{} = {ty:?}", id.index())?;
         }
         for (index, function) in self.0.functions.iter().enumerate() {
+            let function_id = MirFunctionId::from_index(index);
             writeln!(
                 formatter,
-                "  fn m{index} {} -> t{} {{",
+                "  fn m{function_id} {} -> t{} {{",
                 function.name,
                 function.result.index()
             )?;
-            let mut value = 0;
+            let mut values = function.value_ids();
             for (block_index, block) in function.blocks.iter().enumerate() {
-                writeln!(formatter, "    block b{block_index}:")?;
-                for operation in &block.operations {
+                let block_id = BlockId::from_index(block_index);
+                writeln!(formatter, "    block b{block_id}:")?;
+                for (value, operation) in values.by_ref().zip(&block.operations) {
                     writeln!(
                         formatter,
                         "      v{value}: t{} [{:?}] = {:?}",
@@ -90,7 +96,6 @@ impl fmt::Display for Mir<'_> {
                         operation.impact,
                         operation.kind
                     )?;
-                    value += 1;
                 }
                 writeln!(formatter, "      -> {:?}", block.terminator)?;
             }
