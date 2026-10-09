@@ -48,7 +48,7 @@ pub fn resolve_fixture(world: &TestWorld, contract: &AnalysisContract) -> Resolv
     if contract.target == Stage::Parse || !contract.accepts(Stage::Parse, &result.errors) {
         return result;
     }
-    for module in &world.graph.modules {
+    for (_, module) in world.graph.modules() {
         result.expression_ids.visit_node(module.source.root_node());
     }
     let mut resolver = NameResolver::new(&result.expression_ids, world);

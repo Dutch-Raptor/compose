@@ -190,11 +190,11 @@ impl Document {
         library: &Library,
     ) -> FileResult<Self> {
         let world = EditorWorld {
-            source: graph.modules[0].source.clone(),
+            source: graph.root().source.clone(),
             library,
             modules: graph
-                .modules
-                .iter()
+                .modules()
+                .map(|(_, module)| module)
                 .map(|module| module.source.clone())
                 .collect(),
         };
@@ -559,19 +559,19 @@ impl Document {
             return Ok(vec![]);
         }
         let module_id = module;
-        let module = &graph.modules[module_id.0];
+        let module = &graph[module_id];
         let Some(parent) = module.parent else {
             return Ok(vec![]);
         };
-        let external = module.source.id() != graph.modules[parent.0].source.id();
+        let external = module.source.id() != graph[parent].source.id();
         // Inline modules with external descendants also own their descendants'
         // lookup directory; it must follow the inline name to preserve loading.
         let directory = &module.directory;
-        let has_descendants = graph.modules.iter().any(|child| {
+        let has_descendants = graph.modules().any(|(_, child)| {
             let Some(parent) = child.parent else {
                 return false;
             };
-            if child.source.id() == graph.modules[parent.0].source.id() {
+            if child.source.id() == graph[parent].source.id() {
                 return false;
             }
             let mut ancestor = Some(parent);
@@ -579,7 +579,7 @@ impl Document {
                 if id == module_id {
                     return true;
                 }
-                ancestor = graph.modules[id.0].parent;
+                ancestor = graph[id].parent;
             }
             false
         });

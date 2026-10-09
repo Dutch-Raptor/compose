@@ -6,6 +6,7 @@ description = "Shared source snapshots and declared project graphs for Compose"
 
 [dependencies]
 compose-syntax.workspace = true
+compose-utils.workspace = true
 
 [lints]
 workspace = true

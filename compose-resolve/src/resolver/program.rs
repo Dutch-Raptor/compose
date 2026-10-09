@@ -128,8 +128,14 @@ impl std::fmt::Display for PathError {
 impl std::error::Error for PathError {}
 
 impl ProgramResolution {
+    /// Returns the project-graph module represented by a resolver-local module.
+    #[must_use]
+    pub fn graph_module(&self, module: crate::module::ModuleId) -> Option<ModuleId> {
+        self.graph_modules.get(&module).copied()
+    }
+
     pub(crate) fn binding_symbol(&self, module: ModuleId, name: &str) -> Option<crate::SymbolId> {
-        let binding = self.index.modules[module.0].bindings.get(name)?;
+        let binding = self.index.modules[module.index()].bindings.get(name)?;
         Some(
             self.alias_symbols
                 .get(&binding.span)
@@ -154,7 +160,7 @@ impl NameResolver<'_, '_> {
             self.frames.current().source(),
             ScopeSource::ModuleRoot { .. }
         ) && self.program.as_ref().is_some_and(|program| {
-            program.index.modules[self.graph_module.unwrap().0]
+            program.index.modules[self.graph_module.unwrap().index()]
                 .ambiguous
                 .contains(name.as_str())
         }) {
@@ -190,7 +196,7 @@ impl NameResolver<'_, '_> {
             let mut symbol = Symbol::new(
                 declaration.name.clone().into(),
                 id,
-                self.modules[declaration.home.0 + 1].id,
+                self.modules[declaration.home.index() + 1].id,
                 origin,
             );
             symbol.with_kind(match declaration.kind {
@@ -199,8 +205,8 @@ impl NameResolver<'_, '_> {
                 DeclarationKind::Class | DeclarationKind::Interface => SymbolKind::Type,
             });
             if let DeclarationKind::Module(module) = declaration.kind {
-                let source = &graph.modules[module.0].source;
-                if module.0 == 0 || source.id() != graph.modules[declaration.home.0].source.id() {
+                let source = &graph[module].source;
+                if module == graph.root_id() || source.id() != graph[declaration.home].source.id() {
                     symbol.definition_location = Some((source.id(), 0..0));
                 }
             }
@@ -220,7 +226,7 @@ impl NameResolver<'_, '_> {
                     let mut alias = Symbol::new(
                         name.clone().into(),
                         id,
-                        self.modules[binding.home.0 + 1].id,
+                        self.modules[binding.home.index() + 1].id,
                         SymbolOrigin::Import(self.expr_id(binding.span)),
                     );
                     alias
@@ -248,14 +254,20 @@ impl NameResolver<'_, '_> {
                 }
             }
         }
+        let graph_modules = graph
+            .modules()
+            .zip(self.modules.iter().skip(1))
+            .map(|((graph_id, _), module)| (module.id, graph_id))
+            .collect();
         self.program = Some(ProgramResolution {
             index,
             symbols,
             alias_symbols,
+            graph_modules,
         });
-        for (position, module) in graph.modules.iter().enumerate() {
-            self.graph_module = Some(ModuleId(position));
-            self.current_module_idx = position + 1;
+        for (module_id, module) in graph.modules() {
+            self.graph_module = Some(module_id);
+            self.current_module_idx = module_id.index() + 1;
             self.frames.enter_frame(
                 self.scope_ids.allocate(),
                 ScopeSource::module(self.current_module_id()),
@@ -358,9 +370,9 @@ impl NameResolver<'_, '_> {
                             self.frames.current().source(),
                             ScopeSource::ModuleRoot { .. }
                         ) && self.program.as_ref().unwrap().index.modules
-                            [self.graph_module.unwrap().0]
-                            .ambiguous
-                            .contains(name.as_str())
+                            [self.graph_module.unwrap().index()]
+                        .ambiguous
+                        .contains(name.as_str())
                         {
                             continue;
                         }
@@ -580,7 +592,7 @@ impl ProgramIndex {
             }
         };
         self.resolve_path(from, components).ok()?;
-        self.modules[owner.0].bindings.get(*last)
+        self.modules[owner.index()].bindings.get(*last)
     }
     /// Collects declarations and resolves imports for a production module graph.
     ///
@@ -597,11 +609,10 @@ impl ProgramIndex {
         };
         // Allocate every module before importing anything; references may point
         // forward or participate in legitimate mutual recursion.
-        for (position, module) in graph.modules.iter().enumerate() {
-            let id = ModuleId(position);
+        for (id, module) in graph.modules() {
             let path = module.parent.map_or_else(
                 || "root".into(),
-                |parent| format!("{}::{}", index.modules[parent.0].path, module.name),
+                |parent| format!("{}::{}", index.modules[parent.index()].path, module.name),
             );
             index.modules.push(LinkedModule {
                 parent: module.parent,
@@ -610,7 +621,7 @@ impl ProgramIndex {
                 ambiguous: BTreeSet::new(),
             });
             let naming = module.parent.and_then(|parent| {
-                graph.modules[parent.0]
+                graph[parent]
                     .body_node()
                     .children()
                     .filter_map(SyntaxNode::cast::<ModuleDecl<'_>>)
@@ -631,10 +642,9 @@ impl ProgramIndex {
             index.module_declarations.push(declaration_id);
         }
         let mut pending = Vec::new();
-        for (position, module) in graph.modules.iter().enumerate() {
-            let home = ModuleId(position);
+        for (home, module) in graph.modules() {
             for child in &module.children {
-                let id = index.module_declarations[child.0];
+                let id = index.module_declarations[child.index()];
                 let declaration = &index.declarations[id.0];
                 index.insert(
                     home,
@@ -795,26 +805,26 @@ impl ProgramIndex {
     }
 
     fn insert(&mut self, home: ModuleId, name: String, binding: ImportBinding) {
-        if self.modules[home.0].ambiguous.contains(&name) {
+        if self.modules[home.index()].ambiguous.contains(&name) {
             self.error(
                 binding.span,
                 format!("conflicting declarations/imports for `{name}`"),
             );
             return;
         }
-        if let Some(existing) = self.modules[home.0].bindings.get_mut(&name) {
+        if let Some(existing) = self.modules[home.index()].bindings.get_mut(&name) {
             if existing.declaration == binding.declaration {
                 existing.public |= binding.public;
             } else {
-                self.modules[home.0].bindings.remove(&name);
-                self.modules[home.0].ambiguous.insert(name.clone());
+                self.modules[home.index()].bindings.remove(&name);
+                self.modules[home.index()].ambiguous.insert(name.clone());
                 self.error(
                     binding.span,
                     format!("conflicting declarations/imports for `{name}`"),
                 );
             }
         } else {
-            self.modules[home.0].bindings.insert(name, binding);
+            self.modules[home.index()].bindings.insert(name, binding);
         }
     }
 
@@ -835,7 +845,7 @@ impl ProgramIndex {
             if module == ancestor {
                 return true;
             }
-            let Some(parent) = self.modules[module.0].parent else {
+            let Some(parent) = self.modules[module.index()].parent else {
                 return false;
             };
             module = parent;
@@ -854,20 +864,19 @@ impl ProgramIndex {
         owner: ModuleId,
         name: &str,
     ) -> Result<DeclarationId, PathError> {
-        if self.modules[owner.0].ambiguous.contains(name) {
+        if self.modules[owner.index()].ambiguous.contains(name) {
             return Err(PathError::Ambiguous {
                 module: owner,
                 name: name.into(),
             });
         }
-        let binding =
-            self.modules[owner.0]
-                .bindings
-                .get(name)
-                .ok_or_else(|| PathError::Missing {
-                    module: owner,
-                    name: name.into(),
-                })?;
+        let binding = self.modules[owner.index()]
+            .bindings
+            .get(name)
+            .ok_or_else(|| PathError::Missing {
+                module: owner,
+                name: name.into(),
+            })?;
         if !self.accessible(from, binding) {
             return Err(PathError::Private {
                 module: owner,
@@ -889,9 +898,12 @@ impl ProgramIndex {
         };
         let target = match *head {
             "root" => self.module_declarations[0],
-            "self" => self.module_declarations[from.0],
+            "self" => self.module_declarations[from.index()],
             "super" => {
-                self.module_declarations[self.modules[from.0].parent.ok_or(PathError::NoParent)?.0]
+                self.module_declarations[self.modules[from.index()]
+                    .parent
+                    .ok_or(PathError::NoParent)?
+                    .index()]
             }
             name => self.member(from, from, name)?,
         };
@@ -914,10 +926,12 @@ impl ProgramIndex {
                 });
             };
             if *name == "super" {
-                target = self.module_declarations
-                    [self.modules[owner.0].parent.ok_or(PathError::NoParent)?.0];
+                target = self.module_declarations[self.modules[owner.index()]
+                    .parent
+                    .ok_or(PathError::NoParent)?
+                    .index()];
             } else if *name == "self" {
-                target = self.module_declarations[owner.0];
+                target = self.module_declarations[owner.index()];
             } else {
                 target = self.member(from, owner, name)?;
             }
@@ -929,11 +943,12 @@ impl ProgramIndex {
     pub fn qualified_name(&self, declaration: DeclarationId) -> String {
         let declaration = &self.declarations[declaration.0];
         if let DeclarationKind::Module(module) = declaration.kind {
-            self.modules[module.0].path.clone()
+            self.modules[module.index()].path.clone()
         } else {
             format!(
                 "{}::{}",
-                self.modules[declaration.home.0].path, declaration.name
+                self.modules[declaration.home.index()].path,
+                declaration.name
             )
         }
     }

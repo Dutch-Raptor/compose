@@ -1,4 +1,9 @@
-use compose_project::{ModuleGraph, Project, SourceStore, TargetKind};
+#![allow(
+    clippy::unwrap_used,
+    reason = "test setup and assertions abort immediately on unexpected I/O"
+)]
+
+use compose_project::{ModuleGraph, ModuleNode, Project, SourceStore, TargetKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -40,6 +45,14 @@ impl Drop for Fixture {
         );
         std::fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+fn module<'graph>(graph: &'graph ModuleGraph, name: &str) -> &'graph ModuleNode {
+    graph
+        .modules()
+        .map(|(_, module)| module)
+        .find(|module| module.name == name)
+        .expect("named module should be discovered")
 }
 
 #[test]
@@ -117,15 +130,18 @@ fn graph_follows_only_declarations_and_correct_child_directories() {
     fixture.file("undeclared.cmps", "this is invalid");
     let graph = fixture.graph(&mut SourceStore::default());
     assert!(graph.diagnostics.is_empty(), "{:?}", graph.diagnostics);
-    assert_eq!(graph.modules.len(), 7);
-    assert!(graph.modules[1].public);
+    assert_eq!(graph.len(), 7);
+    assert!(module(&graph, "a").public);
     assert!(
         !graph
-            .modules
-            .iter()
+            .modules()
+            .map(|(_, module)| module)
             .any(|module| module.name == "undeclared")
     );
-    assert_eq!(graph.modules[5].source.id(), graph.modules[0].source.id());
+    assert_eq!(
+        module(&graph, "inline").source.id(),
+        graph.root().source.id()
+    );
 }
 
 #[test]
@@ -152,7 +168,7 @@ fn missing_and_competing_module_files_are_diagnosed_and_tracked() {
             .is_affected_by(&fixture.0.join("unrelated.cmps"))
             .unwrap()
     );
-    assert_eq!(graph.modules.len(), 1);
+    assert_eq!(graph.len(), 1);
 }
 
 #[test]
@@ -166,7 +182,7 @@ fn module_declarations_are_not_allowed_inside_executable_bodies() {
             .message
             .contains("only at module level")
     );
-    assert_eq!(graph.modules.len(), 2);
+    assert_eq!(graph.len(), 2);
 }
 
 #[test]
@@ -210,7 +226,7 @@ fn newly_created_overlay_can_satisfy_missing_module() {
         .unwrap();
     let graph = fixture.graph(&mut sources);
     assert!(graph.diagnostics.is_empty());
-    assert_eq!(graph.modules.len(), 2);
+    assert_eq!(graph.len(), 2);
     sources.close_overlay(&fixture.0.join("new.cmps")).unwrap();
     assert_eq!(fixture.graph(&mut sources).diagnostics.len(), 1);
     fixture.file("new.cmps", "fn saved() {}");
@@ -229,8 +245,14 @@ fn shared_physical_source_is_allowed_in_multiple_targets() {
     let other = ModuleGraph::build(&fixture.project(), &mut sources, &second).unwrap();
     assert!(first.diagnostics.is_empty());
     assert!(other.diagnostics.is_empty());
-    assert_eq!(first.modules[1].source.id(), other.modules[1].source.id());
-    assert_eq!(first.modules[1].revision, other.modules[1].revision);
+    assert_eq!(
+        module(&first, "shared").source.id(),
+        module(&other, "shared").source.id()
+    );
+    assert_eq!(
+        module(&first, "shared").revision,
+        module(&other, "shared").revision
+    );
 }
 
 #[test]
@@ -258,7 +280,7 @@ fn all_module_forms_reject_top_level_execution_but_accept_function_bodies() {
             .iter()
             .all(|diagnostic| diagnostic.message.contains("items only"))
     );
-    assert_eq!(graph.modules.len(), 3);
+    assert_eq!(graph.len(), 3);
 }
 
 #[test]
@@ -290,15 +312,14 @@ fn canonical_paths_reject_external_module_symlinks() {
     fixture.file("main.cmps", "mod escape;");
     let outside = Fixture::new();
     let target = outside.file("target.cmps", "fn f() {}");
-    if let Err(error) = link_file(&target, &fixture.0.join("escape.cmps")) {
-        if error.kind() == std::io::ErrorKind::PermissionDenied
-            || error.raw_os_error() == Some(1314)
-        {
-            eprintln!("file-symlink test skipped: Windows symlink privilege unavailable");
-            return;
-        }
-        panic!("cannot create test symlink: {error}");
+    let link = link_file(&target, &fixture.0.join("escape.cmps"));
+    if let Err(error) = &link
+        && (error.kind() == std::io::ErrorKind::PermissionDenied
+            || error.raw_os_error() == Some(1314))
+    {
+        return;
     }
+    assert!(link.is_ok(), "cannot create test symlink: {link:?}");
     let graph = fixture.graph(&mut SourceStore::default());
     assert!(
         graph
@@ -306,7 +327,7 @@ fn canonical_paths_reject_external_module_symlinks() {
             .iter()
             .any(|diagnostic| diagnostic.message.contains("escapes project boundary"))
     );
-    assert_eq!(graph.modules.len(), 1);
+    assert_eq!(graph.len(), 1);
 }
 
 #[cfg(windows)]
@@ -334,5 +355,5 @@ fn canonical_paths_reject_directory_junction_escape_without_symlink_privileges()
             .iter()
             .any(|diagnostic| diagnostic.message.contains("escapes project boundary"))
     );
-    assert_eq!(graph.modules.len(), 1);
+    assert_eq!(graph.len(), 1);
 }

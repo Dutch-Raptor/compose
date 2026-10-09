@@ -160,7 +160,7 @@ fn emit_class_layouts(
 fn source_functions<'a>(input: &'a Input<'_>) -> Result<Vec<(FnItem<'a>, FunctionId)>, Error> {
     let report = input.checked_program().report();
     let mut items = Vec::new();
-    for module in &input.checked_program().graph().modules {
+    for (_, module) in input.checked_program().graph().modules() {
         collect_functions(module.body_node(), &mut items);
     }
     items

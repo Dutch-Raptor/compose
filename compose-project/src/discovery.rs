@@ -24,6 +24,12 @@ pub struct Project {
 }
 
 impl Project {
+    /// Discovers the package or direct-file boundary that owns `entry`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path cannot be resolved, escapes its package,
+    /// or belongs to a tree containing nested packages.
     pub fn for_entry(entry: &Path) -> std::io::Result<Self> {
         // Locate ownership before resolving the entry itself: an entry symlink
         // cannot silently turn a package invocation into an outside direct file.
@@ -53,6 +59,11 @@ impl Project {
     }
 
     /// Resolve filesystem aliases before checking containment, also for overlays.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path cannot be resolved or escapes the project
+    /// boundary.
     pub fn checked_path(&self, path: &Path) -> std::io::Result<PathBuf> {
         let canonical = crate::identity(path)?;
         if !canonical.starts_with(&self.boundary) {
@@ -91,6 +102,11 @@ impl Project {
     }
 
     /// Deterministic conventional targets plus explicitly configured entry points.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when target discovery fails, a target escapes the
+    /// project boundary, or example definitions compete for one name.
     pub fn targets(&self, additional: &[PathBuf]) -> std::io::Result<Vec<Target>> {
         let mut targets = Vec::new();
         let main = self.boundary.join("main.cmps");
@@ -108,10 +124,10 @@ impl Project {
                 let path = entry?.path();
                 let candidate =
                     if path.is_file() && path.extension().is_some_and(|ext| ext == "cmps") {
-                        Some((path.file_stem().map(|name| name.to_owned()), path.clone()))
+                        Some((path.file_stem().map(ToOwned::to_owned), path.clone()))
                     } else if path.is_dir() && path.join("main.cmps").is_file() {
                         Some((
-                            path.file_name().map(|name| name.to_owned()),
+                            path.file_name().map(ToOwned::to_owned),
                             path.join("main.cmps"),
                         ))
                     } else {

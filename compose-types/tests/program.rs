@@ -148,11 +148,11 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
     let program = report.source.resolution.program.as_ref().unwrap();
     let actual = program
         .index
-        .resolve_path(compose_project::ModuleId(0), &["helpers", "value"])
+        .resolve_path(fixture.graph.root_id(), &["helpers", "value"])
         .unwrap();
     let alias = program
         .index
-        .resolve_path(compose_project::ModuleId(0), &["read"])
+        .resolve_path(fixture.graph.root_id(), &["read"])
         .unwrap();
     assert_eq!(actual, alias);
     let function = report
@@ -415,7 +415,7 @@ fn conflicting_imports_have_no_order_dependent_export_winner() {
     assert!(matches!(
         program
             .index
-            .resolve_path(compose_project::ModuleId(0), &["read"]),
+            .resolve_path(fixture.graph.root_id(), &["read"]),
         Err(compose_resolve::program::PathError::Ambiguous { .. })
     ));
 }
@@ -433,7 +433,7 @@ fn source_docs_and_relative_paths_survive_program_resolution() {
     let program = report.source.resolution.program.as_ref().unwrap();
     let declaration = program
         .index
-        .resolve_path(compose_project::ModuleId(0), &["a", "read"])
+        .resolve_path(fixture.graph.root_id(), &["a", "read"])
         .unwrap();
     assert_eq!(
         report

@@ -17,7 +17,7 @@
 //! let project = Project::for_entry(entry)?;
 //! let mut sources = SourceStore::default();
 //! let graph = ModuleGraph::build(&project, &mut sources, entry)?;
-//! assert_eq!(graph.modules[0].name, "root");
+//! assert_eq!(graph.root().name, "root");
 //! # Ok(())
 //! # }
 //! ```

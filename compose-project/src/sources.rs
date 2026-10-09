@@ -16,7 +16,7 @@ impl RevisionClock {
         self.0
     }
 
-    fn advance(&mut self) -> SourceRevision {
+    const fn advance(&mut self) -> SourceRevision {
         self.0.0 = self.0.0.checked_add(1).expect("source revision exhausted");
         self.0
     }
@@ -39,7 +39,9 @@ pub struct SourceStore {
 }
 
 impl SourceStore {
-    pub fn revision(&self) -> SourceRevision {
+    /// Returns the latest source revision observed by this store.
+    #[must_use]
+    pub const fn revision(&self) -> SourceRevision {
         self.revision.current()
     }
 
@@ -50,12 +52,21 @@ impl SourceStore {
         }
     }
 
+    /// Returns whether a disk source or editor overlay exists at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path cannot be resolved to a stable identity.
     pub fn contains(&self, path: &Path) -> std::io::Result<bool> {
         let key = crate::identity(path)?;
         Ok(self.overlays.contains_key(&key) || path.is_file())
     }
 
     /// Open-buffer text wins even when no file has been saved yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path cannot be resolved to a stable identity.
     pub fn set_overlay(&mut self, path: &Path, text: String) -> std::io::Result<SourceRevision> {
         let key = crate::identity(path)?;
         if let Some(previous) = self.overlays.get(&key)
@@ -70,6 +81,10 @@ impl SourceStore {
     }
 
     /// Closing a buffer reveals current disk contents, never the stale disk cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path cannot be resolved to a stable identity.
     pub fn close_overlay(&mut self, path: &Path) -> std::io::Result<()> {
         let key = crate::identity(path)?;
         if self.overlays.remove(&key).is_some() {
@@ -79,6 +94,11 @@ impl SourceStore {
         Ok(())
     }
 
+    /// Loads the current overlay or disk snapshot for `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path cannot be resolved or read.
     pub fn load(&mut self, path: &Path) -> std::io::Result<SourceSnapshot> {
         let key = crate::identity(path)?;
         if let Some(snapshot) = self.overlays.get(&key).or_else(|| self.disk.get(&key)) {
@@ -92,6 +112,11 @@ impl SourceStore {
 
     /// File-watcher hook. Missing sources are evicted so creation/deletion can
     /// invalidate graphs through their recorded lookup dependencies.
+    ///
+    /// # Errors
+    ///
+    /// Returns the filesystem error after evicting a missing or unreadable
+    /// cached source.
     pub fn refresh(&mut self, path: &Path) -> std::io::Result<()> {
         let key = crate::identity(path)?;
         match std::fs::read_to_string(&key) {

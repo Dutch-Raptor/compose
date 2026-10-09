@@ -35,9 +35,8 @@ impl Workspace {
             for target in targets {
                 let graph = ModuleGraph::build(&project, &mut self.sources, &target.entry)?;
                 if graph
-                    .modules
-                    .iter()
-                    .any(|module| module.source.id() == current.id())
+                    .modules()
+                    .any(|(_, module)| module.source.id() == current.id())
                 {
                     return Ok(crate::analysis::Document::linked(
                         uri, version, current, &graph, library,
@@ -251,14 +250,19 @@ mod tests {
         let mut workspace = Workspace::default();
         workspace.update(&uri, "fn unsaved() {}").unwrap();
         let first = ModuleGraph::build(&project, &mut workspace.sources, &entry).unwrap();
-        assert_eq!(first.modules[1].source.text(), "fn unsaved() {}");
+        let first_child = first.modules().nth(1).unwrap().1;
+        assert_eq!(first_child.source.text(), "fn unsaved() {}");
         workspace.update(&uri, "fn edited() {}").unwrap();
         let edited = ModuleGraph::build(&project, &mut workspace.sources, &entry).unwrap();
-        assert_eq!(edited.modules[1].source.text(), "fn edited() {}");
-        assert!(edited.modules[1].revision > first.modules[1].revision);
+        let edited_child = edited.modules().nth(1).unwrap().1;
+        assert_eq!(edited_child.source.text(), "fn edited() {}");
+        assert!(edited_child.revision > first_child.revision);
         workspace.close(&uri).unwrap();
         let closed = ModuleGraph::build(&project, &mut workspace.sources, &entry).unwrap();
-        assert_eq!(closed.modules[1].source.text(), "fn saved() {}");
+        assert_eq!(
+            closed.modules().nth(1).unwrap().1.source.text(),
+            "fn saved() {}"
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

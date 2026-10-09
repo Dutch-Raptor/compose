@@ -6,7 +6,7 @@ use compose_syntax::ast::Lambda;
 pub(super) fn source_lambdas<'a>(input: &'a Input<'_>) -> Result<Vec<(ExprId, Lambda<'a>)>, Error> {
     let report = input.checked_program().report();
     let mut lambdas = Vec::new();
-    for module in &input.checked_program().graph().modules {
+    for (_, module) in input.checked_program().graph().modules() {
         collect_lambdas(module.body_node(), report, &mut lambdas)?;
     }
     Ok(lambdas)

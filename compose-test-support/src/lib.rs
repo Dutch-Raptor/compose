@@ -535,9 +535,8 @@ impl TestWorld {
             .values()
             .filter(|map| {
                 self.graph
-                    .modules
-                    .iter()
-                    .any(|m| m.source.id() == map.generated.id())
+                    .modules()
+                    .any(|(_, module)| module.source.id() == map.generated.id())
             })
             .filter(|map| {
                 !self
@@ -568,9 +567,8 @@ impl TestWorld {
             .values()
             .filter(|map| {
                 self.graph
-                    .modules
-                    .iter()
-                    .any(|m| m.source.id() == map.generated.id())
+                    .modules()
+                    .any(|(_, module)| module.source.id() == map.generated.id())
             })
             .flat_map(|map| {
                 map.generated
@@ -978,7 +976,7 @@ mod tests {
             "{:?}",
             world.graph.diagnostics
         );
-        assert_eq!(world.graph.modules.len(), 2);
+        assert_eq!(world.graph.len(), 2);
         assert_eq!(world.entry_point(), entry_id);
         assert!(world.graph.source_revision > revision);
         assert!(
@@ -1032,6 +1030,6 @@ mod tests {
             .build()
             .unwrap();
         assert!(world.syntax_errors().is_empty());
-        assert_eq!(world.graph.modules.len(), 1);
+        assert_eq!(world.graph.len(), 1);
     }
 }

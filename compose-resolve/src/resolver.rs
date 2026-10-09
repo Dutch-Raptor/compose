@@ -62,6 +62,8 @@ pub struct ProgramResolution {
     pub symbols: Vec<SymbolId>,
     /// Distinct explicit alias bindings, keyed by their declaration name span.
     pub alias_symbols: std::collections::BTreeMap<Span, SymbolId>,
+    /// Project-graph identity corresponding to each resolver-local module.
+    graph_modules: FxHashMap<ModuleId, compose_project::ModuleId>,
 }
 
 struct LambdaFrame {

@@ -848,27 +848,9 @@ impl Checker<'_> {
             .min_by_key(|(size, _)| *size)
             .map(|(_, module)| module);
         let allowed = caller
-            .zip(
-                self.resolution
-                    .modules
-                    .iter()
-                    .position(|module| module.id == home),
-            )
-            .and_then(|(caller, home)| {
-                self.resolution
-                    .modules
-                    .iter()
-                    .position(|module| module.id == caller)
-                    .map(|caller| (caller, home))
-            })
-            .is_some_and(|(caller, home)| {
-                caller > 0
-                    && home > 0
-                    && program.index.is_descendant(
-                        compose_project::ModuleId(caller - 1),
-                        compose_project::ModuleId(home - 1),
-                    )
-            });
+            .and_then(|caller| program.graph_module(caller))
+            .zip(program.graph_module(home))
+            .is_some_and(|(caller, home)| program.index.is_descendant(caller, home));
         if !allowed {
             self.error(
                 span,
@@ -2019,15 +2001,15 @@ impl CheckInput {
     /// Load a standalone entry source or reuse the sources already owned by a module graph.
     fn load(world: &dyn World, graph: Option<&compose_project::ModuleGraph>) -> FileResult<Self> {
         let root = match graph {
-            Some(graph) => graph.modules[0].source.clone(),
+            Some(graph) => graph.root().source.clone(),
             None => world.source(world.entry_point())?,
         };
         let sources = match graph {
             Some(graph) => {
                 let mut seen = BTreeSet::new();
                 graph
-                    .modules
-                    .iter()
+                    .modules()
+                    .map(|(_, module)| module)
                     .filter(|module| seen.insert(module.source.id()))
                     .map(|module| module.source.clone())
                     .collect()
@@ -2156,7 +2138,8 @@ fn validate_reserved_implementations(
 
 /// Enforce the executable contract on the root module's `main` declaration.
 fn validate_entrypoint(checker: &mut Checker<'_>, graph: &compose_project::ModuleGraph) {
-    let mains: Vec<_> = graph.modules[0]
+    let mains: Vec<_> = graph
+        .root()
         .body_node()
         .children()
         .filter_map(SyntaxNode::cast::<FnItem<'_>>)
@@ -2164,7 +2147,7 @@ fn validate_entrypoint(checker: &mut Checker<'_>, graph: &compose_project::Modul
         .collect();
     if mains.len() != 1 {
         checker.error(
-            graph.modules[0].body,
+            graph.root().body,
             "executable requires exactly one root-level `fn main`",
         );
         return;
@@ -2281,7 +2264,7 @@ fn check_bodies(
 ) -> BTreeMap<ExprId, TypingResult> {
     let mut bodies = BTreeMap::new();
     if let Some(graph) = graph {
-        for module in &graph.modules {
+        for (_, module) in graph.modules() {
             crate::body::check_module(checker, module.body_node(), &mut bodies);
         }
     } else {
