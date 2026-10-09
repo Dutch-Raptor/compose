@@ -19,7 +19,10 @@ impl<'a> Type<'a> {
             }
             let mut children = node.children().filter_map(bounds);
             match children.next() {
-                Some(first) => Some(crate::Span::join(first, children.last().unwrap_or(first))),
+                Some(first) => Some(crate::Span::join(
+                    first,
+                    children.next_back().unwrap_or(first),
+                )),
                 None => Some(node.span()),
             }
         }

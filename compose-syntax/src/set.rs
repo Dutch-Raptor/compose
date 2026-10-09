@@ -21,7 +21,7 @@ impl SyntaxSet {
     pub const fn add(mut self, kind: SyntaxKind) -> Self {
         let (bank, bit) = Self::loc(kind);
 
-        self.0[bank as usize] |= bit;
+        self.0[bank] |= bit;
         self
     }
 
@@ -45,7 +45,7 @@ impl SyntaxSet {
     /// Returns whether `kind` belongs to the set.
     pub const fn contains(self, kind: SyntaxKind) -> bool {
         let (bank, bit) = Self::loc(kind);
-        (self.0[bank as usize] & bit) != 0
+        (self.0[bank] & bit) != 0
     }
 }
 

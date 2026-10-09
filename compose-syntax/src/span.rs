@@ -121,6 +121,11 @@ impl Span {
         self.range().map(|r| r.len())
     }
 
+    /// Returns whether an attached span covers no bytes.
+    pub fn is_empty(self) -> Option<bool> {
+        self.range().map(|range| range.is_empty())
+    }
+
     /// Returns the smallest same-file span covering both inputs.
     /// Detached inputs defer to the attached input.
     pub fn join(left: Span, right: Span) -> Span {

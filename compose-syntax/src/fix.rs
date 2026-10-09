@@ -142,9 +142,7 @@ pub struct FixBuilder {
     snippet: Option<FixSnippet>,
 }
 
-impl FixBuilder {}
-
-impl<'src> FixBuilder {
+impl FixBuilder {
     /// Starts a footer fix concerning `span`.
     pub fn new(message: impl Into<EcoString>, span: Span) -> Self {
         FixBuilder {

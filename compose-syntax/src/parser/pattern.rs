@@ -95,8 +95,8 @@ fn insert_pattern_bindings_mismatch_error(
 ) {
     let span = p.last_node().unwrap().span();
 
-    let mut introduced = current_bindings.difference(&first_bindings).peekable();
-    let mut missing = first_bindings.difference(&current_bindings).peekable();
+    let mut introduced = current_bindings.difference(first_bindings).peekable();
+    let mut missing = first_bindings.difference(current_bindings).peekable();
 
     let mut diff_note = eco_format!("pattern bindings mismatch");
 

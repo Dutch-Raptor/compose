@@ -357,10 +357,8 @@ fn import(p: &mut Parser) {
     }
     code_expr_prec(p, ExprContext::AtomicExpr, Precedence::Lowest);
 
-    if p.eat_if(SyntaxKind::AsKW) {
-        if !p.eat_if(SyntaxKind::Ident) {
-            p.insert_error_here("expected an identifier after `as`");
-        }
+    if p.eat_if(SyntaxKind::AsKW) && !p.eat_if(SyntaxKind::Ident) {
+        p.insert_error_here("expected an identifier after `as`");
     }
 
     if p.at(SyntaxKind::LeftBrace) {
@@ -386,10 +384,8 @@ fn import_item(p: &mut Parser) {
 
     code_expression(p);
 
-    if p.eat_if(SyntaxKind::AsKW) {
-        if !p.eat_if(SyntaxKind::Ident) {
-            p.insert_error_here("expected an identifier after `as` in import item");
-        }
+    if p.eat_if(SyntaxKind::AsKW) && !p.eat_if(SyntaxKind::Ident) {
+        p.insert_error_here("expected an identifier after `as` in import item");
     }
 
     p.wrap(m, SyntaxKind::ImportItem)
@@ -426,12 +422,8 @@ fn map(p: &mut Parser) {
                     .with_hint("if you meant to use a dynamic expression as a key, wrap it in square brackets")
                     .with_hint("if you meant to use shorthand syntax for a map entry, only identifiers can be used as keys: `{ x, y, z }` is equivalent to `{ x: x, y: y, z: z }`");
             }
-        } else {
-            if !p.at_set(set::EXPR) && key_type == MapKeyType::Identifier {
-                // allow a trailing colon after identifier
-            } else {
-                code_expression(p);
-            }
+        } else if p.at_set(set::EXPR) || key_type != MapKeyType::Identifier {
+            code_expression(p);
         }
 
         p.wrap(entry_marker, SyntaxKind::MapEntry);

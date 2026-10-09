@@ -18,8 +18,7 @@ impl<'a> Range<'a> {
 
     pub fn end(self) -> Option<Expr<'a>> {
         let mut children = self.0.children();
-        // move past the range operator
-        while let Some(p) = children.next() {
+        for p in children.by_ref() {
             if matches!(p.kind(), SyntaxKind::Dots | SyntaxKind::DotsEq) {
                 break;
             }

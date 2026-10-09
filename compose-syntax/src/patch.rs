@@ -92,15 +92,17 @@ impl Patch {
             return true;
         }
 
-        if let Patch::Insert { at, .. } = self {
-            if *at > r2.start && *at < r2.end {
-                return true;
-            }
+        if let Patch::Insert { at, .. } = self
+            && *at > r2.start
+            && *at < r2.end
+        {
+            return true;
         }
-        if let Patch::Insert { at, .. } = other {
-            if *at > r1.start && *at < r1.end {
-                return true;
-            }
+        if let Patch::Insert { at, .. } = other
+            && *at > r1.start
+            && *at < r1.end
+        {
+            return true;
         }
 
         false
@@ -246,5 +248,11 @@ impl PatchEngine {
 
     pub(crate) fn get_patches(&self) -> EcoVec<Patch> {
         self.patches.iter().cloned().collect()
+    }
+}
+
+impl Default for PatchEngine {
+    fn default() -> Self {
+        Self::new()
     }
 }

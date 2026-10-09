@@ -24,18 +24,18 @@ pub enum Delimiter {
 impl Delimiter {
     /// Returns whether this is an opening delimiter.
     pub fn is_opening(self) -> bool {
-        match self {
-            Delimiter::LeftParen | Delimiter::LeftBrace | Delimiter::LeftBracket => true,
-            _ => false,
-        }
+        matches!(
+            self,
+            Delimiter::LeftParen | Delimiter::LeftBrace | Delimiter::LeftBracket
+        )
     }
 
     /// Returns whether this is a closing delimiter.
     pub fn is_closing(self) -> bool {
-        match self {
-            Delimiter::RightParen | Delimiter::RightBrace | Delimiter::RightBracket => true,
-            _ => false,
-        }
+        matches!(
+            self,
+            Delimiter::RightParen | Delimiter::RightBrace | Delimiter::RightBracket
+        )
     }
 
     /// Returns the corresponding opening or closing delimiter.

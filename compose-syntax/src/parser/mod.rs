@@ -746,12 +746,7 @@ impl<'s> Iterator for SkipTriviaSyntaxKindIter<'s> {
     type Item = SyntaxKind;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(next) = self.0.next() {
-            if !next.is_trivia() {
-                return Some(next);
-            }
-        }
-        None
+        self.0.by_ref().find(|next| !next.is_trivia())
     }
 }
 
