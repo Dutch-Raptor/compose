@@ -21,7 +21,7 @@ pub enum CheckDiagnostic {
     /// Parse, resolution, annotation or unsupported-feature failure.
     Frontend(SourceDiagnostic),
     /// Constraint failure or completeness error from a body solver.
-    Typing(TypeDiagnostic),
+    Typing(Box<TypeDiagnostic>),
 }
 
 impl CheckDiagnostic {
@@ -172,6 +172,7 @@ impl ClassLayout {
 impl FileCheckResult {
     /// Join a callable declaration's metadata and signature, following aliases.
     /// Missing or inconsistent entries in a partial report return `None`.
+    #[must_use]
     pub fn function(&self, id: FunctionId) -> Option<FunctionInfo<'_>> {
         let symbols = &self.source.resolution.symbol_table;
         symbols.get(id)?;
@@ -184,6 +185,7 @@ impl FileCheckResult {
 
     /// Join a field declaration's metadata and type, following aliases.
     /// Missing or inconsistent entries in a partial report return `None`.
+    #[must_use]
     pub fn field(&self, id: FieldId) -> Option<FieldInfo<'_>> {
         let symbols = &self.source.resolution.symbol_table;
         symbols.get(id)?;
@@ -198,6 +200,7 @@ impl FileCheckResult {
     ///
     /// Aliases are followed before matching. Missing or inconsistent entries
     /// in a partial report return `None`.
+    #[must_use]
     pub fn field_layout(&self, id: FieldId) -> Option<(&ClassLayout, &ClassFieldLayout)> {
         let symbols = &self.source.resolution.symbol_table;
         symbols.get(id)?;
@@ -266,7 +269,7 @@ impl FileCheckResult {
         receiver: &crate::Ty,
         bounds: &[(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)],
         span: Span,
-        solver: &mut crate::TypeResolver,
+        solver: &crate::TypeResolver,
     ) -> bool {
         if member.receiver == compose_typeinfo::Receiver::Associated {
             return false;
@@ -321,6 +324,7 @@ impl FileCheckResult {
     }
 
     /// Whether a contract member requires concrete evidence for its owning interface.
+    #[must_use]
     pub fn is_concrete_member(&self, member: &Member) -> bool {
         let DeclaredType::App(identity, _) = &member.owner else {
             return false;
@@ -334,6 +338,7 @@ impl FileCheckResult {
             })
     }
     /// Whether an interface declaration participates in lexical method lookup.
+    #[must_use]
     pub fn interface_visible(&self, identity: &compose_typeinfo::TypeName, span: Span) -> bool {
         interface_visible(
             &self.source.resolution,
@@ -922,7 +927,7 @@ impl Checker<'_> {
             let parameters = item
                 .type_args()
                 .into_iter()
-                .flat_map(|args| args.items())
+                .flat_map(compose_syntax::ast::ty::TypeArgs::items)
                 .filter_map(|ty| self.type_parameter(ty.ident().span()))
                 .map(DeclaredType::Param)
                 .collect();
@@ -1123,7 +1128,7 @@ impl Checker<'_> {
     /// Reuse parser-owned failures for missing syntax instead of reporting duplicates.
     pub(crate) fn missing<'a, Node: AstNode<'a>>(
         &mut self,
-        node: Node,
+        node: &Node,
         message: &str,
     ) -> DeclaredType {
         let node = node.to_untyped();
@@ -1161,7 +1166,7 @@ impl Checker<'_> {
                 annotation.span(),
                 "inference placeholders are only allowed in local annotations",
             )),
-            TypeForm::Missing => self.missing(annotation, "missing type annotation"),
+            TypeForm::Missing => self.missing(&annotation, "missing type annotation"),
             TypeForm::Function { parameters, result } => {
                 let parameters = parameters
                     .function_parameters()
@@ -1186,7 +1191,7 @@ impl Checker<'_> {
                     parameters,
                     Box::new(match result {
                         Some(ty) => self.annotation_with_self(ty, generics, self_ty),
-                        None => self.missing(annotation, "missing function result type"),
+                        None => self.missing(&annotation, "missing function result type"),
                     }),
                 )
             }
@@ -1202,7 +1207,7 @@ impl Checker<'_> {
                     return DeclaredType::Unknown(*cause);
                 }
                 let Some(symbol) = self.symbol(name.span()) else {
-                    return self.missing(annotation, "unresolved type");
+                    return self.missing(&annotation, "unresolved type");
                 };
                 let args: Vec<_> = arguments
                     .into_iter()
@@ -1280,7 +1285,7 @@ impl Checker<'_> {
                 let name = param.name().map(|name| name.as_str().to_owned());
                 let ty = match param.type_annotation() {
                     Some(ty) => self.annotation(ty, &generics),
-                    None => self.missing(param, "parameter requires a type annotation"),
+                    None => self.missing(&param, "parameter requires a type annotation"),
                 };
                 match param.kind() {
                     ParamKind::Named(_) => {
@@ -1761,7 +1766,7 @@ impl Checker<'_> {
                 }
                 let ty = match param.type_annotation() {
                     Some(ty) => self.annotation_with_self(ty, &generics, Some(owner)),
-                    None => self.missing(param, "parameter requires a type annotation"),
+                    None => self.missing(&param, "parameter requires a type annotation"),
                 };
                 let name = param.name().map(|n| n.as_str().to_owned());
                 match param.kind() {
@@ -1826,16 +1831,17 @@ impl Checker<'_> {
             .map(|(id, diagnostic)| (id, CheckDiagnostic::Frontend(diagnostic.clone())))
             .collect();
         for body in bodies.values() {
-            diagnostics.extend(
-                body.diagnostics
-                    .iter()
-                    .map(|diagnostic| (diagnostic.id, CheckDiagnostic::Typing(diagnostic.clone()))),
-            );
+            diagnostics.extend(body.diagnostics.iter().map(|diagnostic| {
+                (
+                    diagnostic.id,
+                    CheckDiagnostic::Typing(Box::new(diagnostic.clone())),
+                )
+            }));
         }
         diagnostics.extend(
             declaration_diagnostics
                 .into_iter()
-                .map(|diagnostic| (diagnostic.id, CheckDiagnostic::Typing(diagnostic))),
+                .map(|diagnostic| (diagnostic.id, CheckDiagnostic::Typing(Box::new(diagnostic)))),
         );
 
         let mut interface_dispatch: BTreeMap<_, _> = self
@@ -2029,7 +2035,7 @@ impl CheckInput {
     fn warnings(&self) -> Vec<SourceDiagnostic> {
         self.sources
             .iter()
-            .flat_map(|source| source.warnings())
+            .flat_map(compose_syntax::Source::warnings)
             .map(Into::into)
             .collect()
     }
@@ -2127,7 +2133,7 @@ fn validate_reserved_implementations(
             declarations
                 .implementations
                 .last()
-                .map_or(fallback_span, |implementation| implementation.span()),
+                .map_or(fallback_span, AstNode::span),
             message,
         );
     }
@@ -2234,7 +2240,9 @@ fn validate_declarations(
     for (span, types, bounds, existential_uses) in declaration_sets {
         let mut solver = crate::TypeResolver::new();
         solver.interfaces(checker.interfaces.clone(), checker.implementations.clone());
-        solver.interface_requirements = checker.interface_requirements.clone();
+        solver
+            .interface_requirements
+            .clone_from(&checker.interface_requirements);
         let origin = checker.origin(span, OriginKind::Annotation);
         for (subject, interface, mode) in &bounds {
             let subject = subject.lower(&mut solver, &origin, &BTreeMap::new());
@@ -2293,6 +2301,10 @@ pub fn check_file(world: &dyn World) -> FileResult<FileCheckResult> {
 }
 
 /// Statically check the full declared tree without executing any module code.
+///
+/// # Errors
+///
+/// Returns a file-loading error from the world when a participating source is unavailable.
 pub fn check_program(
     world: &dyn World,
     graph: &compose_project::ModuleGraph,
