@@ -4,11 +4,29 @@ use compose_syntax::{FileId, Source};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// Monotonic version of source state observed by a [`SourceStore`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceRevision(u64);
+
+#[derive(Clone, Copy, Debug, Default)]
+struct RevisionClock(SourceRevision);
+
+impl RevisionClock {
+    const fn current(self) -> SourceRevision {
+        self.0
+    }
+
+    fn advance(&mut self) -> SourceRevision {
+        self.0.0 = self.0.0.checked_add(1).expect("source revision exhausted");
+        self.0
+    }
+}
+
 /// A parsed source at a monotonically increasing service revision.
 #[derive(Clone, Debug)]
 pub struct SourceSnapshot {
     pub source: Source,
-    pub revision: u64,
+    pub revision: SourceRevision,
 }
 
 /// Disk snapshots with editor overlays. Callers explicitly refresh changed disk
@@ -17,19 +35,18 @@ pub struct SourceSnapshot {
 pub struct SourceStore {
     disk: HashMap<PathBuf, SourceSnapshot>,
     overlays: HashMap<PathBuf, SourceSnapshot>,
-    revision: u64,
+    revision: RevisionClock,
 }
 
 impl SourceStore {
-    pub fn revision(&self) -> u64 {
-        self.revision
+    pub fn revision(&self) -> SourceRevision {
+        self.revision.current()
     }
 
     fn snapshot(&mut self, path: &Path, text: String) -> SourceSnapshot {
-        self.revision += 1;
         SourceSnapshot {
             source: Source::new(FileId::new(path), text),
-            revision: self.revision,
+            revision: self.revision.advance(),
         }
     }
 
@@ -39,7 +56,7 @@ impl SourceStore {
     }
 
     /// Open-buffer text wins even when no file has been saved yet.
-    pub fn set_overlay(&mut self, path: &Path, text: String) -> std::io::Result<u64> {
+    pub fn set_overlay(&mut self, path: &Path, text: String) -> std::io::Result<SourceRevision> {
         let key = crate::identity(path)?;
         if let Some(previous) = self.overlays.get(&key)
             && previous.source.text() == text
@@ -57,7 +74,7 @@ impl SourceStore {
         let key = crate::identity(path)?;
         if self.overlays.remove(&key).is_some() {
             self.disk.remove(&key);
-            self.revision += 1;
+            self.revision.advance();
         }
         Ok(())
     }
@@ -91,7 +108,7 @@ impl SourceStore {
             }
             Err(error) => {
                 if self.disk.remove(&key).is_some() {
-                    self.revision += 1;
+                    self.revision.advance();
                 }
                 Err(error)
             }

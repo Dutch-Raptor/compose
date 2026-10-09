@@ -1,6 +1,6 @@
 //! Module-graph construction from declarations and source snapshots.
 
-use crate::{Project, SourceStore};
+use crate::{Project, SourceRevision, SourceStore};
 use compose_syntax::ast::{AstNode, ModuleDecl};
 use compose_syntax::{Source, Span, SyntaxKind, SyntaxNode};
 use std::collections::HashSet;
@@ -15,7 +15,7 @@ pub struct ModuleNode {
     pub name: String,
     pub public: bool,
     pub source: Source,
-    pub revision: u64,
+    pub revision: SourceRevision,
     /// A module's code body, not the surrounding declaration/function scope.
     pub body: Span,
     pub directory: PathBuf,
@@ -50,7 +50,7 @@ pub struct ModuleGraph {
     pub diagnostics: Vec<ProjectDiagnostic>,
     /// Includes missing/competing lookup alternatives for file-watcher invalidation.
     pub lookup_paths: HashSet<PathBuf>,
-    pub source_revision: u64,
+    pub source_revision: SourceRevision,
 }
 
 impl ModuleGraph {
@@ -77,7 +77,7 @@ impl ModuleGraph {
             }],
             diagnostics: Vec::new(),
             lookup_paths: HashSet::from([entry.clone()]),
-            source_revision: 0,
+            source_revision: SourceRevision::default(),
         };
         graph.visit(
             project,
@@ -245,7 +245,7 @@ impl ModuleGraph {
         name: String,
         public: bool,
         source: Source,
-        revision: u64,
+        revision: SourceRevision,
         body: &SyntaxNode,
         directory: PathBuf,
     ) -> ModuleId {

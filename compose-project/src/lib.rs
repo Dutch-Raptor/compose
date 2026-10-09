@@ -28,7 +28,7 @@ mod sources;
 
 pub use discovery::{Project, Target, TargetKind};
 pub use graph::{ModuleGraph, ModuleId, ModuleNode, ProjectDiagnostic};
-pub use sources::{SourceSnapshot, SourceStore};
+pub use sources::{SourceRevision, SourceSnapshot, SourceStore};
 
 use std::path::{Component, Path, PathBuf};
 

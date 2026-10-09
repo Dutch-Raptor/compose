@@ -187,7 +187,10 @@ mod tests {
         workspace
             .update(&"untitled:example".parse().unwrap(), "fn main() {}")
             .unwrap();
-        assert_eq!(workspace.sources.revision(), 0);
+        assert_eq!(
+            workspace.sources.revision(),
+            compose_project::SourceRevision::default()
+        );
     }
 
     #[cfg(windows)]
