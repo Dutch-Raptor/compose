@@ -706,6 +706,10 @@ impl ProgramIndex {
     /// All declarations are allocated before imports, permitting forward and
     /// mutually recursive references. Alias/re-export chains are resolved to a
     /// bounded fixed point; cycles remain diagnostics in the returned index.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the module graph does not enumerate parents before children.
     pub fn link(graph: &ModuleGraph) -> Self {
         let mut index = Self {
             modules: Vec::new(),
@@ -714,14 +718,21 @@ impl ProgramIndex {
             module_declarations: Vec::new(),
             imports: BTreeMap::new(),
         };
+        index.collect_modules(graph);
+        let pending = index.collect_module_contents(graph);
+        index.resolve_import_frontier(pending);
+        index
+    }
+
+    fn collect_modules(&mut self, graph: &ModuleGraph) {
         // Allocate every module before importing anything; references may point
         // forward or participate in legitimate mutual recursion.
         for (id, module) in graph.modules() {
             let path = module.parent.map_or_else(
                 || "root".into(),
-                |parent| format!("{}::{}", index.modules[parent.index()].path, module.name),
+                |parent| format!("{}::{}", self.modules[parent.index()].path, module.name),
             );
-            index.modules.push(LinkedModule {
+            self.modules.push(LinkedModule {
                 parent: module.parent,
                 path,
                 bindings: BTreeMap::new(),
@@ -744,15 +755,18 @@ impl ProgramIndex {
                     .and_then(ModuleDecl::name)
                     .map_or(module.body, |name| name.span()),
             };
-            let declaration_id = index.declarations.push(declaration);
-            index.module_declarations.push(declaration_id);
+            let declaration_id = self.declarations.push(declaration);
+            self.module_declarations.push(declaration_id);
         }
+    }
+
+    fn collect_module_contents(&mut self, graph: &ModuleGraph) -> Vec<PendingImport> {
         let mut pending = Vec::new();
         for (home, module) in graph.modules() {
             for child in &module.children {
-                let id = index.module_declarations[child.index()];
-                let declaration = &index.declarations[id];
-                index.insert(
+                let id = self.module_declarations[child.index()];
+                let declaration = &self.declarations[id];
+                self.insert(
                     home,
                     declaration.name.clone(),
                     ImportBinding {
@@ -779,7 +793,7 @@ impl ProgramIndex {
                     None
                 };
                 if let Some((name, public, kind)) = item {
-                    let id = index.declarations.push(Declaration {
+                    let id = self.declarations.push(Declaration {
                         name: name.as_str().into(),
                         home,
                         public,
@@ -787,7 +801,7 @@ impl ProgramIndex {
                         span: node.span(),
                         name_span: name.span(),
                     });
-                    index.insert(
+                    self.insert(
                         home,
                         name.as_str().into(),
                         ImportBinding {
@@ -810,10 +824,14 @@ impl ProgramIndex {
                         });
                     }
                 } else if node.kind() != SyntaxKind::ModuleDecl {
-                    index.reject_nested_public_use(node);
+                    self.reject_nested_public_use(node);
                 }
             }
         }
+        pending
+    }
+
+    fn resolve_import_frontier(&mut self, mut pending: Vec<PendingImport>) {
         // A bounded fixed point resolves aliases/re-exports before any body.
         // Successful imports leave the frontier permanently, guaranteeing termination.
         loop {
@@ -826,80 +844,94 @@ impl ProgramIndex {
                     .iter()
                     .map(|(name, _)| name.as_str())
                     .collect();
-                match index.resolve_path(import.home, &components) {
-                    Ok(declaration) => {
-                        let target = &index.declarations[declaration];
-                        if import.public && !target.public {
-                            index.error(
-                                import.span,
-                                "`pub use` cannot widen a private declaration's visibility",
-                            );
-                            continue;
-                        }
-                        let (name, span) = import.path.alias.as_ref().map_or_else(
-                            || {
-                                let (name, span) =
-                                    import.path.components.last().expect("nonempty import leaf");
-                                (name.to_string(), *span)
-                            },
-                            |(name, span)| (name.to_string(), *span),
-                        );
-                        let target_binding =
-                            index.path_binding(import.home, &components).map(|binding| {
-                                if binding.explicit_alias {
-                                    binding.span
-                                } else {
-                                    binding.target_binding.unwrap_or(binding.span)
-                                }
-                            });
-                        index.insert(
-                            import.home,
-                            name,
-                            ImportBinding {
-                                declaration,
-                                home: import.home,
-                                public: import.public,
-                                span,
-                                explicit_alias: import.path.alias.is_some(),
-                                target_binding,
-                            },
-                        );
-                        index.imports.insert(import.path.span, declaration);
-                        if let Some((_, span)) = import.path.alias {
-                            index.imports.insert(span, declaration);
-                        }
-                    }
+                match self.link_import(&import, &components) {
+                    Ok(()) => {}
                     Err(PathError::Missing { .. }) => deferred.push(import),
-                    Err(error) => index.error(import.span, error.to_string()),
+                    Err(error) => self.error(import.span, error.to_string()),
                 }
             }
             if deferred.is_empty() {
-                break;
+                return;
             }
             if deferred.len() == before {
-                for import in deferred {
-                    let components: Vec<_> = import
-                        .path
-                        .components
-                        .iter()
-                        .map(|(name, _)| name.as_str())
-                        .collect();
-                    let message = index
-                        .resolve_path(import.home, &components)
-                        .expect_err("unresolved import frontier")
-                        .to_string();
-                    index.error(
-                        import.span,
-                        format!(
-                            "{message}; import/alias/re-export chains must reach a declaration (cycles are not allowed)"
-                        ),
-                    );
-                }
-                break;
+                self.reject_unresolved_imports(deferred);
+                return;
             }
             pending = deferred;
         }
-        index
+    }
+
+    fn link_import(
+        &mut self,
+        import: &PendingImport,
+        components: &[&str],
+    ) -> Result<(), PathError> {
+        match self.resolve_path(import.home, components) {
+            Ok(declaration) => {
+                let target = &self.declarations[declaration];
+                if import.public && !target.public {
+                    self.error(
+                        import.span,
+                        "`pub use` cannot widen a private declaration's visibility",
+                    );
+                    return Ok(());
+                }
+                let (name, span) = import.path.alias.as_ref().map_or_else(
+                    || {
+                        let (name, span) =
+                            import.path.components.last().expect("nonempty import leaf");
+                        (name.to_string(), *span)
+                    },
+                    |(name, span)| (name.to_string(), *span),
+                );
+                let target_binding = self.path_binding(import.home, components).map(|binding| {
+                    if binding.explicit_alias {
+                        binding.span
+                    } else {
+                        binding.target_binding.unwrap_or(binding.span)
+                    }
+                });
+                self.insert(
+                    import.home,
+                    name,
+                    ImportBinding {
+                        declaration,
+                        home: import.home,
+                        public: import.public,
+                        span,
+                        explicit_alias: import.path.alias.is_some(),
+                        target_binding,
+                    },
+                );
+                self.imports.insert(import.path.span, declaration);
+                if let Some((_, span)) = &import.path.alias {
+                    self.imports.insert(*span, declaration);
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn reject_unresolved_imports(&mut self, imports: Vec<PendingImport>) {
+        for import in imports {
+            let components: Vec<_> = import
+                .path
+                .components
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect();
+            let message = self
+                .resolve_path(import.home, &components)
+                .expect_err("unresolved import frontier")
+                .to_string();
+            self.error(
+                import.span,
+                format!(
+                    "{message}; import/alias/re-export chains must reach a declaration (cycles are not allowed)"
+                ),
+            );
+        }
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
