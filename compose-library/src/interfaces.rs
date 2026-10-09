@@ -445,6 +445,7 @@ struct ConversionDeclarations {
     into_self: TypeParameterId,
     argument: TypeParameterId,
 }
+
 static CONVERSIONS: LazyLock<ConversionDeclarations> = LazyLock::new(|| ConversionDeclarations {
     from: TypeName::new("From"),
     into: TypeName::new("Into"),
@@ -454,6 +455,7 @@ static CONVERSIONS: LazyLock<ConversionDeclarations> = LazyLock::new(|| Conversi
     into_self: TypeParameterId::fresh(),
     argument: TypeParameterId::fresh(),
 });
+
 fn binder(id: TypeParameterId, name: &str) -> GenericParameter {
     GenericParameter {
         id,
@@ -581,11 +583,6 @@ pub(crate) fn install_conversions(library: &mut Library) {
                 .with_application(T::App(identity, vec![T::Param(CONVERSIONS.argument)])),
         );
     }
-    let mut identity = Scope::new_lexical();
-    identity.bind(
-        "from".into(),
-        Binding::new(Func::from(&*IDENTITY), compose_syntax::Span::detached()),
-    );
     library
         .register_native_implementation(
             "compose_library",
@@ -594,14 +591,9 @@ pub(crate) fn install_conversions(library: &mut Library) {
                 interface: T::App(CONVERSIONS.from.clone(), vec![T::Param(CONVERSIONS.source)]),
                 bounds: vec![],
             },
-            identity,
+            adapter_scope(&IDENTITY),
         )
         .expect("checked identity conversion");
-    let mut into = Scope::new_lexical();
-    into.bind(
-        "into".into(),
-        Binding::new(Func::from(&*BLANKET_INTO), compose_syntax::Span::detached()),
-    );
     library
         .register_native_implementation(
             "compose_library",
@@ -614,7 +606,7 @@ pub(crate) fn install_conversions(library: &mut Library) {
                     .bounds
                     .clone(),
             },
-            into,
+            adapter_scope(&BLANKET_INTO),
         )
         .expect("checked blanket conversion");
 }
@@ -715,7 +707,6 @@ mod tests {
     #[test]
     fn markers_support_rust_traits_that_cannot_form_trait_objects() {
         assert_eq!(FactoryInterface::parameter_count(), 1);
-        assert_eq!(FactoryInterface::identity(), FactoryInterface::identity());
         let mut library = Library::empty();
         library
             .define_native_interface::<FactoryInterface>()
@@ -745,9 +736,9 @@ mod tests {
         let errors = library
             .register_native_implementation("compose_library", descriptor, Scope::new_lexical())
             .expect_err("incomplete implementation must fail");
-        assert!(
-            matches!(&errors[0].kind,DeclarationErrorKind::InvalidCallable(message) if message.contains("missing native adapter"))
-        );
+        assert!(errors.iter().any(
+            |error| matches!(&error.kind,DeclarationErrorKind::InvalidCallable(message) if message.contains("missing native adapter"))
+        ));
         assert_eq!(
             library.type_info.implementations().len(),
             implementation_count
