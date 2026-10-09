@@ -330,7 +330,7 @@ impl IterValue {
             values.push(v);
         }
 
-        Ok(VecValue::from(vm.heap_mut(), values))
+        Ok(VecValue::from_values(vm.heap_mut(), values))
     }
 
     #[func(runtime_only)]
@@ -353,7 +353,7 @@ impl IterValue {
             map.insert(key, v);
         }
 
-        Ok(MapValue::from(vm.heap_mut(), map))
+        Ok(MapValue::from_values(vm.heap_mut(), map))
     }
 }
 

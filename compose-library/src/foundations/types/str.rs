@@ -36,7 +36,7 @@ impl Str {
 
     #[func]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.0.chars().count()
     }
 
     #[func]
@@ -114,5 +114,15 @@ cast! {
             (Some(c), None) => c,
             (None, _) => bail!("cannot convert empty string to char"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Str;
+
+    #[test]
+    fn length_counts_characters_instead_of_utf8_bytes() {
+        assert_eq!(Str::from("aé🦀").len(), 3);
     }
 }

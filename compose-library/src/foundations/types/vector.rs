@@ -7,6 +7,7 @@
 use crate::repr::Repr;
 use compose_library::diag::{At, SourceResult, StrResult};
 use compose_library::foundations::iterator::{Iter, IterValue, VecIter};
+use compose_library::foundations::ops::Comparison;
 use compose_library::gc::{Heap, HeapRef, Trace, UntypedRef};
 use compose_library::{Value, Vm};
 use compose_macros::{func, scope, ty};
@@ -19,8 +20,8 @@ use std::ops::{Deref, DerefMut};
 #[derive(Debug, Clone, PartialEq)]
 pub struct VecValue(HeapRef<Vector>);
 
-/// Boxed runtime storage; the checker owns the homogeneous element contract.
-#[derive(Debug, Clone, PartialEq)]
+/// Heap-allocated runtime storage; the checker owns the homogeneous element contract.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Vector {
     /// Elements in insertion order, traced by the owning heap.
     pub(crate) values: Vec<Value>,
@@ -46,13 +47,6 @@ impl DerefMut for Vector {
     }
 }
 
-impl Vector {
-    /// Create empty storage before allocation in a heap.
-    pub fn new() -> Self {
-        Self { values: Vec::new() }
-    }
-}
-
 impl Trace for Vector {
     fn visit_refs(&self, f: &mut dyn FnMut(UntypedRef)) {
         for v in &self.values {
@@ -61,14 +55,25 @@ impl Trace for Vector {
     }
 }
 
+impl Vector {
+    fn contains_value(&self, value: &Value, heap: &Heap) -> StrResult<bool> {
+        for item in &self.values {
+            if item.equals(value, heap)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 impl VecValue {
     /// Allocate an empty vector in the supplied heap.
     pub fn new(heap: &mut Heap) -> Self {
-        Self(heap.alloc(Vector::new()))
+        Self(heap.alloc(Vector::default()))
     }
 
     /// Allocate a vector from already evaluated values in source order.
-    pub fn from(heap: &mut Heap, values: Vec<Value>) -> Self {
+    pub fn from_values(heap: &mut Heap, values: Vec<Value>) -> Self {
         Self(heap.alloc(Vector::from(values)))
     }
 
@@ -173,7 +178,7 @@ impl VecValue {
     #[func(runtime_only)]
     pub fn contains(&self, vm: &mut dyn Vm, value: Value) -> StrResult<bool> {
         let vector = self.0.try_get(vm.heap())?;
-        Ok(vector.contains(&value))
+        vector.contains_value(&value, vm.heap())
     }
 
     /// Clone the element at an index, or return `None` when out of range.
@@ -181,5 +186,26 @@ impl VecValue {
     pub fn get(&self, vm: &mut dyn Vm, index: usize) -> StrResult<Option<Value>> {
         let vector = self.0.try_get(vm.heap())?;
         Ok(vector.get(index).cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VecValue, Vector};
+    use crate::Value;
+    use crate::gc::Heap;
+
+    #[test]
+    fn containment_uses_value_semantics_for_nested_collections() {
+        let mut heap = Heap::new();
+        let stored = VecValue::from_values(&mut heap, vec![Value::Int(1)]);
+        let sought = VecValue::from_values(&mut heap, vec![Value::Int(1)]);
+        let vector = Vector::from(vec![Value::Vec(stored)]);
+
+        assert!(
+            vector
+                .contains_value(&Value::Vec(sought), &heap)
+                .expect("comparable vectors")
+        );
     }
 }

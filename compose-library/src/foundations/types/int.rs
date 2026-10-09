@@ -1,7 +1,6 @@
 //! Native mapping and standard methods for Compose integers.
 
 use compose_library::Value;
-use compose_library::bail;
 use compose_library::diag::StrResult;
 use compose_macros::{cast, func};
 use compose_macros::{scope, ty};
@@ -28,10 +27,9 @@ impl i64 {
 
     #[func(name = "pow")]
     pub fn power(self, exponent: i64) -> StrResult<i64> {
-        match exponent.try_into() {
-            Ok(as_u32) => Ok(self.pow(as_u32)),
-            Err(e) => bail!("{} is too big for an exponent", e.to_string(),),
-        }
+        let exponent = u32::try_from(exponent)
+            .map_err(|_| format!("exponent must be between 0 and {}", u32::MAX))?;
+        Ok(self.pow(exponent))
     }
 }
 

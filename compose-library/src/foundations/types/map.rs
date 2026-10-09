@@ -29,10 +29,10 @@ impl Trace for MapValue {
 
 impl MapValue {
     pub fn new(heap: &mut Heap) -> Self {
-        Self(heap.alloc(Map::new()))
+        Self(heap.alloc(Map::default()))
     }
 
-    pub fn from(heap: &mut Heap, values: HashMap<EcoString, Value>) -> Self {
+    pub fn from_values(heap: &mut Heap, values: HashMap<EcoString, Value>) -> Self {
         Self(heap.alloc(values.into()))
     }
 
@@ -92,9 +92,11 @@ impl MapValue {
 impl Repr for MapValue {
     fn repr(&self, vm: &dyn Vm) -> EcoString {
         let inner = self.0.get_unwrap(vm.heap());
+        let mut entries: Vec<_> = inner.iter().collect();
+        entries.sort_unstable_by_key(|(key, _)| key.as_str());
         let mut repr = EcoString::new();
         repr.push_str("{\n");
-        for (key, value) in inner.iter() {
+        for (key, value) in entries {
             repr.push_str(&format!("\t{}: {},\n", key, value.repr(vm)));
         }
         repr.push('}');
@@ -102,22 +104,25 @@ impl Repr for MapValue {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Map {
     values: HashMap<EcoString, Value>,
 }
 
-impl Map {
-    pub fn new() -> Self {
-        Self {
-            values: HashMap::new(),
-        }
-    }
-}
-
 impl Comparison for Map {
-    fn equals(&self, other: &Self, _heap: &Heap) -> StrResult<bool> {
-        Ok(self.values == other.values)
+    fn equals(&self, other: &Self, heap: &Heap) -> StrResult<bool> {
+        if self.values.len() != other.values.len() {
+            return Ok(false);
+        }
+        for (key, left) in &self.values {
+            let Some(right) = other.values.get(key) else {
+                return Ok(false);
+            };
+            if !left.equals(right, heap)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -146,5 +151,33 @@ impl DerefMut for Map {
 impl From<HashMap<EcoString, Value>> for Map {
     fn from(values: HashMap<EcoString, Value>) -> Self {
         Self { values }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Map;
+    use crate::Value;
+    use crate::foundations::ops::Comparison;
+    use crate::foundations::types::VecValue;
+    use crate::gc::Heap;
+    use ecow::EcoString;
+    use std::collections::HashMap;
+
+    #[test]
+    fn map_equality_uses_value_semantics_for_nested_collections() {
+        let mut heap = Heap::new();
+        let left_vector = VecValue::from_values(&mut heap, vec![Value::Int(1)]);
+        let right_vector = VecValue::from_values(&mut heap, vec![Value::Int(1)]);
+        let left = Map::from(HashMap::from([(
+            EcoString::from("items"),
+            Value::Vec(left_vector),
+        )]));
+        let right = Map::from(HashMap::from([(
+            EcoString::from("items"),
+            Value::Vec(right_vector),
+        )]));
+
+        assert!(left.equals(&right, &heap).expect("comparable maps"));
     }
 }
