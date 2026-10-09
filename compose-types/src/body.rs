@@ -1682,7 +1682,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let mut arguments = Vec::new();
         let mut all_types_available = callee.type_for_check().is_some();
         let mut completes_normally = callee.completes_normally();
-        let names: Vec<_> = call
+        let argument_names: Vec<_> = call
             .args()
             .items()
             .map(|arg| match arg {
@@ -1690,14 +1690,14 @@ impl<'a, 'b> Body<'a, 'b> {
                 Arg::Pos(_) => None,
             })
             .collect();
-        let matched = expected_parameters
-            .as_ref()
-            .map(|parameters| compose_typeinfo::semantic::match_arguments(parameters, &names));
+        let matched = expected_parameters.as_ref().map(|parameters| {
+            compose_typeinfo::semantic::match_arguments(parameters, &argument_names)
+        });
         self.record_normalized_call(call, expected_parameters.as_deref(), matched.as_ref());
         let matching_failed = self.report_argument_match_failure(
             call,
             expected_parameters.as_deref(),
-            &names,
+            &argument_names,
             matched.as_ref(),
         );
         for (index, supplied) in call.args().items().enumerate() {
@@ -1705,7 +1705,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 Arg::Pos(expr) => expr,
                 Arg::Named(named) => named.expr(),
             };
-            let expected = matched
+            let expected_type = matched
                 .as_ref()
                 .and_then(|matched| matched.as_ref().ok())
                 .and_then(|indices| indices.get(index))
@@ -1715,11 +1715,11 @@ impl<'a, 'b> Body<'a, 'b> {
                         .and_then(|parameters| parameters.get(parameter_slot.index()))
                 })
                 .map(|parameter| &parameter.ty);
-            let value = self.expr_expected(expression, expected);
+            let value = self.expr_expected(expression, expected_type);
             completes_normally &= value.completes_normally();
             if let Some(ty) = value.type_for_check() {
                 arguments.push(Argument {
-                    name: names[index].clone(),
+                    name: argument_names[index].clone(),
                     ty: ty.clone(),
                     origin: self
                         .file
@@ -2169,6 +2169,116 @@ impl<'a, 'b> Body<'a, 'b> {
             Completion::UnreachableValue(expected)
         }
     }
+
+    fn configure_function(
+        &mut self,
+        symbol: FunctionId,
+        item: FnItem<'_>,
+        signature: &crate::DeclaredSignature,
+        origin: &Origin,
+    ) -> Ty {
+        self.generics = signature.type_parameters.iter().copied().collect();
+        self.self_type = self.file.method_owners.get(&symbol).cloned();
+        self.assume_function_bounds(symbol, signature, origin);
+        let result = signature
+            .result
+            .lower(&mut self.solver, origin, &BTreeMap::new());
+        self.result = Some(result.clone());
+        self.result_requirement = item.return_type().map(|annotation| TypeRequirement {
+            span: annotation.annotation_span(),
+            ty: signature.result.clone(),
+        });
+        result
+    }
+
+    fn assume_function_bounds(
+        &mut self,
+        symbol: FunctionId,
+        signature: &crate::DeclaredSignature,
+        origin: &Origin,
+    ) {
+        for (target, interface, mode) in &signature.bounds {
+            let target = target.lower(&mut self.solver, origin, &BTreeMap::new());
+            let interface = interface.lower(&mut self.solver, origin, &BTreeMap::new());
+            let own_default = self.file.interface_prototypes.contains_key(&symbol)
+                && matches!((&target, &interface), (Ty::Param(id), Ty::App(name, _)) if self.file.interface_self.get(name) == Some(id));
+            self.solver.assume_bound(
+                target,
+                interface,
+                if own_default {
+                    compose_typeinfo::EvidenceMode::Concrete
+                } else {
+                    *mode
+                },
+            );
+        }
+    }
+
+    fn check_parameter_defaults(
+        &mut self,
+        item: FnItem<'_>,
+        signature: &crate::DeclaredSignature,
+        origin: &Origin,
+    ) {
+        // No callable parameter is in scope while checking a default expression.
+        for (parameter, declared) in item.params().children().zip(&signature.parameters) {
+            if let ParamKind::Named(named) = parameter.kind() {
+                let expected = declared
+                    .ty
+                    .lower(&mut self.solver, origin, &BTreeMap::new());
+                let value = self.expr_expected(named.expr(), Some(&expected));
+                if let Some(actual) = value.type_for_check() {
+                    self.solver.compatible(
+                        &expected,
+                        actual,
+                        self.file
+                            .origin(named.expr().span(), OriginKind::Annotation),
+                    );
+                }
+            }
+        }
+    }
+
+    fn bind_function_parameters(&mut self, item: FnItem<'_>, signature: &crate::DeclaredSignature) {
+        for (parameter, declared) in item.params().children().zip(&signature.parameters) {
+            let lowered = declared.ty.lower(
+                &mut self.solver,
+                &self.file.origin(parameter.span(), OriginKind::Annotation),
+                &BTreeMap::new(),
+            );
+            let ty = if let Some(annotation) = parameter.type_annotation() {
+                self.solver.declared(
+                    lowered,
+                    &Origin::new(
+                        self.file.id(annotation.span()),
+                        annotation.annotation_span(),
+                        OriginKind::Declaration,
+                    )
+                    .with_requirement(TypeRequirement {
+                        span: annotation.annotation_span(),
+                        ty: declared.ty.clone(),
+                    }),
+                )
+            } else {
+                lowered
+            };
+            let names = match parameter.kind() {
+                ParamKind::Pos(pattern) => pattern.bindings(),
+                ParamKind::Named(named) => vec![named.name()],
+            };
+            for name in names {
+                let binding_ty = if parameter.is_variadic() {
+                    self.file.vector.clone().map_or_else(
+                        || self.error(parameter.span(), "variadic binding requires Vec"),
+                        |vector| Ty::App(vector, vec![ty.clone()]),
+                    )
+                } else {
+                    ty.clone()
+                };
+                self.bind(name, Completion::Value(binding_ty), parameter.is_mut());
+            }
+        }
+    }
 }
 
 pub(crate) fn check_module(
@@ -2209,87 +2319,9 @@ pub(crate) fn check_function(
     let id = file.id(item.span());
     let origin = file.origin(item.span(), OriginKind::Annotation);
     let mut body = Body::new(file);
-    body.generics = signature.type_parameters.iter().copied().collect();
-    body.self_type = body.file.method_owners.get(&symbol).cloned();
-    for (ty, interface, mode) in &signature.bounds {
-        let ty = ty.lower(&mut body.solver, &origin, &BTreeMap::new());
-        let interface = interface.lower(&mut body.solver, &origin, &BTreeMap::new());
-        let own_default = body.file.interface_prototypes.contains_key(&symbol)
-            && matches!((&ty, &interface), (Ty::Param(id), Ty::App(name, _)) if body.file.interface_self.get(name) == Some(id));
-        body.solver.assume_bound(
-            ty,
-            interface,
-            if own_default {
-                compose_typeinfo::EvidenceMode::Concrete
-            } else {
-                *mode
-            },
-        );
-    }
-    let result = signature
-        .result
-        .lower(&mut body.solver, &origin, &BTreeMap::new());
-    body.result = Some(result.clone());
-    body.result_requirement = item.return_type().map(|annotation| TypeRequirement {
-        span: annotation.annotation_span(),
-        ty: signature.result.clone(),
-    });
-
-    // No callable parameter is in scope while checking a default expression.
-    for (param, parameter) in item.params().children().zip(&signature.parameters) {
-        if let ParamKind::Named(named) = param.kind() {
-            let expected = parameter
-                .ty
-                .lower(&mut body.solver, &origin, &BTreeMap::new());
-            let value = body.expr_expected(named.expr(), Some(&expected));
-            if let Some(actual) = value.type_for_check() {
-                body.solver.compatible(
-                    &expected,
-                    actual,
-                    body.file
-                        .origin(named.expr().span(), OriginKind::Annotation),
-                );
-            }
-        }
-    }
-    for (param, ty) in item.params().children().zip(&signature.parameters) {
-        let lowered = ty.ty.lower(
-            &mut body.solver,
-            &body.file.origin(param.span(), OriginKind::Annotation),
-            &BTreeMap::new(),
-        );
-        let ty = if let Some(annotation) = param.type_annotation() {
-            body.solver.declared(
-                lowered,
-                &Origin::new(
-                    body.file.id(annotation.span()),
-                    annotation.annotation_span(),
-                    OriginKind::Declaration,
-                )
-                .with_requirement(TypeRequirement {
-                    span: annotation.annotation_span(),
-                    ty: ty.ty.clone(),
-                }),
-            )
-        } else {
-            lowered
-        };
-        let names = match param.kind() {
-            ParamKind::Pos(pattern) => pattern.bindings(),
-            ParamKind::Named(named) => vec![named.name()],
-        };
-        for name in names {
-            let binding_ty = if param.is_variadic() {
-                body.file.vector.clone().map_or_else(
-                    || body.error(param.span(), "variadic binding requires Vec"),
-                    |vector| Ty::App(vector, vec![ty.clone()]),
-                )
-            } else {
-                ty.clone()
-            };
-            body.bind(name, Completion::Value(binding_ty), param.is_mut());
-        }
-    }
+    let result = body.configure_function(symbol, item, &signature, &origin);
+    body.check_parameter_defaults(item, &signature, &origin);
+    body.bind_function_parameters(item, &signature);
     let completion = body.block_with_expected(block.to_untyped(), Some(&result));
     if completion.completes_normally()
         && let Some(actual) = completion.type_for_check()
