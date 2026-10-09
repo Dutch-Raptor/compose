@@ -375,6 +375,7 @@ dependencies = [
  "compose-test-support",
  "compose-typeinfo",
  "compose-types",
+ "compose-utils",
  "ecow",
  "serde",
 ]

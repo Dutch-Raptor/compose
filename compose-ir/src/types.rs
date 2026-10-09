@@ -1,6 +1,6 @@
 //! Interned semantic types used by both persistent IR levels.
 
-use crate::TypeId;
+use crate::{BinderIndex, BinderOwnerId, NominalDeclarationId, TypeId};
 use ecow::{EcoString, EcoVec};
 use serde::{Deserialize, Serialize};
 
@@ -42,16 +42,16 @@ pub enum TypeKind {
     /// Rigid generic binder owned by a generic HIR declaration.
     Parameter {
         /// Program-local identity of the declaration that owns this binder.
-        owner: u64,
+        owner: BinderOwnerId,
         /// Stable binder position within its owning declaration.
-        index: u32,
+        index: BinderIndex,
         /// Authored name used only for presentation.
         name: EcoString,
     },
     /// Nominal type applied to semantic arguments.
     Nominal {
         /// Compiler identity encoded independently of display spelling.
-        declaration: u64,
+        declaration: NominalDeclarationId,
         /// Human-readable declaration name.
         name: EcoString,
         /// Type arguments in declaration order.

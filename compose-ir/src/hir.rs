@@ -1,7 +1,10 @@
 //! Structured generic IR emitted directly from valid static-analysis output.
 
 use crate::source_map::SourceMap;
-use crate::{HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId, TypeTable};
+use crate::{
+    EvidenceParameterSlot, ExternalDeclarationId, FieldSlot, HirFunctionId, ImplementationId,
+    LocalId, NodeId, RegionId, SourceId, TypeId, TypeTable, VtableSlot,
+};
 use ecow::{EcoString, EcoVec};
 use serde::{Deserialize, Serialize};
 
@@ -178,7 +181,7 @@ pub enum Place {
     /// Mutable class field reached through an identity-bearing receiver value.
     Field {
         receiver: NodeId,
-        field: u32,
+        field: FieldSlot,
         ty: TypeId,
     },
 }
@@ -189,13 +192,16 @@ pub enum CallTarget {
     /// Compose function whose concrete instance is selected during monomorphisation.
     Function(HirFunctionId),
     /// Runtime-provided function declaration.
-    External { declaration: u64, signature: TypeId },
+    External {
+        declaration: ExternalDeclarationId,
+        signature: TypeId,
+    },
     /// First-class callable value carrying code and any captured environment.
     Indirect(NodeId),
     /// Method slot selected from an existential interface value.
     Vtable {
         interface: TypeId,
-        slot: u32,
+        slot: VtableSlot,
         signature: TypeId,
     },
 }
@@ -216,12 +222,12 @@ pub enum CallArgument {
 pub enum EvidencePlan {
     /// Statically selected coherent implementation and its nested requirements.
     Static {
-        implementation: u64,
+        implementation: ImplementationId,
         arguments: EcoVec<EvidencePlan>,
     },
     /// Witness supplied by a generic declaration's bound slot.
     Parameter {
-        index: u32,
+        index: EvidenceParameterSlot,
         target: TypeId,
         interface: TypeId,
     },

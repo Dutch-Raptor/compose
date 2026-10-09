@@ -408,8 +408,8 @@ fn type_lowering_preserves_binder_and_nominal_identity() {
     let second_name = TypeName::new("Item");
     let mut lowerer = TypeLowerer::new();
 
-    let first_binder = lowerer.register_parameters(10, [(first_parameter, "T".into())])[0];
-    let second_binder = lowerer.register_parameters(11, [(second_parameter, "T".into())])[0];
+    let first_binder = lowerer.register_parameters([(first_parameter, "T".into())])[0];
+    let second_binder = lowerer.register_parameters([(second_parameter, "T".into())])[0];
     assert_ne!(first_binder, second_binder);
     assert_eq!(
         lowerer
@@ -598,14 +598,15 @@ fn emits_class_layout_order_field_reads_and_field_stores() {
     ));
     assert!(nodes.iter().any(|node| matches!(
         node.kind,
-        hir::NodeKind::Load(hir::Place::Field { field: 0, .. })
+        hir::NodeKind::Load(hir::Place::Field { field, .. })
+            if field == compose_ir::FieldSlot::from_index(0).unwrap()
     )));
     assert!(nodes.iter().any(|node| matches!(
         node.kind,
         hir::NodeKind::Store {
-            place: hir::Place::Field { field: 1, .. },
+            place: hir::Place::Field { field, .. },
             ..
-        }
+        } if field == compose_ir::FieldSlot::from_index(1).unwrap()
     )));
 }
 

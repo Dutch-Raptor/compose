@@ -1,7 +1,11 @@
 //! Canonical translation from checked semantic types into the IR type table.
 
-use crate::{FunctionParameter, ParameterMode, TypeId, TypeKind, TypeTable};
+use crate::{
+    BinderIndex, BinderOwnerId, FunctionParameter, NominalDeclarationId, ParameterMode, TypeId,
+    TypeKind, TypeTable,
+};
 use compose_typeinfo::{TypeName, TypeParameterId};
+use compose_utils::id::{IdRegistry, IdStore};
 use ecow::EcoString;
 use std::collections::HashMap;
 
@@ -22,7 +26,8 @@ pub enum Error {
 #[derive(Default)]
 pub struct TypeLowerer {
     table: TypeTable,
-    nominals: HashMap<TypeName, u64>,
+    binder_owners: IdStore<BinderOwnerId>,
+    nominals: IdRegistry<TypeName, NominalDeclarationId>,
     parameters: HashMap<TypeParameterId, TypeId>,
 }
 
@@ -33,17 +38,19 @@ impl TypeLowerer {
         Self::default()
     }
 
-    /// Registers generic binders for `owner` in declaration order and returns
-    /// their IR IDs.
+    /// Registers one declaration's generic binders in order and returns their IR IDs.
     ///
-    /// `owner` must be the eventual zero-based [`crate::HirFunctionId`] index.
     /// Re-registering the same semantic binder returns its existing ID. `name`
     /// affects textual presentation but not binder identity.
+    ///
+    /// # Panics
+    ///
+    /// Panics if one declaration contains more binders than the IR can represent.
     pub fn register_parameters(
         &mut self,
-        owner: u64,
         parameters: impl IntoIterator<Item = (TypeParameterId, EcoString)>,
     ) -> Vec<TypeId> {
+        let owner = self.binder_owners.allocate();
         parameters
             .into_iter()
             .enumerate()
@@ -53,7 +60,8 @@ impl TypeLowerer {
                 }
                 let ty = self.table.intern(TypeKind::Parameter {
                     owner,
-                    index: u32::try_from(index).expect("one declaration cannot exceed u32 binders"),
+                    index: BinderIndex::from_index(index)
+                        .expect("one declaration cannot exceed u32 binders"),
                     name,
                 });
                 self.parameters.insert(parameter, ty);
@@ -192,9 +200,8 @@ impl TypeLowerer {
         self.table
     }
 
-    fn nominal(&mut self, name: &TypeName) -> u64 {
-        let next = self.nominals.len() as u64;
-        *self.nominals.entry(name.clone()).or_insert(next)
+    fn nominal(&mut self, name: &TypeName) -> NominalDeclarationId {
+        self.nominals.intern(name.clone())
     }
 }
 

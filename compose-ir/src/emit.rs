@@ -52,21 +52,15 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
     let report = input.checked_program().report();
     let symbols = &report.source.resolution.symbol_table;
     let mut lowerer = TypeLowerer::new();
-    let mut next_owner = 0_u64;
 
     for signature in report.declarations.signatures.values() {
-        let owner = next_owner;
-        next_owner += 1;
-        lowerer.register_parameters(
-            owner,
-            signature.type_parameters.iter().map(|parameter| {
-                let name = symbols
-                    .get(*parameter)
-                    .map(|symbol| symbol.metadata().name.clone())
-                    .unwrap_or_else(|| "T".into());
-                (*parameter, name)
-            }),
-        );
+        lowerer.register_parameters(signature.type_parameters.iter().map(|parameter| {
+            let name = symbols
+                .get(*parameter)
+                .map(|symbol| symbol.metadata().name.clone())
+                .unwrap_or_else(|| "T".into());
+            (*parameter, name)
+        }));
         for parameter in &signature.parameters {
             lowerer.lower_declared(&parameter.ty)?;
         }
@@ -83,8 +77,7 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
         .values()
         .chain(report.declarations.member_types.values())
     {
-        register_declared_parameters(&mut lowerer, symbols, next_owner, ty);
-        next_owner += 1;
+        register_declared_parameters(&mut lowerer, symbols, ty);
         lowerer.lower_declared(ty)?;
     }
     for implementation in &report.declarations.implementations {
@@ -98,17 +91,13 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
         for ty in &types {
             collect_declared_parameters(ty, &mut seen, &mut parameters);
         }
-        lowerer.register_parameters(
-            next_owner,
-            parameters.into_iter().map(|parameter| {
-                let name = symbols
-                    .get(parameter)
-                    .map(|symbol| symbol.metadata().name.clone())
-                    .unwrap_or_else(|| "T".into());
-                (parameter, name)
-            }),
-        );
-        next_owner += 1;
+        lowerer.register_parameters(parameters.into_iter().map(|parameter| {
+            let name = symbols
+                .get(parameter)
+                .map(|symbol| symbol.metadata().name.clone())
+                .unwrap_or_else(|| "T".into());
+            (parameter, name)
+        }));
         for ty in types {
             lowerer.lower_declared(ty)?;
         }
@@ -141,21 +130,17 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
 fn register_declared_parameters(
     lowerer: &mut TypeLowerer,
     symbols: &compose_resolve::symbol::SymbolTable,
-    owner: u64,
     ty: &DeclaredType,
 ) {
     let mut parameters = Vec::new();
     collect_declared_parameters(ty, &mut HashSet::new(), &mut parameters);
-    lowerer.register_parameters(
-        owner,
-        parameters.into_iter().map(|parameter| {
-            let name = symbols
-                .get(parameter)
-                .map(|symbol| symbol.metadata().name.clone())
-                .unwrap_or_else(|| "T".into());
-            (parameter, name)
-        }),
-    );
+    lowerer.register_parameters(parameters.into_iter().map(|parameter| {
+        let name = symbols
+            .get(parameter)
+            .map(|symbol| symbol.metadata().name.clone())
+            .unwrap_or_else(|| "T".into());
+        (parameter, name)
+    }));
 }
 
 fn collect_declared_parameters(

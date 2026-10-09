@@ -293,7 +293,7 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
                     index: binder_index,
                     ..
                 }) if class_owner.get_or_insert(*owner) == owner
-                    && *binder_index as usize == index => {}
+                    && binder_index.index() == index => {}
                 Some(crate::TypeKind::Parameter { .. }) => {
                     return Err(Error::new(
                         &path,
@@ -398,7 +398,7 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
                     index: binder_index,
                     ..
                 }) if function_owner.get_or_insert(*owner) == owner
-                    && *binder_index as usize == index => {}
+                    && binder_index.index() == index => {}
                 Some(crate::TypeKind::Parameter { .. }) => {
                     return Err(Error::new(
                         &path,
@@ -558,7 +558,7 @@ fn verify_hir_node(
                 let Some((layout, arguments)) = hir_class_application(program, receiver_ty) else {
                     return Err(Error::new(path, "field receiver has no class layout"));
                 };
-                let Some(declared) = layout.fields.get(*field as usize) else {
+                let Some(declared) = layout.fields.get(field.index()) else {
                     return Err(Error::new(path, "field slot is out of range"));
                 };
                 require_substituted_type(

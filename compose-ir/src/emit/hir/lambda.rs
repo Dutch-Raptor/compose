@@ -47,7 +47,7 @@ pub(super) fn emit_lambda(
     report: &compose_types::FileCheckResult,
     function_ids: &HashMap<FunctionId, HirFunctionId>,
     lambda_ids: &HashMap<ExprId, HirFunctionId>,
-    externals: &mut HashMap<FunctionId, u64>,
+    externals: &mut IdRegistry<FunctionId, ExternalDeclarationId>,
     types: &mut TypeLowerer,
     sources: &mut crate::source_map::SourceMap,
 ) -> Result<hir::Function, Error> {

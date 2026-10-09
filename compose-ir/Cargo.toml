@@ -8,6 +8,7 @@ compose-types.workspace = true
 compose-typeinfo.workspace = true
 compose-resolve.workspace = true
 compose-syntax.workspace = true
+compose-utils.workspace = true
 ecow = { workspace = true, features = ["serde"] }
 serde.workspace = true
 

@@ -1,6 +1,6 @@
 //! Reachability and instance identities for generic HIR to concrete MIR lowering.
 
-use crate::{HirFunctionId, TypeId};
+use crate::{HirFunctionId, ImplementationId, TypeId};
 use ecow::EcoVec;
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ pub struct InstanceKey {
 pub enum EvidenceArgument {
     /// Coherent static implementation and its nested evidence.
     Static {
-        implementation: u64,
+        implementation: ImplementationId,
         arguments: EcoVec<EvidenceArgument>,
     },
     /// Existential witness keyed by its applied interface type.

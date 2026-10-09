@@ -2,8 +2,8 @@
 
 use crate::source_map::SourceMap;
 use crate::{
-    BlockId, ExternalInstanceId, MirFunctionId, PlaceId, SourceId, TypeId, TypeTable, ValueId,
-    VtableId,
+    BlockId, ExternalInstanceId, FieldSlot, MirFunctionId, PlaceId, SourceId, TypeId, TypeTable,
+    ValueId, VtableId, VtableSlot,
 };
 use ecow::{EcoString, EcoVec};
 use serde::{Deserialize, Serialize};
@@ -74,7 +74,7 @@ pub enum PlaceKind {
     /// Function-owned local storage.
     Local,
     /// Field of an identity-bearing class value.
-    Field { receiver: ValueId, field: u32 },
+    Field { receiver: ValueId, field: FieldSlot },
 }
 
 /// Straight-line operations ending in exactly one terminator.
@@ -152,7 +152,7 @@ pub enum CallTarget {
     Indirect(ValueId),
     Vtable {
         table: VtableId,
-        slot: u32,
+        slot: VtableSlot,
         signature: TypeId,
     },
 }

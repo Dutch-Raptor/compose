@@ -3,7 +3,9 @@
 use super::{Input, TypeError, TypeLowerer, collect_types};
 use crate::hir;
 use crate::source_map::SourceOrigin;
-use crate::{HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId};
+use crate::{
+    ExternalDeclarationId, FieldSlot, HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId,
+};
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::ast::{
     Arg, AssignOp, AstNode, BinOp, CodeBlock, Condition, Expr, FnItem, ParamKind, Pattern,
@@ -12,6 +14,7 @@ use compose_syntax::ast::{
 use compose_syntax::{Span, SyntaxNode};
 use compose_typeinfo::{FieldId, FunctionId};
 use compose_types::{NormalizedArgument, PlaceCapability, TypingResult};
+use compose_utils::id::IdRegistry;
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use std::collections::HashMap;
 
@@ -75,7 +78,7 @@ pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
         })
         .collect();
     let mut sources = crate::source_map::SourceMap::default();
-    let mut externals = HashMap::new();
+    let mut externals = IdRegistry::new();
     let mut emitted = EcoVec::with_capacity(functions.len());
     let classes = emit_class_layouts(report, &mut type_lowerer)?;
 
@@ -217,7 +220,7 @@ fn emit_function(
     report: &compose_types::FileCheckResult,
     function_ids: &HashMap<FunctionId, HirFunctionId>,
     lambda_ids: &HashMap<ExprId, HirFunctionId>,
-    externals: &mut HashMap<FunctionId, u64>,
+    externals: &mut IdRegistry<FunctionId, ExternalDeclarationId>,
     types: &mut TypeLowerer,
     sources: &mut crate::source_map::SourceMap,
 ) -> Result<hir::Function, Error> {
@@ -354,7 +357,7 @@ struct BodyEmitter<'a, 'report> {
     typing: &'report TypingResult,
     function_ids: &'a HashMap<FunctionId, HirFunctionId>,
     lambda_ids: &'a HashMap<ExprId, HirFunctionId>,
-    externals: &'a mut HashMap<FunctionId, u64>,
+    externals: &'a mut IdRegistry<FunctionId, ExternalDeclarationId>,
     types: &'a mut TypeLowerer,
     sources: &'a mut crate::source_map::SourceMap,
     locals: EcoVec<hir::Local>,
@@ -935,7 +938,8 @@ impl BodyEmitter<'_, '_> {
         let (_, field) = self.field_layout(access.field().span())?;
         Ok(hir::Place::Field {
             receiver,
-            field: field.slot,
+            field: FieldSlot::from_index(field.slot as usize)
+                .expect("checked field slots fit in u32"),
             ty,
         })
     }
@@ -1010,13 +1014,7 @@ impl BodyEmitter<'_, '_> {
             if let Some(source) = self.function_ids.get(&function) {
                 hir::CallTarget::Function(*source)
             } else {
-                let declaration = if let Some(declaration) = self.externals.get(&function) {
-                    *declaration
-                } else {
-                    let declaration = self.externals.len() as u64;
-                    self.externals.insert(function, declaration);
-                    declaration
-                };
+                let declaration = self.externals.intern(function);
                 let signature =
                     self.typing
                         .expression_types
