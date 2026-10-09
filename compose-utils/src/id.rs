@@ -1,13 +1,32 @@
 //! Definition and allocation of role-specific typed identifiers.
 //!
-//! Use [`crate::define_dense_id`] for identities that index owned dense storage.
-//! For opaque identities, implement [`Id`] on a role-specific wrapper and use
+//! Use [`crate::define_dense_id`] for identities that index owned dense storage
+//! and [`crate::define_id`] for opaque identities. Allocate opaque IDs with
 //! [`IdAllocator`] for local allocation, [`AtomicIdAllocator`] for process-wide
 //! allocation, or [`IdRegistry`] to associate semantic keys with stable IDs.
 
 use std::num::NonZeroU64;
 use std::ops::{Index, IndexMut};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Defines a role-specific opaque identifier backed by a non-zero integer.
+///
+/// The generated representation implements [`Id`] through its `From<NonZeroU64>`
+/// conversion, while allocation policy remains with the owning module.
+#[macro_export]
+macro_rules! define_id {
+    ($(#[$meta:meta])* $visibility:vis struct $name:ident;) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        $visibility struct $name(::std::num::NonZeroU64);
+
+        impl From<::std::num::NonZeroU64> for $name {
+            fn from(value: ::std::num::NonZeroU64) -> Self {
+                Self(value)
+            }
+        }
+    };
+}
 
 /// Defines a role-specific identifier backed by a zero-based `u32` index.
 ///
@@ -342,7 +361,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::{AtomicIdAllocator, IdRegistry, ScopedIdStore};
-    use std::num::NonZeroU64;
 
     crate::define_dense_id! {
         struct DenseTestId;
@@ -352,13 +370,8 @@ mod tests {
         struct ScopedTestId;
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct TestId(NonZeroU64);
-
-    impl From<NonZeroU64> for TestId {
-        fn from(value: NonZeroU64) -> Self {
-            Self(value)
-        }
+    crate::define_id! {
+        struct TestId;
     }
 
     #[test]

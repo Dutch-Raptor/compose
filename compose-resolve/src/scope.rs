@@ -12,16 +12,10 @@ use ecow::EcoString;
 use fxhash::FxHashMap;
 use std::error::Error;
 use std::fmt::Debug;
-use std::num::NonZeroU64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-/// Stable identity of a lexical or flow scope.
-pub struct ScopeId(NonZeroU64);
-
-impl From<NonZeroU64> for ScopeId {
-    fn from(id: NonZeroU64) -> Self {
-        Self(id)
-    }
+compose_utils::define_id! {
+    /// Stable identity of a lexical or flow scope.
+    pub struct ScopeId;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

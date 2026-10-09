@@ -9,15 +9,9 @@ use crate::SymbolId;
 use compose_utils::id::AtomicIdAllocator;
 use ecow::EcoString;
 use std::fmt;
-use std::num::NonZeroU64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct TypeIdentity(NonZeroU64);
-
-impl From<NonZeroU64> for TypeIdentity {
-    fn from(value: NonZeroU64) -> Self {
-        Self(value)
-    }
+compose_utils::define_id! {
+    struct TypeIdentity;
 }
 
 impl TypeIdentity {

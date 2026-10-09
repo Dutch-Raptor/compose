@@ -1,7 +1,6 @@
 //! Role-specific identities owned by one IR program.
 
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroU64;
 
 macro_rules! dense_id {
     ($name:ident, $description:literal) => {
@@ -13,35 +12,21 @@ macro_rules! dense_id {
     };
 }
 
-macro_rules! allocated_id {
-    ($name:ident, $description:literal) => {
-        #[doc = $description]
-        #[derive(
-            Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-        )]
-        pub struct $name(NonZeroU64);
-
-        impl From<NonZeroU64> for $name {
-            fn from(value: NonZeroU64) -> Self {
-                Self(value)
-            }
-        }
-    };
-}
-
 dense_id!(TypeId, "Identity of an interned semantic type.");
-allocated_id!(
-    BinderOwnerId,
-    "Identity of a generic declaration that owns type binders."
-);
+compose_utils::define_id! {
+    /// Identity of a generic declaration that owns type binders.
+    #[derive(Serialize, Deserialize)]
+    pub struct BinderOwnerId;
+}
 dense_id!(
     BinderIndex,
     "Position of a type binder within its declaration."
 );
-allocated_id!(
-    NominalDeclarationId,
-    "Identity of a nominal type declaration."
-);
+compose_utils::define_id! {
+    /// Identity of a nominal type declaration.
+    #[derive(Serialize, Deserialize)]
+    pub struct NominalDeclarationId;
+}
 dense_id!(
     SourceId,
     "Identity of source provenance attached to an IR item."
@@ -73,10 +58,11 @@ dense_id!(
     ExternalInstanceId,
     "Identity of a linked injected function instance."
 );
-allocated_id!(
-    ExternalDeclarationId,
-    "Identity of a runtime-provided function declaration."
-);
+compose_utils::define_id! {
+    /// Identity of a runtime-provided function declaration.
+    #[derive(Serialize, Deserialize)]
+    pub struct ExternalDeclarationId;
+}
 dense_id!(
     VtableSlot,
     "Position of a method within an interface vtable."

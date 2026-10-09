@@ -42,12 +42,13 @@ compose_utils::define_dense_id! {
     pub struct TypeArgumentSlot;
 }
 
-/// A unique identifier for a resolved source symbol.
-///
-/// This lives below both `compose-resolve` and `compose-library` so type
-/// metadata can distinguish source-resolved names from std/runtime names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
-pub struct SymbolId(NonZeroU64);
+compose_utils::define_id! {
+    /// A unique identifier for a resolved source symbol.
+    ///
+    /// This lives below both `compose-resolve` and `compose-library` so type
+    /// metadata can distinguish source-resolved names from std/runtime names.
+    pub struct SymbolId;
+}
 
 /// The identity of a named function, method, or native callable declaration.
 ///
@@ -141,12 +142,6 @@ impl TypeParameterId {
     #[must_use]
     pub const fn symbol(self) -> SymbolId {
         self.0
-    }
-}
-
-impl From<NonZeroU64> for SymbolId {
-    fn from(value: NonZeroU64) -> Self {
-        Self(value)
     }
 }
 

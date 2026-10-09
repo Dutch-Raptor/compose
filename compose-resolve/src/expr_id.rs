@@ -9,9 +9,10 @@ use compose_utils::id::IdAllocator;
 use indexmap::IndexMap;
 use std::num::NonZeroU64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-/// Stable identity assigned to a syntax node within one analysis snapshot.
-pub struct ExprId(NonZeroU64);
+compose_utils::define_id! {
+    /// Stable identity assigned to a syntax node within one analysis snapshot.
+    pub struct ExprId;
+}
 
 impl ExprId {
     /// Creates a new instance of the struct using the provided `id`.
@@ -32,12 +33,6 @@ impl ExprId {
     /// Returns the numerically following identity, saturating at `u64::MAX`.
     pub fn next(&self) -> Self {
         Self(self.0.saturating_add(1))
-    }
-}
-
-impl From<NonZeroU64> for ExprId {
-    fn from(id: NonZeroU64) -> Self {
-        Self(id)
     }
 }
 
