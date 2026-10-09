@@ -318,7 +318,11 @@ fn evidence_retains_bound_slots_and_nested_implementation_requirements() {
             .values()
             .flat_map(|body| body.evidence.values())
             .flatten()
-            .any(|evidence| matches!(evidence.source, EvidenceSource::Bound { index: 0 }))
+            .any(|evidence| matches!(
+                evidence.source,
+                EvidenceSource::Bound { index }
+                    if index == compose_typeinfo::EvidenceParameterSlot::from_index(0).unwrap()
+            ))
     );
 }
 

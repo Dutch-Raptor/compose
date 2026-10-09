@@ -18,7 +18,7 @@ pub mod print;
 pub mod source_map;
 pub mod verify;
 
-pub use compose_typeinfo::FieldSlot;
+pub use compose_typeinfo::{EvidenceParameterSlot, FieldSlot, ImplementationId};
 pub use ids::*;
 pub use operation::Intrinsic;
 pub use types::{FunctionParameter, ParameterMode, TypeKind, TypeTable};

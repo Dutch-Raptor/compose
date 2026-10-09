@@ -13,6 +13,18 @@ compose_utils::define_dense_id! {
     pub struct FieldSlot;
 }
 
+compose_utils::define_dense_id! {
+    /// Identity of a coherent interface implementation in a checked program.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub struct ImplementationId;
+}
+
+compose_utils::define_dense_id! {
+    /// Position of an evidence parameter within its generic declaration.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub struct EvidenceParameterSlot;
+}
+
 /// A unique identifier for a resolved source symbol.
 ///
 /// This lives below both `compose-resolve` and `compose-library` so type
@@ -139,12 +151,19 @@ impl SymbolId {
 
 #[cfg(test)]
 mod tests {
-    use super::{FieldSlot, SymbolId, TypeParameterId};
+    use super::{EvidenceParameterSlot, FieldSlot, ImplementationId, SymbolId, TypeParameterId};
 
     #[test]
     fn field_slots_preserve_layout_positions() {
         let slot = FieldSlot::from_index(2).expect("fixture slot");
         assert_eq!(slot.index(), 2);
+    }
+
+    #[test]
+    fn evidence_positions_have_distinct_roles() {
+        let implementation = ImplementationId::from_index(1).expect("fixture implementation");
+        let parameter = EvidenceParameterSlot::from_index(1).expect("fixture parameter");
+        assert_eq!(implementation.index(), parameter.index());
     }
 
     #[test]

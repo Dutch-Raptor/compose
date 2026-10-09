@@ -12,7 +12,7 @@ use compose_syntax::ast::{
     AstNode, ClassDecl, Expr, FnItem, ImplBlock, InterfaceDecl, ParamKind, Pattern,
 };
 use compose_syntax::{Span, SyntaxNode};
-use compose_typeinfo::{FieldId, FieldSlot, FunctionId, TypeParameterId};
+use compose_typeinfo::{FieldId, FieldSlot, FunctionId, ImplementationId, TypeParameterId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A structured file error. Solver errors retain constraint provenance until rendering.
@@ -46,7 +46,7 @@ pub struct FileSource {
 /// Portable declarations collected independently of executable bodies.
 pub struct FileDeclarations {
     /// Source overrides used for documentation after selecting an implementation.
-    pub implementation_members: BTreeMap<(usize, String), FunctionId>,
+    pub implementation_members: BTreeMap<(ImplementationId, String), FunctionId>,
     prelude_interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
     /// Member declarations, including their owning contract and receiver kind.
     pub declared_members: Vec<Member>,
@@ -57,7 +57,7 @@ pub struct FileDeclarations {
     /// Coherent implementation templates visible to this file.
     pub implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
     /// Maps each implementation's source span to its index in `implementations`.
-    pub implementation_sources: BTreeMap<Span, usize>,
+    pub implementation_sources: BTreeMap<Span, ImplementationId>,
     /// Signatures are independent of their bodies and of all call sites.
     pub signatures: BTreeMap<FunctionId, DeclaredSignature>,
     /// Declared source field types keyed by their member identity.
@@ -658,7 +658,7 @@ fn register_library_declarations(
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
     ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
-    implementation_members: BTreeMap<(usize, String), FunctionId>,
+    implementation_members: BTreeMap<(ImplementationId, String), FunctionId>,
     pub(crate) interface_requirements: std::collections::HashMap<
         compose_typeinfo::TypeName,
         (
@@ -668,7 +668,7 @@ pub(crate) struct Checker<'a> {
     >,
     pub(crate) operator_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
     pub(crate) method_owners: BTreeMap<FunctionId, DeclaredType>,
-    implementation_sources: BTreeMap<Span, usize>,
+    implementation_sources: BTreeMap<Span, ImplementationId>,
     member_public: BTreeMap<SymbolId, bool>,
     pub(crate) interface_prototypes: BTreeMap<FunctionId, SyntaxNode>,
     pub interface_methods: std::collections::HashMap<compose_typeinfo::TypeName, Vec<FunctionId>>,
@@ -1410,6 +1410,18 @@ impl Checker<'_> {
             .fields = fields;
     }
 
+    fn register_implementation(
+        &mut self,
+        span: Span,
+        implementation: compose_typeinfo::InterfaceImplementation<DeclaredType>,
+    ) -> ImplementationId {
+        let id = ImplementationId::from_index(self.implementations.len())
+            .expect("one program cannot exceed u32 implementations");
+        self.implementations.push(implementation);
+        self.implementation_sources.insert(span, id);
+        id
+    }
+
     fn collect_impl(&mut self, implementation: ImplBlock<'_>) {
         let impl_parameters: Vec<_> = implementation
             .type_args()
@@ -1542,9 +1554,7 @@ impl Checker<'_> {
                 );
                 return;
             }
-            self.implementation_sources
-                .insert(implementation.span(), self.implementations.len());
-            self.implementations.push(candidate);
+            self.register_implementation(implementation.span(), candidate);
         }
         for method in implementation.methods() {
             if method.try_body().is_none() {
@@ -2229,7 +2239,7 @@ fn validate_declarations(
                 }),
         )
         .chain(checker.implementation_sources.iter().map(|(span, index)| {
-            let implementation = &checker.implementations[*index];
+            let implementation = &checker.implementations[index.index()];
             (
                 *span,
                 vec![

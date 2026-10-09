@@ -417,8 +417,11 @@ impl Document {
             .iter()
             .find(|(_, member)| member.symbol() == symbol)
             .and_then(|((index, name), _)| {
-                let DeclaredType::App(interface, _) =
-                    &report.declarations.implementations.get(*index)?.interface
+                let DeclaredType::App(interface, _) = &report
+                    .declarations
+                    .implementations
+                    .get(index.index())?
+                    .interface
                 else {
                     return None;
                 };
@@ -446,7 +449,7 @@ impl Document {
                 .iter()
                 .filter_map(|((index, name), member)| {
                     (name == &contract.name
-                        && matches!(&report.declarations.implementations.get(*index)?.interface,
+                        && matches!(&report.declarations.implementations.get(index.index())?.interface,
                 DeclaredType::App(interface, _) if interface == owner))
                     .then_some(member.symbol())
                 }),

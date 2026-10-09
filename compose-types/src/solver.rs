@@ -11,7 +11,7 @@ use crate::{
     Origin, OriginKind, Outcome, Signature, Ty, TyVarId, Type, TypeDiagnostic, TypePath, Unknown,
 };
 use compose_resolve::{ExprId, SymbolId};
-use compose_typeinfo::{FunctionId, TypeParameterId};
+use compose_typeinfo::{EvidenceParameterSlot, FunctionId, ImplementationId, TypeParameterId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A failed structural match, captured before its transaction is rolled back.
@@ -51,7 +51,7 @@ pub struct TypingResult {
     /// Checked relationships; generic assumptions remain symbolic.
     pub evidence: BTreeMap<ExprId, Vec<CheckedEvidence>>,
     /// Concrete-to-interface conversions, separate from the expression's own type.
-    pub coercions: BTreeMap<ExprId, (Type, compose_typeinfo::TypeName, usize)>,
+    pub coercions: BTreeMap<ExprId, (Type, compose_typeinfo::TypeName, Option<ImplementationId>)>,
     /// Recorded normal expressions; never contains live inference variables.
     pub expression_types: BTreeMap<ExprId, Type>,
     /// Monomorphic local types, keyed by the name resolver's binding identities.
@@ -80,7 +80,7 @@ pub struct CheckedEvidence {
 impl CheckedEvidence {
     /// Returns the outer selected implementation, if this proof uses one.
     #[must_use]
-    pub const fn implementation(&self) -> Option<usize> {
+    pub const fn implementation(&self) -> Option<ImplementationId> {
         match &self.source {
             EvidenceSource::Implementation { index, .. } => Some(*index),
             EvidenceSource::ExistingValue | EvidenceSource::Bound { .. } => None,
@@ -94,11 +94,11 @@ pub enum EvidenceSource {
     /// The value already carries the requested existential witness.
     ExistingValue,
     /// A generic declaration supplies the witness through this bound slot.
-    Bound { index: usize },
+    Bound { index: EvidenceParameterSlot },
     /// A coherent implementation supplies the witness after its requirements.
     Implementation {
         /// Index into the checked file's implementation table.
-        index: usize,
+        index: ImplementationId,
         /// Proofs for the implementation's declared bounds, in declaration order.
         arguments: Vec<CheckedEvidence>,
     },
@@ -116,10 +116,10 @@ struct Witness {
 enum WitnessSource {
     ExistingValue,
     Bound {
-        index: usize,
+        index: EvidenceParameterSlot,
     },
     Implementation {
-        index: usize,
+        index: ImplementationId,
         arguments: Vec<Witness>,
     },
 }
@@ -385,11 +385,7 @@ impl TypeResolver {
                 source: WitnessSource::ExistingValue,
             });
         }
-        if let Some(index) = self.bounds.iter().position(|(ty, i, available)| {
-            self.normalized(i) == interface
-                && self.normalized(ty) == actual
-                && (mode == compose_typeinfo::EvidenceMode::Dynamic || *available == mode)
-        }) {
+        if let Some(index) = self.bound_slot(&actual, &interface, mode) {
             return Ok(Witness {
                 target: actual,
                 interface,
@@ -403,7 +399,7 @@ impl TypeResolver {
         }
         active.push(goal);
         let mut failure = compose_typeinfo::EvidenceFailure::Missing;
-        for (index, implementation) in self.implementations.iter().enumerate() {
+        for (index, implementation) in self.implementation_candidates() {
             let mut substitutions = BTreeMap::new();
             if !self.matches_template(&implementation.target, &actual, &mut substitutions)
                 || !self.matches_template(&implementation.interface, &interface, &mut substitutions)
@@ -466,6 +462,43 @@ impl TypeResolver {
         }
         active.pop();
         Err(failure)
+    }
+
+    fn bound_slot(
+        &self,
+        actual: &Ty,
+        interface: &Ty,
+        mode: compose_typeinfo::EvidenceMode,
+    ) -> Option<EvidenceParameterSlot> {
+        let index = self.bounds.iter().position(|(ty, candidate, available)| {
+            self.normalized(candidate) == *interface
+                && self.normalized(ty) == *actual
+                && (mode == compose_typeinfo::EvidenceMode::Dynamic || *available == mode)
+        })?;
+        Some(
+            EvidenceParameterSlot::from_index(index)
+                .expect("one declaration cannot exceed u32 evidence parameters"),
+        )
+    }
+
+    fn implementation_candidates(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            ImplementationId,
+            &compose_typeinfo::InterfaceImplementation<crate::DeclaredType>,
+        ),
+    > {
+        self.implementations
+            .iter()
+            .enumerate()
+            .map(|(index, implementation)| {
+                (
+                    ImplementationId::from_index(index)
+                        .expect("one program cannot exceed u32 implementations"),
+                    implementation,
+                )
+            })
     }
 
     fn checked_evidence(&self, witness: &Witness) -> CheckedEvidence {
@@ -1538,7 +1571,7 @@ impl TypeResolver {
             let proof = self.witness(actual, interface, *mode, &mut Vec::new());
             if let Ok(witness) = proof {
                 let checked = self.checked_evidence(&witness);
-                let implementation = checked.implementation().unwrap_or(usize::MAX);
+                let implementation = checked.implementation();
                 evidence.entry(origin.expression).or_default().push(checked);
                 if *conversion {
                     let Ty::App(name, _) = self.head(interface) else {

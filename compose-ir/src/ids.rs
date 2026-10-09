@@ -78,14 +78,6 @@ allocated_id!(
     "Identity of a runtime-provided function declaration."
 );
 dense_id!(
-    ImplementationId,
-    "Identity of a coherent interface implementation."
-);
-dense_id!(
-    EvidenceParameterSlot,
-    "Position of an evidence parameter within its generic declaration."
-);
-dense_id!(
     VtableSlot,
     "Position of a method within an interface vtable."
 );
