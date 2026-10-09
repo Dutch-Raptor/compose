@@ -161,8 +161,7 @@ impl ClassLayout {
                 .map(|(index, field)| ClassFieldLayout {
                     id: field.symbol,
                     name: field.name.clone(),
-                    slot: FieldSlot::from_index(index)
-                        .expect("one class cannot contain more than u32::MAX fields"),
+                    slot: FieldSlot::from_index(index),
                     ty: field.ty.clone(),
                 })
                 .collect(),
@@ -1415,8 +1414,7 @@ impl Checker<'_> {
         span: Span,
         implementation: compose_typeinfo::InterfaceImplementation<DeclaredType>,
     ) -> ImplementationId {
-        let id = ImplementationId::from_index(self.implementations.len())
-            .expect("one program cannot exceed u32 implementations");
+        let id = ImplementationId::from_index(self.implementations.len());
         self.implementations.push(implementation);
         self.implementation_sources.insert(span, id);
         id

@@ -149,14 +149,14 @@ mod tests {
 
     #[test]
     fn field_slots_preserve_layout_positions() {
-        let slot = FieldSlot::from_index(2).expect("fixture slot");
+        let slot = FieldSlot::from_index(2);
         assert_eq!(slot.index(), 2);
     }
 
     #[test]
     fn evidence_positions_have_distinct_roles() {
-        let implementation = ImplementationId::from_index(1).expect("fixture implementation");
-        let parameter = EvidenceParameterSlot::from_index(1).expect("fixture parameter");
+        let implementation = ImplementationId::from_index(1);
+        let parameter = EvidenceParameterSlot::from_index(1);
         assert_eq!(implementation.index(), parameter.index());
     }
 

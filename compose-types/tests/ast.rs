@@ -321,7 +321,7 @@ fn evidence_retains_bound_slots_and_nested_implementation_requirements() {
             .any(|evidence| matches!(
                 evidence.source,
                 EvidenceSource::Bound { index }
-                    if index == compose_typeinfo::EvidenceParameterSlot::from_index(0).unwrap()
+                    if index == compose_typeinfo::EvidenceParameterSlot::from_index(0)
             ))
     );
 }

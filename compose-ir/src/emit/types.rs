@@ -60,8 +60,7 @@ impl TypeLowerer {
                 }
                 let ty = self.table.intern(TypeKind::Parameter {
                     owner,
-                    index: BinderIndex::from_index(index)
-                        .expect("one declaration cannot exceed u32 binders"),
+                    index: BinderIndex::from_index(index),
                     name,
                 });
                 self.parameters.insert(parameter, ty);

@@ -33,8 +33,7 @@ impl SourceMap {
     ///
     /// Panics only if one IR contains more than `u32::MAX` provenance entries.
     pub fn push(&mut self, origin: SourceOrigin) -> SourceId {
-        let id = SourceId::from_index(self.origins.len())
-            .expect("one IR cannot contain more than u32::MAX source origins");
+        let id = SourceId::from_index(self.origins.len());
         self.origins.push(origin);
         id
     }
@@ -59,11 +58,9 @@ impl SourceMap {
 
     /// Iterates over provenance entries in stable identity order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (SourceId, &SourceOrigin)> {
-        self.origins.iter().enumerate().map(|(index, origin)| {
-            (
-                SourceId::from_index(index).expect("table indices are representable"),
-                origin,
-            )
-        })
+        self.origins
+            .iter()
+            .enumerate()
+            .map(|(index, origin)| (SourceId::from_index(index), origin))
     }
 }

@@ -83,10 +83,9 @@ impl TypeTable {
     /// Panics only if one IR contains more than `u32::MAX` distinct type nodes.
     pub fn intern(&mut self, kind: TypeKind) -> TypeId {
         if let Some(index) = self.entries.iter().position(|entry| entry == &kind) {
-            return TypeId::from_index(index).expect("an existing type ID fits in u32");
+            return TypeId::from_index(index);
         }
-        let id = TypeId::from_index(self.entries.len())
-            .expect("one IR cannot contain more than u32::MAX semantic types");
+        let id = TypeId::from_index(self.entries.len());
         self.entries.push(kind);
         id
     }
@@ -99,12 +98,10 @@ impl TypeTable {
 
     /// Iterates over all types in stable identity order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (TypeId, &TypeKind)> {
-        self.entries.iter().enumerate().map(|(index, kind)| {
-            (
-                TypeId::from_index(index).expect("table indices are representable"),
-                kind,
-            )
-        })
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| (TypeId::from_index(index), kind))
     }
 
     /// Returns the number of interned type nodes.

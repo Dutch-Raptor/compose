@@ -50,12 +50,7 @@ impl CallableIds {
         let function_ids = functions
             .iter()
             .enumerate()
-            .map(|(index, (_, function))| {
-                (
-                    *function,
-                    HirFunctionId::from_index(index).expect("source function count fits in u32"),
-                )
-            })
+            .map(|(index, (_, function))| (*function, HirFunctionId::from_index(index)))
             .collect();
         let lambda_ids = lambdas
             .iter()
@@ -63,8 +58,7 @@ impl CallableIds {
             .map(|(index, (expression, _))| {
                 (
                     *expression,
-                    HirFunctionId::from_index(functions.len() + index)
-                        .expect("source callable count fits in u32"),
+                    HirFunctionId::from_index(functions.len() + index),
                 )
             })
             .collect();
@@ -665,8 +659,7 @@ impl BodyEmitter<'_, '_> {
                             lambda.span(),
                         );
                         Ok(hir::ClosureCapture {
-                            local: LocalId::from_index(index)
-                                .expect("closure capture count fits in u32"),
+                            local: LocalId::from_index(index),
                             value,
                         })
                     })
@@ -895,7 +888,7 @@ impl BodyEmitter<'_, '_> {
     }
 
     fn add_region(&mut self, region: hir::Region) -> RegionId {
-        let id = RegionId::from_index(self.regions.len()).expect("region count fits in u32");
+        let id = RegionId::from_index(self.regions.len());
         self.regions.push(region);
         id
     }
@@ -1141,7 +1134,7 @@ impl BodyEmitter<'_, '_> {
         mutable: bool,
         span: Span,
     ) -> LocalId {
-        let local = LocalId::from_index(self.locals.len()).expect("local count fits in u32");
+        let local = LocalId::from_index(self.locals.len());
         self.locals.push(hir::Local {
             name,
             ty,
@@ -1153,7 +1146,7 @@ impl BodyEmitter<'_, '_> {
     }
 
     fn push(&mut self, ty: TypeId, kind: hir::NodeKind, span: Span) -> NodeId {
-        let node = NodeId::from_index(self.nodes.len()).expect("region node count fits in u32");
+        let node = NodeId::from_index(self.nodes.len());
         self.nodes.push(hir::Node {
             ty,
             kind,

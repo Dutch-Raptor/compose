@@ -474,10 +474,7 @@ impl TypeResolver {
                 && self.normalized(ty) == *actual
                 && (mode == compose_typeinfo::EvidenceMode::Dynamic || *available == mode)
         })?;
-        Some(
-            EvidenceParameterSlot::from_index(index)
-                .expect("one declaration cannot exceed u32 evidence parameters"),
-        )
+        Some(EvidenceParameterSlot::from_index(index))
     }
 
     fn implementation_candidates(
@@ -491,13 +488,7 @@ impl TypeResolver {
         self.implementations
             .iter()
             .enumerate()
-            .map(|(index, implementation)| {
-                (
-                    ImplementationId::from_index(index)
-                        .expect("one program cannot exceed u32 implementations"),
-                    implementation,
-                )
-            })
+            .map(|(index, implementation)| (ImplementationId::from_index(index), implementation))
     }
 
     fn checked_evidence(&self, witness: &Witness) -> CheckedEvidence {

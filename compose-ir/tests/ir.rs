@@ -20,7 +20,7 @@ fn verifies_and_prints_minimal_hir() {
         locals: eco_vec![],
         parameters: eco_vec![],
         result: unit,
-        entry: RegionId::from_index(0).unwrap(),
+        entry: RegionId::from_index(0),
         regions: eco_vec![hir::Region {
             nodes: eco_vec![],
             terminator: hir::Terminator::Return(None),
@@ -45,7 +45,7 @@ fn rejects_foreign_hir_region_identity() {
         locals: eco_vec![],
         parameters: eco_vec![],
         result: unit,
-        entry: RegionId::from_index(1).unwrap(),
+        entry: RegionId::from_index(1),
         regions: eco_vec![],
         source: None,
     });
@@ -63,7 +63,7 @@ fn verifies_and_prints_minimal_mir() {
         parameters: eco_vec![],
         result: unit,
         places: eco_vec![],
-        entry: BlockId::from_index(0).unwrap(),
+        entry: BlockId::from_index(0),
         blocks: eco_vec![mir::BasicBlock {
             operations: eco_vec![],
             terminator: mir::Terminator::Return(None),
@@ -87,7 +87,7 @@ fn rejects_foreign_mir_block_identity() {
         parameters: eco_vec![],
         result: unit,
         places: eco_vec![],
-        entry: BlockId::from_index(1).unwrap(),
+        entry: BlockId::from_index(1),
         blocks: eco_vec![],
         source: None,
     });
@@ -112,7 +112,7 @@ fn verifier_distinguishes_initialization_from_reassignment() {
         }],
         parameters: eco_vec![],
         result: unit,
-        entry: RegionId::from_index(0).unwrap(),
+        entry: RegionId::from_index(0),
         regions: eco_vec![hir::Region {
             nodes: eco_vec![
                 hir::Node {
@@ -123,8 +123,8 @@ fn verifier_distinguishes_initialization_from_reassignment() {
                 hir::Node {
                     ty: unit,
                     kind: hir::NodeKind::Store {
-                        place: hir::Place::Local(LocalId::from_index(0).unwrap()),
-                        value: NodeId::from_index(0).unwrap(),
+                        place: hir::Place::Local(LocalId::from_index(0)),
+                        value: NodeId::from_index(0),
                     },
                     source: None,
                 },
@@ -154,7 +154,7 @@ fn verifier_distinguishes_initialization_from_reassignment() {
             mutable: false,
             kind: mir::PlaceKind::Local,
         }],
-        entry: BlockId::from_index(0).unwrap(),
+        entry: BlockId::from_index(0),
         blocks: eco_vec![mir::BasicBlock {
             operations: eco_vec![
                 mir::Operation {
@@ -166,8 +166,8 @@ fn verifier_distinguishes_initialization_from_reassignment() {
                 mir::Operation {
                     ty: unit,
                     kind: mir::OperationKind::Store {
-                        place: PlaceId::from_index(0).unwrap(),
-                        value: ValueId::from_index(0).unwrap(),
+                        place: PlaceId::from_index(0),
+                        value: ValueId::from_index(0),
                     },
                     impact: mir::Impact::Write,
                     source: None,
@@ -197,7 +197,7 @@ fn rejects_hir_nodes_whose_declared_type_disagrees_with_their_semantics() {
         locals: eco_vec![],
         parameters: eco_vec![],
         result: unit,
-        entry: RegionId::from_index(0).unwrap(),
+        entry: RegionId::from_index(0),
         regions: eco_vec![hir::Region {
             nodes: eco_vec![hir::Node {
                 ty: int,
@@ -224,7 +224,7 @@ fn rejects_mir_values_used_across_control_flow_edges() {
         parameters: eco_vec![],
         result: unit,
         places: eco_vec![],
-        entry: BlockId::from_index(0).unwrap(),
+        entry: BlockId::from_index(0),
         blocks: eco_vec![
             mir::BasicBlock {
                 operations: eco_vec![mir::Operation {
@@ -233,15 +233,15 @@ fn rejects_mir_values_used_across_control_flow_edges() {
                     impact: mir::Impact::Pure,
                     source: None,
                 }],
-                terminator: mir::Terminator::Goto(BlockId::from_index(1).unwrap()),
+                terminator: mir::Terminator::Goto(BlockId::from_index(1)),
                 source: None,
             },
             mir::BasicBlock {
                 operations: eco_vec![],
                 terminator: mir::Terminator::Branch {
-                    condition: ValueId::from_index(0).unwrap(),
-                    then_block: BlockId::from_index(2).unwrap(),
-                    else_block: BlockId::from_index(2).unwrap(),
+                    condition: ValueId::from_index(0),
+                    then_block: BlockId::from_index(2),
+                    else_block: BlockId::from_index(2),
                 },
                 source: None,
             },
@@ -309,28 +309,28 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
         parameters: eco_vec![
             hir::Parameter {
                 name: Some("first".into()),
-                local: LocalId::from_index(0).unwrap(),
+                local: LocalId::from_index(0),
                 ty: int,
                 mode: ParameterMode::Positional,
                 default: None,
             },
             hir::Parameter {
                 name: Some("rest".into()),
-                local: LocalId::from_index(1).unwrap(),
+                local: LocalId::from_index(1),
                 ty: int,
                 mode: ParameterMode::Variadic,
                 default: None,
             },
             hir::Parameter {
                 name: Some("fallback".into()),
-                local: LocalId::from_index(2).unwrap(),
+                local: LocalId::from_index(2),
                 ty: int,
                 mode: ParameterMode::OptionalNamed,
-                default: Some(RegionId::from_index(1).unwrap()),
+                default: Some(RegionId::from_index(1)),
             },
         ],
         result: unit,
-        entry: RegionId::from_index(0).unwrap(),
+        entry: RegionId::from_index(0),
         regions: eco_vec![
             hir::Region {
                 nodes: eco_vec![],
@@ -343,7 +343,7 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
                     kind: hir::NodeKind::Int(4),
                     source: None,
                 }],
-                terminator: hir::Terminator::Yield(NodeId::from_index(0).unwrap()),
+                terminator: hir::Terminator::Yield(NodeId::from_index(0)),
                 source: None,
             },
         ],
@@ -355,13 +355,13 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
         locals: eco_vec![],
         parameters: eco_vec![],
         result: unit,
-        entry: RegionId::from_index(0).unwrap(),
+        entry: RegionId::from_index(0),
         regions: eco_vec![hir::Region {
             nodes: eco_vec![
                 hir::Node {
                     ty: signature,
                     kind: hir::NodeKind::Closure {
-                        function: HirFunctionId::from_index(0).unwrap(),
+                        function: HirFunctionId::from_index(0),
                         captures: eco_vec![],
                     },
                     source: None,
@@ -379,11 +379,11 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
                 hir::Node {
                     ty: unit,
                     kind: hir::NodeKind::Call {
-                        target: hir::CallTarget::Indirect(NodeId::from_index(0).unwrap()),
+                        target: hir::CallTarget::Indirect(NodeId::from_index(0)),
                         type_arguments: eco_vec![],
                         arguments: eco_vec![
-                            hir::CallArgument::Value(NodeId::from_index(1).unwrap()),
-                            hir::CallArgument::Variadic(eco_vec![NodeId::from_index(2).unwrap()]),
+                            hir::CallArgument::Value(NodeId::from_index(1)),
+                            hir::CallArgument::Variadic(eco_vec![NodeId::from_index(2)]),
                             hir::CallArgument::Default,
                         ],
                         evidence: eco_vec![],
@@ -599,14 +599,14 @@ fn emits_class_layout_order_field_reads_and_field_stores() {
     assert!(nodes.iter().any(|node| matches!(
         node.kind,
         hir::NodeKind::Load(hir::Place::Field { field, .. })
-            if field == compose_ir::FieldSlot::from_index(0).unwrap()
+            if field == compose_ir::FieldSlot::from_index(0)
     )));
     assert!(nodes.iter().any(|node| matches!(
         node.kind,
         hir::NodeKind::Store {
             place: hir::Place::Field { field, .. },
             ..
-        } if field == compose_ir::FieldSlot::from_index(1).unwrap()
+        } if field == compose_ir::FieldSlot::from_index(1)
     )));
 }
 
@@ -662,7 +662,7 @@ fn verifier_rejects_intrinsics_with_the_wrong_operand_type() {
         locals: eco_vec![],
         parameters: eco_vec![],
         result: unit,
-        entry: RegionId::from_index(0).unwrap(),
+        entry: RegionId::from_index(0),
         regions: eco_vec![hir::Region {
             nodes: eco_vec![
                 hir::Node {
@@ -674,7 +674,7 @@ fn verifier_rejects_intrinsics_with_the_wrong_operand_type() {
                     ty: int,
                     kind: hir::NodeKind::Intrinsic {
                         operation: compose_ir::Intrinsic::IntNeg,
-                        arguments: eco_vec![NodeId::from_index(0).unwrap()],
+                        arguments: eco_vec![NodeId::from_index(0)],
                     },
                     source: None,
                 },

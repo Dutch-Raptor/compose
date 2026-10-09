@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Defines a role-specific identifier backed by a zero-based `u32` index.
 ///
-/// The generated type exposes checked construction from `usize` and conversion
-/// back to `usize` for indexing its owning dense storage.
+/// The generated type owns checked conversion from `usize` and exposes its
+/// zero-based index for the storage module that owns it.
 #[macro_export]
 macro_rules! define_dense_id {
     ($(#[$meta:meta])* $visibility:vis struct $name:ident;) => {
@@ -23,9 +23,15 @@ macro_rules! define_dense_id {
         impl $name {
             /// Creates an identity from its zero-based storage index.
             ///
-            /// Returns `None` when the index cannot be represented by this identity.
+            /// Panics when the index cannot be represented by this identity.
             #[must_use]
-            $visibility fn from_index(index: usize) -> Option<Self> {
+            $visibility fn from_index(index: usize) -> Self {
+                Self::try_from_index(index).expect("dense identifier space exhausted")
+            }
+
+            /// Attempts to create an identity from a zero-based storage index.
+            #[must_use]
+            $visibility fn try_from_index(index: usize) -> Option<Self> {
                 u32::try_from(index).ok().map(Self)
             }
 
@@ -33,6 +39,12 @@ macro_rules! define_dense_id {
             #[must_use]
             $visibility const fn index(self) -> usize {
                 self.0 as usize
+            }
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                self.0.fmt(f)
             }
         }
     };
@@ -360,10 +372,10 @@ mod tests {
 
     #[test]
     fn dense_id_checks_and_recovers_storage_indices() {
-        let id = DenseTestId::from_index(12).expect("fixture index is representable");
+        let id = DenseTestId::from_index(12);
 
         assert_eq!(id.index(), 12);
-        assert!(DenseTestId::from_index(u32::MAX as usize + 1).is_none());
+        assert!(DenseTestId::try_from_index(u32::MAX as usize + 1).is_none());
     }
 
     #[test]
