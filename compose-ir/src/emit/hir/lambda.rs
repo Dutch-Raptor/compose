@@ -40,18 +40,13 @@ fn collect_lambdas<'a>(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_lambda(
+    program: &mut ProgramEmitter<'_>,
     lambda: Lambda<'_>,
     expression: ExprId,
-    report: &compose_types::FileCheckResult,
-    function_ids: &HashMap<FunctionId, HirFunctionId>,
-    lambda_ids: &HashMap<ExprId, HirFunctionId>,
-    externals: &mut IdRegistry<FunctionId, ExternalDeclarationId>,
-    types: &mut TypeLowerer,
-    sources: &mut crate::source_map::SourceMap,
 ) -> Result<hir::Function, Error> {
-    let typing = report
+    let typing = program
+        .report
         .expressions
         .bodies
         .values()
@@ -80,13 +75,13 @@ pub(super) fn emit_lambda(
         });
     }
     let mut emitter = BodyEmitter {
-        report,
+        report: program.report,
         typing,
-        function_ids,
-        lambda_ids,
-        externals,
-        types,
-        sources,
+        function_ids: &program.callables.functions,
+        lambda_ids: &program.callables.lambdas,
+        externals: &mut program.externals,
+        types: &mut program.types,
+        sources: &mut program.sources,
         locals: EcoVec::new(),
         local_ids: HashMap::new(),
         nodes: EcoVec::new(),
@@ -94,7 +89,8 @@ pub(super) fn emit_lambda(
         regions: EcoVec::new(),
     };
     for capture in typing.captures.get(&expression).into_iter().flatten() {
-        let name = report
+        let name = program
+            .report
             .source
             .resolution
             .symbol_table

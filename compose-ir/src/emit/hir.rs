@@ -37,6 +37,52 @@ impl From<TypeError> for Error {
     }
 }
 
+struct CallableIds {
+    functions: HashMap<FunctionId, HirFunctionId>,
+    lambdas: HashMap<ExprId, HirFunctionId>,
+}
+
+impl CallableIds {
+    fn new(
+        functions: &[(FnItem<'_>, FunctionId)],
+        lambdas: &[(ExprId, compose_syntax::ast::Lambda<'_>)],
+    ) -> Self {
+        let function_ids = functions
+            .iter()
+            .enumerate()
+            .map(|(index, (_, function))| {
+                (
+                    *function,
+                    HirFunctionId::from_index(index).expect("source function count fits in u32"),
+                )
+            })
+            .collect();
+        let lambda_ids = lambdas
+            .iter()
+            .enumerate()
+            .map(|(index, (expression, _))| {
+                (
+                    *expression,
+                    HirFunctionId::from_index(functions.len() + index)
+                        .expect("source callable count fits in u32"),
+                )
+            })
+            .collect();
+        Self {
+            functions: function_ids,
+            lambdas: lambda_ids,
+        }
+    }
+}
+
+struct ProgramEmitter<'report> {
+    report: &'report compose_types::FileCheckResult,
+    callables: CallableIds,
+    externals: IdRegistry<FunctionId, ExternalDeclarationId>,
+    types: TypeLowerer,
+    sources: crate::source_map::SourceMap,
+}
+
 /// Emits structured generic HIR from a valid checked program.
 ///
 /// The adapter reads syntax only for authored structure and evaluation order.
@@ -51,62 +97,27 @@ impl From<TypeError> for Error {
 pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
     let checked = input.checked_program();
     let report = checked.report();
-    let mut type_lowerer = collect_types(input)?;
     let functions = source_functions(input)?;
     let lambdas = lambda::source_lambdas(input)?;
-    let function_ids: HashMap<_, _> = functions
-        .iter()
-        .enumerate()
-        .map(|(index, (_, function))| {
-            (
-                *function,
-                HirFunctionId::from_index(index).expect("source function count fits in u32"),
-            )
-        })
-        .collect();
-    let lambda_ids: HashMap<_, _> = lambdas
-        .iter()
-        .enumerate()
-        .map(|(index, (expression, _))| {
-            (
-                *expression,
-                HirFunctionId::from_index(functions.len() + index)
-                    .expect("source callable count fits in u32"),
-            )
-        })
-        .collect();
-    let mut sources = crate::source_map::SourceMap::default();
-    let mut externals = IdRegistry::new();
+    let mut emitter = ProgramEmitter {
+        report,
+        callables: CallableIds::new(&functions, &lambdas),
+        externals: IdRegistry::new(),
+        types: collect_types(input)?,
+        sources: crate::source_map::SourceMap::default(),
+    };
     let mut emitted = EcoVec::with_capacity(functions.len());
-    let classes = emit_class_layouts(report, &mut type_lowerer)?;
+    let classes = emit_class_layouts(report, &mut emitter.types)?;
 
     for (item, function_id) in functions {
-        emitted.push(emit_function(
-            item,
-            function_id,
-            report,
-            &function_ids,
-            &lambda_ids,
-            &mut externals,
-            &mut type_lowerer,
-            &mut sources,
-        )?);
+        emitted.push(emitter.emit_function(item, function_id)?);
     }
     for (expression, lambda) in lambdas {
-        emitted.push(lambda::emit_lambda(
-            lambda,
-            expression,
-            report,
-            &function_ids,
-            &lambda_ids,
-            &mut externals,
-            &mut type_lowerer,
-            &mut sources,
-        )?);
+        emitted.push(lambda::emit_lambda(&mut emitter, lambda, expression)?);
     }
     let program = hir::Program {
-        types: type_lowerer.finish(),
-        sources,
+        types: emitter.types.finish(),
+        sources: emitter.sources,
         classes,
         functions: emitted,
     };
@@ -211,143 +222,144 @@ fn collect_functions<'a>(node: &'a SyntaxNode, output: &mut Vec<FnItem<'a>>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_function(
-    item: FnItem<'_>,
-    function_id: FunctionId,
-    report: &compose_types::FileCheckResult,
-    function_ids: &HashMap<FunctionId, HirFunctionId>,
-    lambda_ids: &HashMap<ExprId, HirFunctionId>,
-    externals: &mut IdRegistry<FunctionId, ExternalDeclarationId>,
-    types: &mut TypeLowerer,
-    sources: &mut crate::source_map::SourceMap,
-) -> Result<hir::Function, Error> {
-    let signature = report
-        .declarations
-        .signatures
-        .get(&function_id)
-        .ok_or(Error::MissingFact {
-            span: item.span(),
-            fact: "function signature",
-        })?;
-    let body_id = report
-        .source
-        .expression_ids
-        .get_expr_id(item.span())
-        .ok_or(Error::MissingFact {
-            span: item.span(),
-            fact: "function body identity",
-        })?;
-    let typing = report
-        .expressions
-        .bodies
-        .get(&body_id)
-        .ok_or(Error::MissingFact {
-            span: item.span(),
-            fact: "function body types",
-        })?;
-    let mut emitter = BodyEmitter {
-        report,
-        typing,
-        function_ids,
-        lambda_ids,
-        externals,
-        types,
-        sources,
-        locals: EcoVec::new(),
-        local_ids: HashMap::new(),
-        nodes: EcoVec::new(),
-        values: HashMap::new(),
-        regions: EcoVec::new(),
-    };
-
-    let mut parameters = EcoVec::new();
-    for (syntax, declared) in item.params().children().zip(&signature.parameters) {
-        let default = match syntax.kind() {
-            ParamKind::Named(named) => {
-                emitter.values.clear();
-                let value = emitter.emit_expr(named.expr())?;
-                let region = hir::Region {
-                    nodes: std::mem::take(&mut emitter.nodes),
-                    terminator: hir::Terminator::Yield(value),
-                    source: Some(source(emitter.sources, named.expr().span())),
-                };
-                let id = emitter.add_region(region);
-                Some(id)
-            }
-            ParamKind::Pos(_) => None,
-        };
-        let name = syntax.name().ok_or(Error::Unsupported {
-            span: syntax.span(),
-            construct: "destructured function parameters",
-        })?;
-        let symbol = emitter.symbol(name.span())?;
-        let local_ty = typing
-            .binding_types
-            .get(&symbol)
+impl ProgramEmitter<'_> {
+    fn emit_function(
+        &mut self,
+        item: FnItem<'_>,
+        function_id: FunctionId,
+    ) -> Result<hir::Function, Error> {
+        let signature = self
+            .report
+            .declarations
+            .signatures
+            .get(&function_id)
             .ok_or(Error::MissingFact {
-                span: name.span(),
-                fact: "parameter binding type",
+                span: item.span(),
+                fact: "function signature",
             })?;
-        let local_ty = emitter.types.lower(local_ty)?;
-        let local = emitter.add_local(
-            symbol,
-            Some(name.as_str().into()),
-            local_ty,
-            syntax.is_mut(),
-            syntax.span(),
-        );
-        parameters.push(hir::Parameter {
-            name: declared.name.clone().map(Into::into),
-            local,
-            ty: emitter.types.lower_declared(&declared.ty)?,
-            mode: lower_mode(declared.mode),
-            default,
-        });
-    }
-    let body = item.try_body().ok_or(Error::MissingFact {
-        span: item.span(),
-        fact: "function body",
-    })?;
-    let entry_region = emitter.emit_block(body.to_untyped(), RegionExit::Return)?;
-    let entry = emitter.add_region(entry_region);
-    let symbol = report
-        .source
-        .resolution
-        .symbol_table
-        .get(function_id)
-        .expect("checked function identity")
-        .metadata();
-    let module = report
-        .source
-        .resolution
-        .modules
-        .iter()
-        .find(|module| module.id == symbol.module_id)
-        .map(|module| module.name.as_str())
-        .unwrap_or("root");
-    Ok(hir::Function {
-        name: eco_format!("{module}::{}", symbol.name),
-        type_parameters: signature
-            .type_parameters
+        let body_id = self
+            .report
+            .source
+            .expression_ids
+            .get_expr_id(item.span())
+            .ok_or(Error::MissingFact {
+                span: item.span(),
+                fact: "function body identity",
+            })?;
+        let typing = self
+            .report
+            .expressions
+            .bodies
+            .get(&body_id)
+            .ok_or(Error::MissingFact {
+                span: item.span(),
+                fact: "function body types",
+            })?;
+        let mut emitter = BodyEmitter {
+            report: self.report,
+            typing,
+            function_ids: &self.callables.functions,
+            lambda_ids: &self.callables.lambdas,
+            externals: &mut self.externals,
+            types: &mut self.types,
+            sources: &mut self.sources,
+            locals: EcoVec::new(),
+            local_ids: HashMap::new(),
+            nodes: EcoVec::new(),
+            values: HashMap::new(),
+            regions: EcoVec::new(),
+        };
+
+        let mut parameters = EcoVec::new();
+        for (syntax, declared) in item.params().children().zip(&signature.parameters) {
+            let default = match syntax.kind() {
+                ParamKind::Named(named) => {
+                    emitter.values.clear();
+                    let value = emitter.emit_expr(named.expr())?;
+                    let region = hir::Region {
+                        nodes: std::mem::take(&mut emitter.nodes),
+                        terminator: hir::Terminator::Yield(value),
+                        source: Some(source(emitter.sources, named.expr().span())),
+                    };
+                    let id = emitter.add_region(region);
+                    Some(id)
+                }
+                ParamKind::Pos(_) => None,
+            };
+            let name = syntax.name().ok_or(Error::Unsupported {
+                span: syntax.span(),
+                construct: "destructured function parameters",
+            })?;
+            let symbol = emitter.symbol(name.span())?;
+            let local_ty = typing
+                .binding_types
+                .get(&symbol)
+                .ok_or(Error::MissingFact {
+                    span: name.span(),
+                    fact: "parameter binding type",
+                })?;
+            let local_ty = emitter.types.lower(local_ty)?;
+            let local = emitter.add_local(
+                symbol,
+                Some(name.as_str().into()),
+                local_ty,
+                syntax.is_mut(),
+                syntax.span(),
+            );
+            parameters.push(hir::Parameter {
+                name: declared.name.clone().map(Into::into),
+                local,
+                ty: emitter.types.lower_declared(&declared.ty)?,
+                mode: lower_mode(declared.mode),
+                default,
+            });
+        }
+        let body = item.try_body().ok_or(Error::MissingFact {
+            span: item.span(),
+            fact: "function body",
+        })?;
+        let entry_region = emitter.emit_block(body.to_untyped(), RegionExit::Return)?;
+        let entry = emitter.add_region(entry_region);
+        let symbol = self
+            .report
+            .source
+            .resolution
+            .symbol_table
+            .get(function_id)
+            .expect("checked function identity")
+            .metadata();
+        let module = self
+            .report
+            .source
+            .resolution
+            .modules
             .iter()
-            .map(|parameter| {
-                emitter
-                    .types
-                    .parameter(*parameter)
-                    .ok_or(Error::MissingFact {
-                        span: item.span(),
-                        fact: "generic binder IR identity",
-                    })
-            })
-            .collect::<Result<_, _>>()?,
-        locals: emitter.locals,
-        parameters,
-        result: emitter.types.lower_declared(&signature.result)?,
-        entry,
-        regions: emitter.regions,
-        source: Some(source(emitter.sources, item.span())),
-    })
+            .find(|module| module.id == symbol.module_id)
+            .map(|module| module.name.as_str())
+            .unwrap_or("root");
+        Ok(hir::Function {
+            name: eco_format!("{module}::{}", symbol.name),
+            type_parameters: signature
+                .type_parameters
+                .iter()
+                .map(|parameter| {
+                    emitter
+                        .types
+                        .parameter(*parameter)
+                        .ok_or(Error::MissingFact {
+                            span: item.span(),
+                            fact: "generic binder IR identity",
+                        })
+                })
+                .collect::<Result<_, _>>()?,
+            locals: emitter.locals,
+            parameters,
+            result: emitter.types.lower_declared(&signature.result)?,
+            entry,
+            regions: emitter.regions,
+            source: Some(source(emitter.sources, item.span())),
+        })
+    }
 }
 
 struct BodyEmitter<'a, 'report> {
