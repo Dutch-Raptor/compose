@@ -666,13 +666,8 @@ fn register_library_declarations(
 pub(crate) struct Checker<'a> {
     ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
     implementation_members: BTreeMap<(ImplementationId, String), FunctionId>,
-    pub(crate) interface_requirements: std::collections::HashMap<
-        compose_typeinfo::TypeName,
-        (
-            Vec<TypeParameterId>,
-            Vec<(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)>,
-        ),
-    >,
+    pub(crate) interface_requirements:
+        std::collections::HashMap<compose_typeinfo::TypeName, crate::solver::InterfaceRequirement>,
     pub(crate) operator_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
     pub(crate) method_owners: BTreeMap<FunctionId, DeclaredType>,
     implementation_sources: BTreeMap<Span, ImplementationId>,
@@ -968,14 +963,14 @@ impl Checker<'_> {
         }
         self.interface_requirements.insert(
             identity.clone(),
-            (
-                parameters
+            crate::solver::InterfaceRequirement {
+                parameters: parameters
                     .iter()
                     .copied()
                     .filter(|id| *id != self_parameter)
                     .collect(),
-                interface_bounds.clone(),
-            ),
+                bounds: interface_bounds.clone(),
+            },
         );
         for method in item.methods() {
             self.collect_method(method, &parameters, &self_ty, false);

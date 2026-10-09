@@ -17,6 +17,37 @@ use compose_typeinfo::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone)]
+pub(crate) struct InterfaceRequirement {
+    pub(crate) parameters: Vec<TypeParameterId>,
+    pub(crate) bounds: Vec<DeclaredBound>,
+}
+
+pub(crate) type DeclaredBound = (
+    crate::DeclaredType,
+    crate::DeclaredType,
+    compose_typeinfo::EvidenceMode,
+);
+
+#[derive(Clone, PartialEq)]
+struct EvidenceGoal {
+    target: Ty,
+    interface: Ty,
+    mode: compose_typeinfo::EvidenceMode,
+}
+
+struct InterfaceObligation {
+    goal: EvidenceGoal,
+    origin: Origin,
+    use_site: ObligationUse,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObligationUse {
+    Proof,
+    Conversion,
+}
+
 /// A failed structural match, captured before its transaction is rolled back.
 struct Conflict {
     /// Concrete reason that rejects the whole equality.
@@ -185,23 +216,14 @@ struct IncompleteDefinition {
 /// the session that created them. Passing one to another session is API misuse
 /// and panics; ordinary source type errors produce structured diagnostics.
 pub struct TypeResolver {
-    pub(crate) interface_requirements: std::collections::HashMap<
-        compose_typeinfo::TypeName,
-        (
-            Vec<TypeParameterId>,
-            Vec<(
-                crate::DeclaredType,
-                crate::DeclaredType,
-                compose_typeinfo::EvidenceMode,
-            )>,
-        ),
-    >,
+    pub(crate) interface_requirements:
+        std::collections::HashMap<compose_typeinfo::TypeName, InterfaceRequirement>,
     application_guard: std::collections::HashSet<compose_typeinfo::TypeName>,
     instantiations: BTreeMap<ExprId, BTreeMap<TypeParameterId, Ty>>,
     interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
     implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
-    bounds: Vec<(Ty, Ty, compose_typeinfo::EvidenceMode)>,
-    interface_obligations: Vec<(Ty, Ty, compose_typeinfo::EvidenceMode, Origin, bool)>,
+    bounds: Vec<EvidenceGoal>,
+    interface_obligations: Vec<InterfaceObligation>,
     /// Transactional inference state, indexed only by body-owned variable IDs.
     variables: IdStore<TyVarId, Variable>,
     /// Types registered for later projection into the expression table.
@@ -231,8 +253,8 @@ pub struct TypeResolver {
 impl Default for TypeResolver {
     fn default() -> Self {
         Self {
-            interface_requirements: Default::default(),
-            application_guard: Default::default(),
+            interface_requirements: std::collections::HashMap::new(),
+            application_guard: std::collections::HashSet::new(),
             instantiations: BTreeMap::new(),
             interfaces: std::collections::HashSet::new(),
             implementations: Vec::new(),
@@ -262,17 +284,18 @@ impl TypeResolver {
         origin: &Origin,
     ) {
         use crate::declared::LowerDeclared;
-        let Some((parameters, bounds)) = self.interface_requirements.get(name).cloned() else {
+        let Some(requirement) = self.interface_requirements.get(name).cloned() else {
             return;
         };
         if !self.application_guard.insert(name.clone()) {
             return;
         }
-        let substitutions = parameters
+        let substitutions = requirement
+            .parameters
             .into_iter()
             .zip(arguments.iter().cloned())
             .collect();
-        for (subject, interface, mode) in bounds {
+        for (subject, interface, mode) in requirement.bounds {
             let subject = subject.lower(self, origin, &substitutions);
             let interface = interface.lower(self, origin, &substitutions);
             self.require_bound(subject, interface, mode, origin.clone());
@@ -314,7 +337,11 @@ impl TypeResolver {
         interface: Ty,
         mode: compose_typeinfo::EvidenceMode,
     ) {
-        self.bounds.push((ty, interface, mode));
+        self.bounds.push(EvidenceGoal {
+            target: ty,
+            interface,
+            mode,
+        });
     }
 
     pub(crate) fn require_bound(
@@ -324,8 +351,15 @@ impl TypeResolver {
         mode: compose_typeinfo::EvidenceMode,
         origin: Origin,
     ) {
-        self.interface_obligations
-            .push((ty, interface, mode, origin, false));
+        self.interface_obligations.push(InterfaceObligation {
+            goal: EvidenceGoal {
+                target: ty,
+                interface,
+                mode,
+            },
+            origin,
+            use_site: ObligationUse::Proof,
+        });
     }
 
     fn matches_template(
@@ -372,7 +406,7 @@ impl TypeResolver {
         actual: &Ty,
         interface: &Ty,
         mode: compose_typeinfo::EvidenceMode,
-        active: &mut Vec<(Ty, Ty, compose_typeinfo::EvidenceMode)>,
+        active: &mut Vec<EvidenceGoal>,
     ) -> Result<Witness, compose_typeinfo::EvidenceFailure> {
         if active.len() >= 64 {
             return Err(compose_typeinfo::EvidenceFailure::Exhausted);
@@ -395,7 +429,11 @@ impl TypeResolver {
                 source: WitnessSource::Bound { index },
             });
         }
-        let goal = (actual.clone(), interface.clone(), mode);
+        let goal = EvidenceGoal {
+            target: actual.clone(),
+            interface: interface.clone(),
+            mode,
+        };
         if active.contains(&goal) {
             return Err(compose_typeinfo::EvidenceFailure::Cycle);
         }
@@ -472,10 +510,10 @@ impl TypeResolver {
         interface: &Ty,
         mode: compose_typeinfo::EvidenceMode,
     ) -> Option<EvidenceParameterSlot> {
-        let index = self.bounds.iter().position(|(ty, candidate, available)| {
-            self.normalized(candidate) == *interface
-                && self.normalized(ty) == *actual
-                && (mode == compose_typeinfo::EvidenceMode::Dynamic || *available == mode)
+        let index = self.bounds.iter().position(|bound| {
+            self.normalized(&bound.interface) == *interface
+                && self.normalized(&bound.target) == *actual
+                && (mode == compose_typeinfo::EvidenceMode::Dynamic || bound.mode == mode)
         })?;
         Some(EvidenceParameterSlot::from_index(index))
     }
@@ -523,8 +561,9 @@ impl TypeResolver {
         // The instantiated signature submits the complete applied obligation.
         let actual = self.head(actual);
         let is_interface_value = matches!(&actual, Ty::App(name, _) if name == interface);
-        let has_declared_bound = self.bounds.iter().any(|(subject, applied, _)| {
-            self.head(subject) == actual && matches!(applied, Ty::App(name, _) if name == interface)
+        let has_declared_bound = self.bounds.iter().any(|bound| {
+            self.head(&bound.target) == actual
+                && matches!(&bound.interface, Ty::App(name, _) if name == interface)
         });
         let has_matching_implementation = self.implementations.iter().any(|implementation| {
                 matches!(&implementation.interface, crate::DeclaredType::App(name, _) if name == interface)
@@ -541,8 +580,9 @@ impl TypeResolver {
     ) -> bool {
         let actual = self.head(actual);
         let is_interface_value = matches!(&actual, Ty::App(name, _) if name == interface);
-        let has_declared_bound = self.bounds.iter().any(|(subject, applied, _)| {
-            self.head(subject) == actual && matches!(applied, Ty::App(name, _) if name == interface)
+        let has_declared_bound = self.bounds.iter().any(|bound| {
+            self.head(&bound.target) == actual
+                && matches!(&bound.interface, Ty::App(name, _) if name == interface)
         });
         is_interface_value || has_declared_bound
     }
@@ -560,13 +600,13 @@ impl TypeResolver {
         let mut applications: Vec<_> = self
             .bounds
             .iter()
-            .filter(|(subject, interface, available)| {
-                self.normalized(subject) == actual
-                    && matches!(interface,Ty::App(name,_) if name == identity)
+            .filter(|bound| {
+                self.normalized(&bound.target) == actual
+                    && matches!(&bound.interface,Ty::App(name,_) if name == identity)
                     && (required == compose_typeinfo::EvidenceMode::Dynamic
-                        || *available == required)
+                        || bound.mode == required)
             })
-            .map(|(_, interface, _)| self.normalized(interface))
+            .map(|bound| self.normalized(&bound.interface))
             .collect();
         for implementation in &self.implementations {
             if !matches!(&implementation.interface,crate::DeclaredType::App(name,_) if name == identity)
@@ -614,13 +654,15 @@ impl TypeResolver {
             return None;
         }
         if self.head(actual) != Ty::App(interface.clone(), args.clone()) {
-            self.interface_obligations.push((
-                actual.clone(),
-                Ty::App(interface.clone(), args.clone()),
-                compose_typeinfo::EvidenceMode::Dynamic,
+            self.interface_obligations.push(InterfaceObligation {
+                goal: EvidenceGoal {
+                    target: actual.clone(),
+                    interface: Ty::App(interface.clone(), args.clone()),
+                    mode: compose_typeinfo::EvidenceMode::Dynamic,
+                },
                 origin,
-                true,
-            ));
+                use_site: ObligationUse::Conversion,
+            });
         }
         Some(Ty::App(interface, args))
     }
@@ -1557,34 +1599,52 @@ impl TypeResolver {
         let mut coercions = BTreeMap::new();
         let mut evidence: BTreeMap<ExprId, Vec<CheckedEvidence>> = BTreeMap::new();
         let mut failed = std::collections::HashSet::new();
-        for (actual, interface, mode, origin, conversion) in &self.interface_obligations {
-            let proof = self.witness(actual, interface, *mode, &mut Vec::new());
+        for obligation in &self.interface_obligations {
+            let proof = self.witness(
+                &obligation.goal.target,
+                &obligation.goal.interface,
+                obligation.goal.mode,
+                &mut Vec::new(),
+            );
             if let Ok(witness) = proof {
                 let checked = self.checked_evidence(&witness);
                 let implementation = checked.implementation();
-                evidence.entry(origin.expression).or_default().push(checked);
-                if *conversion {
-                    let Ty::App(name, _) = self.head(interface) else {
+                evidence
+                    .entry(obligation.origin.expression)
+                    .or_default()
+                    .push(checked);
+                if obligation.use_site == ObligationUse::Conversion {
+                    let Ty::App(name, _) = self.head(&obligation.goal.interface) else {
                         unreachable!("interface application")
                     };
                     coercions.insert(
-                        origin.expression,
-                        (self.output(actual, None), name, implementation),
+                        obligation.origin.expression,
+                        (
+                            self.output(&obligation.goal.target, None),
+                            name,
+                            implementation,
+                        ),
                     );
                 }
-            } else if self.output(actual, None).unknown_paths(|_| true).is_empty()
-                && failed.insert((origin.expression, interface.to_string()))
+            } else if self
+                .output(&obligation.goal.target, None)
+                .unknown_paths(|_| true)
+                .is_empty()
+                && failed.insert((
+                    obligation.origin.expression,
+                    obligation.goal.interface.to_string(),
+                ))
             {
                 let id = self.diagnostics.next_id();
                 self.diagnostics.push(TypeDiagnostic {
                     id,
                     payload: DiagnosticPayload::MissingImplementation {
-                        actual: self.output(actual, None),
-                        interface: self.output(interface, None),
-                        concrete: *mode == compose_typeinfo::EvidenceMode::Concrete,
+                        actual: self.output(&obligation.goal.target, None),
+                        interface: self.output(&obligation.goal.interface, None),
+                        concrete: obligation.goal.mode == compose_typeinfo::EvidenceMode::Concrete,
                         failure: proof.expect_err("failed evidence"),
                     },
-                    origin: origin.clone(),
+                    origin: obligation.origin.clone(),
                     inference: None,
                     path: vec![],
                 });
