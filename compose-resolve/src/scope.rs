@@ -42,11 +42,11 @@ pub enum ScopeSource {
 }
 
 impl ScopeSource {
-    pub(crate) fn module(module: ModuleId) -> Self {
+    pub(crate) const fn module(module: ModuleId) -> Self {
         Self::ModuleRoot { module }
     }
 
-    pub(crate) fn expr(module: ModuleId, expr: ExprId) -> Self {
+    pub(crate) const fn expr(module: ModuleId, expr: ExprId) -> Self {
         Self::Expr { expr, module }
     }
 }
@@ -54,9 +54,9 @@ impl ScopeSource {
 #[derive(Debug, Clone)]
 /// Immutable resolver scope retained for semantic/editor queries.
 pub struct Scope {
-    scope_source: ScopeSource,
+    source: ScopeSource,
     id: ScopeId,
-    /// The Id of the parent scope, if any.
+    /// Identity of the parent scope, if any.
     parent: Option<ScopeId>,
     map: FxHashMap<EcoString, SymbolId>,
     kind: ScopeKind,
@@ -64,11 +64,13 @@ pub struct Scope {
 
 impl Scope {
     /// Returns this scope's stable identity.
-    pub fn id(&self) -> ScopeId {
+    #[must_use]
+    pub const fn id(&self) -> ScopeId {
         self.id
     }
     /// Returns the enclosing scope identity, or `None` for a frame root.
-    pub fn parent(&self) -> Option<ScopeId> {
+    #[must_use]
+    pub const fn parent(&self) -> Option<ScopeId> {
         self.parent
     }
     /// Iterates names bound directly in this scope.
@@ -78,7 +80,7 @@ impl Scope {
     pub(crate) fn new_flow(id: ScopeId, source: ScopeSource, parent: ScopeId) -> Self {
         Self {
             id,
-            scope_source: source,
+            source,
             parent: Some(parent),
             map: FxHashMap::default(),
             kind: ScopeKind::Flow,
@@ -92,7 +94,7 @@ impl Scope {
     ) -> Self {
         Self {
             id,
-            scope_source,
+            source: scope_source,
             parent,
             map: FxHashMap::default(),
             kind: ScopeKind::Lexical,
@@ -105,13 +107,15 @@ impl Scope {
     }
 
     /// Looks up a name bound directly in this scope.
+    #[must_use]
     pub fn get(&self, name: impl AsRef<str>) -> Option<SymbolId> {
         self.map.get(name.as_ref()).copied()
     }
 
     /// Returns the syntax/module origin of this scope.
-    pub fn source(&self) -> &ScopeSource {
-        &self.scope_source
+    #[must_use]
+    pub const fn source(&self) -> &ScopeSource {
+        &self.source
     }
 }
 
@@ -229,7 +233,7 @@ impl Frames {
             .pop()
             .expect("No scopes to exit, this is a compiler bug.");
         for scope in scopes.stack {
-            self.scopes.insert(scope.scope_source, scope);
+            self.scopes.insert(scope.source, scope);
         }
     }
 
@@ -271,7 +275,7 @@ impl Frames {
             ScopeKind::Flow,
             "Exiting flow scope, but scope kind is not flow."
         );
-        self.scopes.insert(scope.scope_source, scope);
+        self.scopes.insert(scope.source, scope);
     }
 
     pub(crate) fn enter_lexical(&mut self, scope_source: ScopeSource, scope_id: ScopeId) {
@@ -302,7 +306,7 @@ impl Frames {
             "At least one scope should always exist on the stack, this is a compiler bug."
         );
 
-        self.scopes.insert(scope.scope_source, scope);
+        self.scopes.insert(scope.source, scope);
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<SymbolId> {

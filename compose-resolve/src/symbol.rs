@@ -33,12 +33,14 @@ macro_rules! symbol_view {
 
         impl<'a> $view<'a> {
             /// The identity with this view's validated role.
-            pub fn id(self) -> $id {
+            #[must_use]
+            pub const fn id(self) -> $id {
                 $id::from_symbol(self.symbol.symbol_id)
             }
 
             /// Shared resolver metadata, borrowed for the lifetime of the table.
-            pub fn metadata(self) -> &'a Symbol {
+            #[must_use]
+            pub const fn metadata(self) -> &'a Symbol {
                 self.symbol
             }
         }
@@ -115,7 +117,7 @@ impl SymbolKey for SymbolId {
 impl SymbolKey for TypeParameterId {
     type Output<'a> = TypeParameterSymbol<'a>;
     fn symbol(self) -> SymbolId {
-        TypeParameterId::symbol(self)
+        self.symbol()
     }
 
     fn project(symbol: &Symbol) -> Option<Self::Output<'_>> {
@@ -127,7 +129,7 @@ impl SymbolKey for TypeParameterId {
 impl SymbolKey for FunctionId {
     type Output<'a> = FunctionSymbol<'a>;
     fn symbol(self) -> SymbolId {
-        FunctionId::symbol(self)
+        self.symbol()
     }
 
     fn project(symbol: &Symbol) -> Option<Self::Output<'_>> {
@@ -138,7 +140,7 @@ impl SymbolKey for FunctionId {
 impl SymbolKey for FieldId {
     type Output<'a> = FieldSymbol<'a>;
     fn symbol(self) -> SymbolId {
-        FieldId::symbol(self)
+        self.symbol()
     }
 
     fn project(symbol: &Symbol) -> Option<Self::Output<'_>> {
@@ -148,6 +150,7 @@ impl SymbolKey for FieldId {
 
 impl SymbolTable {
     /// Creates an empty symbol table.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             symbols: FxHashMap::default(),
@@ -160,24 +163,28 @@ impl SymbolTable {
     }
 
     /// Establish that a resolved symbol can be used as a type binder.
+    #[must_use]
     pub fn type_parameter_id(&self, symbol: SymbolId) -> Option<TypeParameterId> {
         let parameter = TypeParameterId::from_symbol(symbol);
         self.get(parameter).map(|_| parameter)
     }
 
     /// Establish that a resolved binding denotes a function or method.
+    #[must_use]
     pub fn function_id(&self, symbol: SymbolId) -> Option<FunctionId> {
         let function = FunctionId::from_symbol(symbol);
         self.get(function).map(|_| function)
     }
 
     /// Establish that a resolved binding denotes a class field.
+    #[must_use]
     pub fn field_id(&self, symbol: SymbolId) -> Option<FieldId> {
         let field = FieldId::from_symbol(symbol);
         self.get(field).map(|_| field)
     }
 
     /// Follow alias bindings while preserving their resolved source identity.
+    #[must_use]
     pub fn canonical(&self, mut id: SymbolId) -> SymbolId {
         // A valid alias chain is acyclic and therefore shorter than the table.
         // The bound also makes corrupted/cyclic recovery data terminate safely.
@@ -209,6 +216,12 @@ impl SymbolTable {
     }
 }
 
+impl Default for SymbolTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Debug, Clone)]
 /// Metadata for one resolved binding or declaration.
 pub struct Symbol {
@@ -232,15 +245,16 @@ pub struct Symbol {
     type_parameter: bool,
 }
 
-impl AsRef<Symbol> for Symbol {
-    fn as_ref(&self) -> &Symbol {
+impl AsRef<Self> for Symbol {
+    fn as_ref(&self) -> &Self {
         self
     }
 }
 
 impl Symbol {
     /// Creates local symbol metadata with no alias, documentation, or destination.
-    pub fn new(
+    #[must_use]
+    pub const fn new(
         name: EcoString,
         symbol_id: SymbolId,
         module_id: ModuleId,
@@ -260,26 +274,26 @@ impl Symbol {
     }
 
     /// Marks this binding as an alias of `alias_of` and returns it for chaining.
-    pub fn alias_of(&mut self, alias_of: SymbolId) -> &mut Self {
+    pub const fn alias_of(&mut self, alias_of: SymbolId) -> &mut Self {
         self.alias_of = Some(alias_of);
         self
     }
 
     /// Replaces the declaration origin and returns this symbol for chaining.
-    pub fn with_origin(&mut self, symbol_origin: SymbolOrigin) -> &mut Self {
+    pub const fn with_origin(&mut self, symbol_origin: SymbolOrigin) -> &mut Self {
         self.symbol_origin = symbol_origin;
         self
     }
 
     /// Reclassifies the symbol and clears any type-parameter role.
-    pub fn with_kind(&mut self, symbol_kind: SymbolKind) -> &mut Self {
+    pub const fn with_kind(&mut self, symbol_kind: SymbolKind) -> &mut Self {
         self.symbol_kind = symbol_kind;
         self.type_parameter = false;
         self
     }
 
     /// Mark a generic declaration, or an interface symbol also used as `Self`.
-    pub(crate) fn with_type_parameter(&mut self) -> &mut Self {
+    pub(crate) const fn with_type_parameter(&mut self) -> &mut Self {
         self.symbol_kind = SymbolKind::Type;
         self.type_parameter = true;
         self
@@ -320,13 +334,11 @@ pub enum SymbolOrigin {
 
 impl SymbolOrigin {
     /// Returns whether a closure must capture bindings with this origin.
-    pub fn should_capture(&self) -> bool {
+    #[must_use]
+    pub const fn should_capture(&self) -> bool {
         matches!(
             self,
-            SymbolOrigin::Local(_)
-                | SymbolOrigin::Capture { .. }
-                | SymbolOrigin::Param(_)
-                | SymbolOrigin::Flow(_)
+            Self::Local(_) | Self::Capture { .. } | Self::Param(_) | Self::Flow(_)
         )
     }
 }
@@ -353,29 +365,30 @@ pub enum SymbolKind {
 impl Display for SymbolKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SymbolKind::Local => write!(f, "local variable"),
-            SymbolKind::Param => write!(f, "parameter"),
-            SymbolKind::Function => write!(f, "function"),
-            SymbolKind::Field => write!(f, "field"),
-            SymbolKind::Type => write!(f, "type"),
-            SymbolKind::Module => write!(f, "module"),
-            SymbolKind::Static => write!(f, "static variable"),
+            Self::Local => write!(f, "local variable"),
+            Self::Param => write!(f, "parameter"),
+            Self::Function => write!(f, "function"),
+            Self::Field => write!(f, "field"),
+            Self::Type => write!(f, "type"),
+            Self::Module => write!(f, "module"),
+            Self::Static => write!(f, "static variable"),
         }
     }
 }
 
 impl SymbolOrigin {
     /// Returns the source expression that introduced this binding, if any.
-    pub fn expr_id(&self) -> Option<ExprId> {
+    #[must_use]
+    pub const fn expr_id(&self) -> Option<ExprId> {
         match self {
-            SymbolOrigin::Capture { capture_decl, .. } => Some(*capture_decl),
-            SymbolOrigin::Param(expr_id) => Some(*expr_id),
-            SymbolOrigin::Local(expr_id) => Some(*expr_id),
-            SymbolOrigin::Static(expr_id) => Some(*expr_id),
-            SymbolOrigin::Flow(expr_id) => Some(*expr_id),
-            SymbolOrigin::Import(expr_id) => Some(*expr_id),
-            SymbolOrigin::Glob(expr_id) => Some(*expr_id),
-            SymbolOrigin::Implicit => None,
+            Self::Capture { capture_decl, .. } => Some(*capture_decl),
+            Self::Param(expr_id)
+            | Self::Local(expr_id)
+            | Self::Static(expr_id)
+            | Self::Flow(expr_id)
+            | Self::Import(expr_id)
+            | Self::Glob(expr_id) => Some(*expr_id),
+            Self::Implicit => None,
         }
     }
 }
@@ -404,7 +417,8 @@ pub struct UnresolvedSymbol {
 
 impl UnresolvedSymbol {
     /// Records an unresolved name without constraining its eventual role.
-    pub fn new(name: EcoString, expr_id: ExprId, scope_source: ScopeSource) -> Self {
+    #[must_use]
+    pub const fn new(name: EcoString, expr_id: ExprId, scope_source: ScopeSource) -> Self {
         Self {
             name,
             expr_id,
@@ -414,7 +428,7 @@ impl UnresolvedSymbol {
     }
 
     /// Constrains recovery to a symbol of `expected_kind`.
-    pub fn with_expected_kind(&mut self, expected_kind: SymbolKind) -> &mut Self {
+    pub const fn with_expected_kind(&mut self, expected_kind: SymbolKind) -> &mut Self {
         self.expected_kind = Some(expected_kind);
         self
     }

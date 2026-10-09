@@ -710,6 +710,7 @@ impl ProgramIndex {
     /// # Panics
     ///
     /// Panics if the module graph does not enumerate parents before children.
+    #[must_use]
     pub fn link(graph: &ModuleGraph) -> Self {
         let mut index = Self {
             modules: Vec::new(),
@@ -977,6 +978,7 @@ impl ProgramIndex {
     }
 
     /// Returns whether `module` is `ancestor` or lies beneath it.
+    #[must_use]
     pub fn is_descendant(&self, mut module: ModuleId, ancestor: ModuleId) -> bool {
         loop {
             if module == ancestor {
@@ -990,11 +992,16 @@ impl ProgramIndex {
     }
 
     /// Returns whether `binding` is visible from `from`.
+    #[must_use]
     pub fn accessible(&self, from: ModuleId, binding: &ImportBinding) -> bool {
         binding.public || self.is_descendant(from, binding.home)
     }
 
     /// Resolves one member of `owner`, enforcing ambiguity and visibility rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns a path error when the member is missing, ambiguous, or private.
     pub fn member(
         &self,
         from: ModuleId,
@@ -1025,6 +1032,11 @@ impl ProgramIndex {
 
     /// Resolve a source path, checking every segment. Re-export routes therefore
     /// work through private modules without making those modules public.
+    ///
+    /// # Errors
+    ///
+    /// Returns a path error when a segment is missing, inaccessible, ambiguous,
+    /// or does not denote a module where another segment follows.
     pub fn resolve_path(
         &self,
         from: ModuleId,
@@ -1050,6 +1062,10 @@ impl ProgramIndex {
     /// Continues resolution from an already resolved declaration.
     ///
     /// Every component in `tail` requires the current target to be a module.
+    ///
+    /// # Errors
+    ///
+    /// Returns a path error when traversal cannot continue through `target`.
     pub fn resolve_from(
         &self,
         from: ModuleId,
@@ -1077,6 +1093,7 @@ impl ProgramIndex {
     }
 
     /// Returns the root-qualified diagnostic name of `declaration`.
+    #[must_use]
     pub fn qualified_name(&self, declaration: DeclarationId) -> String {
         let declaration = &self.declarations[declaration];
         if let DeclarationKind::Module(module) = declaration.kind {

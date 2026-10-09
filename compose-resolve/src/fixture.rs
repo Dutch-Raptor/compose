@@ -30,6 +30,11 @@ pub struct ResolvedFixture {
 /// satisfy the contract. Resolution still returns its partial report for explicit
 /// recovery tests. Unresolved-symbol records are materialized as `E0011`
 /// diagnostics so every failure participates in the same stage contract.
+///
+/// # Panics
+///
+/// Panics if an execution contract attempts to permit upstream recovery.
+#[must_use]
 pub fn resolve_fixture(world: &TestWorld, contract: &AnalysisContract) -> ResolvedFixture {
     assert!(
         contract.target != Stage::Run || contract.upstream.is_empty(),
@@ -54,7 +59,7 @@ pub fn resolve_fixture(world: &TestWorld, contract: &AnalysisContract) -> Resolv
     let mut resolver = NameResolver::new(&result.expression_ids, world);
     resolver.set_emit_diagnostics(false);
     let report = resolver.resolve_program(&world.graph);
-    result.errors = report.sink.errors().iter().cloned().collect();
+    result.errors = report.sink.errors().to_vec();
     for unresolved in &report.unresolved_symbols {
         if let Some(span) = result.expression_ids.get_span(unresolved.expr_id) {
             let mut diagnostic =
