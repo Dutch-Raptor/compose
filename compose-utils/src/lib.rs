@@ -26,11 +26,11 @@ use std::ops::{Deref, DerefMut};
 
 pub use trace::*;
 
-#[derive(Debug)]
 /// Copyable wrapper whose equality and hash use the address of a static value.
 ///
 /// Two equal values at distinct addresses remain distinct. This is appropriate
 /// for interned singleton descriptors, not ordinary value equality.
+#[derive(Debug)]
 pub struct Static<T: 'static>(pub &'static T);
 
 impl<T> Deref for Static<T> {

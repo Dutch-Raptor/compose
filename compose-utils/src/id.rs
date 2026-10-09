@@ -3,8 +3,7 @@
 //! Use [`crate::define_dense_id`] for identities that index owned dense storage.
 //! For opaque identities, implement [`Id`] on a role-specific wrapper and use
 //! [`IdStore`] for allocation or [`IdRegistry`] to associate semantic keys with
-//! stable IDs. Keep allocator clones out of the same identity domain because each
-//! clone continues from the same sequence position.
+//! stable IDs.
 
 use std::num::NonZeroU64;
 
@@ -49,11 +48,8 @@ impl<T: From<NonZeroU64>> Id for T {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 /// Monotonic allocator for one identifier type.
-///
-/// Cloning a store clones its current sequence position; the two stores then
-/// allocate overlapping IDs and must not be used in the same identity domain.
 pub struct IdStore<I: Id> {
     values: NonZeroU64,
     phantom: std::marker::PhantomData<I>,
@@ -71,28 +67,15 @@ impl<I: Id> IdStore<I> {
 
     /// Returns the current identifier and advances the store.
     ///
-    /// At `u64::MAX` the saturating counter can no longer advance, so subsequent
-    /// calls return the same identifier.
+    /// Panics if the identifier space is exhausted rather than returning a
+    /// previously allocated identity.
     pub fn allocate(&mut self) -> I {
         let id = self.values;
-        self.values = self.values.saturating_add(1);
+        self.values = self
+            .values
+            .checked_add(1)
+            .expect("typed identifier space exhausted");
         I::from_nonzero_u64(id)
-    }
-
-    /// Returns the current identifier and advances the store.
-    #[allow(
-        clippy::should_implement_trait,
-        reason = "retained as the established typed-ID allocator interface"
-    )]
-    pub fn next(&mut self) -> I {
-        self.allocate()
-    }
-
-    /// Returns the identifier that [`Self::allocate`] would currently allocate,
-    /// without advancing the store.
-    #[must_use]
-    pub fn current(&self) -> I {
-        I::from_nonzero_u64(self.values)
     }
 }
 

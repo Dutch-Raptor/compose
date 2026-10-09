@@ -12,7 +12,6 @@ use std::time::Instant;
 /// Global toggle to enable or disable tracing.
 pub static ENABLE_TRACE: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(false));
 
-// Per-thread indentation tracking.
 thread_local! {
     static INDENT: RefCell<usize> = const { RefCell::new(0) };
 }
@@ -30,12 +29,10 @@ pub fn with_indent<F: FnOnce(usize) -> String>(f: F) {
     });
 }
 
-/// Increase indentation (on function entry).
 fn indent_inc() {
     INDENT.with(|i| *i.borrow_mut() += 1);
 }
 
-/// Decrease indentation (on function exit).
 fn indent_dec() {
     INDENT.with(|i| *i.borrow_mut() -= 1);
 }
@@ -45,7 +42,7 @@ pub struct TraceFnGuard {
     name: &'static str,
     enabled: bool,
     start_time: Option<Instant>,
-    id: usize,
+    call_number: usize,
 }
 
 impl TraceFnGuard {
@@ -56,14 +53,14 @@ impl TraceFnGuard {
     pub fn new(name: &'static str, message: Option<&str>) -> Self {
         let enabled = ENABLE_TRACE.load(Ordering::Relaxed);
         let start_time = if enabled { Some(Instant::now()) } else { None };
-        let id = CALL_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let call_number = CALL_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
 
         if enabled {
             with_indent(|i| {
                 format!(
                     "{}[#{}]↳ Enter: {} {}",
                     "  ".repeat(i),
-                    id,
+                    call_number,
                     name,
                     message.unwrap_or("")
                 )
@@ -75,7 +72,7 @@ impl TraceFnGuard {
             name,
             enabled,
             start_time,
-            id,
+            call_number,
         }
     }
 }
@@ -90,7 +87,7 @@ impl Drop for TraceFnGuard {
                     format!(
                         "{}[#{}]↳ Exit:  {} (took {:.2?})",
                         "  ".repeat(i),
-                        self.id,
+                        self.call_number,
                         self.name,
                         duration
                     )
@@ -117,12 +114,12 @@ macro_rules! trace_fn {
 /// Logs a message at the current trace indentation when tracing is enabled.
 macro_rules! trace_log {
     ($($tt:tt)*) => {
-            if $crate::ENABLE_TRACE.load(std::sync::atomic::Ordering::Relaxed) {
-                $crate::with_indent(|i| format!(
-                    "{}      {}",
-                    "  ".repeat(i),
-                    format!($($tt)*),
-                ));
-            }
+        if $crate::ENABLE_TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+            $crate::with_indent(|i| format!(
+                "{}      {}",
+                "  ".repeat(i),
+                format!($($tt)*),
+            ));
+        }
     };
 }

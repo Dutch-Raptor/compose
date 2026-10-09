@@ -176,12 +176,12 @@ impl NameResolver<'_, '_> {
         for module in index.modules.iter().skip(1) {
             self.modules.push(crate::module::Module {
                 name: module.path.clone().into(),
-                id: self.module_ids.next(),
+                id: self.module_ids.allocate(),
             });
         }
         let mut symbols = Vec::new();
         for (position, declaration) in index.declarations.iter().enumerate() {
-            let id = self.symbol_ids.next();
+            let id = self.symbol_ids.allocate();
             let origin = if position == 0 {
                 SymbolOrigin::Implicit
             } else {
@@ -215,7 +215,7 @@ impl NameResolver<'_, '_> {
         for module in &index.modules {
             for (name, binding) in &module.bindings {
                 if binding.explicit_alias {
-                    let id = self.symbol_ids.next();
+                    let id = self.symbol_ids.allocate();
                     let target = symbols[binding.declaration.0];
                     let mut alias = Symbol::new(
                         name.clone().into(),
@@ -257,7 +257,7 @@ impl NameResolver<'_, '_> {
             self.graph_module = Some(ModuleId(position));
             self.current_module_idx = position + 1;
             self.frames.enter_frame(
-                self.scope_ids.next(),
+                self.scope_ids.allocate(),
                 ScopeSource::module(self.current_module_id()),
             );
             let body = module.body_node();
@@ -391,7 +391,7 @@ impl NameResolver<'_, '_> {
                             {
                                 *symbol
                             } else {
-                                let id = self.symbol_ids.next();
+                                let id = self.symbol_ids.allocate();
                                 let mut alias = Symbol::new(
                                     name.clone(),
                                     id,

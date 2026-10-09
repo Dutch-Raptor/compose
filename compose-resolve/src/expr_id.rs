@@ -67,7 +67,7 @@ impl ExprIdTable {
         self.span_to_expr_id
             .entry(span)
             .or_insert_with(|| {
-                let expr_id = self.id_store.next();
+                let expr_id = self.id_store.allocate();
                 self.expr_id_to_span.insert(expr_id, span);
                 expr_id
             })

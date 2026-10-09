@@ -105,7 +105,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         let mut module_ids = IdStore::new();
         let mut scope_ids = IdStore::new();
 
-        let first_module_id = module_ids.next();
+        let first_module_id = module_ids.allocate();
 
         let library = world.library();
         let global_module = Module {
@@ -115,7 +115,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
         let module = Module {
             name: "main".into(),
-            id: module_ids.next(),
+            id: module_ids.allocate(),
         };
 
         let mut instance = Self {
@@ -123,7 +123,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             expr_id_table,
             world,
             global: Scope::new_lexical(
-                scope_ids.next(),
+                scope_ids.allocate(),
                 ScopeSource::module(first_module_id),
                 None,
             ),
@@ -148,7 +148,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
         // build the global scope
         for (name, binding) in library.global.scope().bindings() {
-            let symbol_id = instance.symbol_ids.next();
+            let symbol_id = instance.symbol_ids.allocate();
             let value = binding.read();
             let mut symbol = Symbol::new(
                 name.clone(),
@@ -186,7 +186,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     /// Register a checker-provided builtin in the global namespace, returning
     /// the same resolved identity that its uses will carry.
     pub fn register_builtin(&mut self, name: &str, kind: SymbolKind) -> SymbolId {
-        let id = self.symbol_ids.next();
+        let id = self.symbol_ids.allocate();
         let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
         symbol.with_kind(kind);
         self.global.bind(name.into(), id);
@@ -196,7 +196,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
     /// Allocate a builtin's generic binder without exposing it as a global type.
     pub fn register_builtin_parameter(&mut self, name: &str) -> compose_typeinfo::TypeParameterId {
-        let id = self.symbol_ids.next();
+        let id = self.symbol_ids.allocate();
         let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
         symbol.with_type_parameter();
         self.symbol_table.insert(symbol);
@@ -222,7 +222,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
     /// Allocate a native callable member without exposing it as a global name.
     pub fn register_builtin_member(&mut self, name: &str) -> compose_typeinfo::FunctionId {
-        let id = self.symbol_ids.next();
+        let id = self.symbol_ids.allocate();
         let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
         symbol.with_kind(SymbolKind::Function);
         self.symbol_table.insert(symbol);
@@ -251,7 +251,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
         let symbol = Symbol::new(
             name.clone(),
-            self.symbol_ids.next(),
+            self.symbol_ids.allocate(),
             self.current_module_id(),
             origin,
         );
@@ -285,7 +285,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         let expr_id = self.expr_id(ident.span());
         let mut symbol = Symbol::new(
             ident.get().clone(),
-            self.symbol_ids.next(),
+            self.symbol_ids.allocate(),
             self.current_module_id(),
             SymbolOrigin::Local(expr_id),
         );
@@ -325,7 +325,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
         let symbol = Symbol::new(
             name.clone(),
-            self.symbol_ids.next(),
+            self.symbol_ids.allocate(),
             self.current_module_id(),
             SymbolOrigin::Flow(expr_id),
         );
@@ -376,7 +376,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 continue;
             }
 
-            let capture = self.symbol_ids.next();
+            let capture = self.symbol_ids.allocate();
             let expression = self.lambda_frames[index].expression;
             let scope = self.lambda_frames[index].scope;
             let symbol = Symbol::new(
@@ -453,7 +453,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .expect("Root node must be a code node");
 
         self.frames.enter_frame(
-            self.scope_ids.next(),
+            self.scope_ids.allocate(),
             ScopeSource::module(self.current_module_id()),
         );
 
@@ -546,7 +546,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     fn in_flow_guard(&mut self, source: ScopeSource) -> impl DerefMut<Target = Self> {
         let open_flow = !self.frames.in_flow();
         if open_flow {
-            self.frames.enter_flow(source, self.scope_ids.next());
+            self.frames.enter_flow(source, self.scope_ids.allocate());
         }
 
         defer(self, move |this| {
@@ -557,14 +557,14 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     fn new_flow_guard(&mut self, source: ScopeSource) -> impl DerefMut<Target = Self> {
-        self.frames.enter_flow(source, self.scope_ids.next());
+        self.frames.enter_flow(source, self.scope_ids.allocate());
         defer(self, |this| {
             this.frames.exit_flow();
         })
     }
 
     fn new_lexical_guard(&mut self, source: ScopeSource) -> impl DerefMut<Target = Self> {
-        self.frames.enter_lexical(source, self.scope_ids.next());
+        self.frames.enter_lexical(source, self.scope_ids.allocate());
         defer(self, |this| {
             this.frames.exit_lexical();
         })
@@ -876,7 +876,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     self.expr_id_table.get_expr_id(lambda.span()).unwrap(),
                 );
                 let expression = self.expr_id(lambda.span());
-                let scope = self.scope_ids.next();
+                let scope = self.scope_ids.allocate();
                 self.frames.enter_lexical(source, scope);
                 self.lambda_frames.push(LambdaFrame {
                     expression,
