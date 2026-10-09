@@ -47,37 +47,43 @@ pub struct InterfaceValue {
     pub ty: Type,
 }
 
+fn display_interface(value: &InterfaceValue, vm: &mut dyn Vm) -> SourceResult<EcoString> {
+    let Some(binding) = value.ty.scope().get("display") else {
+        return value.value.display(vm);
+    };
+    let function = binding.read().clone().cast::<Func>().at(Span::detached())?;
+    vm.call_func(
+        &function,
+        Args::new(Span::detached(), [value.value.clone()]),
+    )?
+    .cast::<EcoString>()
+    .at(Span::detached())
+}
+
+fn display_vector(value: &VecValue, vm: &mut dyn Vm) -> SourceResult<EcoString> {
+    let elements = value.heap_ref().get_unwrap(vm.heap()).to_vec();
+    let mut result = EcoString::from("[");
+    for (index, element) in elements.iter().enumerate() {
+        if index > 0 {
+            result.push_str(", ");
+        }
+        result.push_str(&element.display(vm)?);
+    }
+    result.push(']');
+    Ok(result)
+}
+
 #[scope]
 impl Value {
     #[func(runtime_only)]
     pub fn display(&self, vm: &mut dyn Vm) -> SourceResult<EcoString> {
         match self {
-            Value::Interface(value) => {
-                if let Some(binding) = value.ty.scope().get("display") {
-                    let func = binding.read().clone().cast::<Func>().at(Span::detached())?;
-                    return vm
-                        .call_func(&func, Args::new(Span::detached(), [value.value.clone()]))?
-                        .cast::<EcoString>()
-                        .at(Span::detached());
-                }
-                value.value.display(vm)
-            }
+            Value::Interface(value) => display_interface(value, vm),
             Value::Str(v) => Ok(v.0.clone()),
             Value::Int(v) => Ok(eco_format!("{v}")),
             Value::Bool(v) => Ok(eco_format!("{v}")),
             Value::Unit(_) => Ok("()".into()),
-            Value::Vec(v) => {
-                let elements = v.heap_ref().get_unwrap(vm.heap()).to_vec();
-                let mut result = EcoString::from("[");
-                for (i, element) in elements.iter().enumerate() {
-                    if i > 0 {
-                        result.push_str(", ");
-                    }
-                    result.push_str(&element.display(vm)?);
-                }
-                result.push(']');
-                Ok(result)
-            }
+            Value::Vec(value) => display_vector(value, vm),
             other => {
                 let packaged = vm.coerce_interface(other.clone(), "Display", Span::detached())?;
                 packaged.display(vm)
@@ -149,9 +155,7 @@ impl Value {
     pub fn is_box(&self) -> bool {
         matches!(self, Value::Box(_))
     }
-}
 
-impl Value {
     pub fn unit() -> Value {
         Value::Unit(UnitValue)
     }
@@ -170,20 +174,7 @@ impl Value {
     pub fn named(self, name: Spanned<EcoString>) -> Self {
         match self {
             Value::Func(v) => Value::Func(v.named(name)),
-            Value::Interface(v) => Value::Interface(v),
-
-            other @ (Value::Int(_)
-            | Value::Bool(_)
-            | Value::Unit(_)
-            | Value::Str(_)
-            | Value::Type(_)
-            | Value::Iterator(_)
-            | Value::Box(_)
-            | Value::Vec(_)
-            | Value::Range(_)
-            | Value::Map(_)
-            | Value::Module(_)) => other,
-            Value::Class(value) => Value::Class(value),
+            other => other,
         }
     }
 
@@ -313,7 +304,7 @@ impl DebugRepr for Value {
 
 impl Default for Value {
     fn default() -> Self {
-        Value::Unit(UnitValue)
+        Self::unit()
     }
 }
 

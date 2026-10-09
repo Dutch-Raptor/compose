@@ -20,6 +20,6 @@ impl<T: IntoValue> IntoValue for fn() -> T {
 
 impl<T: IntoValue> IntoValue for Option<T> {
     fn into_value(self) -> Value {
-        self.map(IntoValue::into_value).unwrap_or(Value::unit())
+        self.map(IntoValue::into_value).unwrap_or_default()
     }
 }
