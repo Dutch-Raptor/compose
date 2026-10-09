@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+compose-utils.workspace = true
 ecow = { workspace = true }
+serde.workspace = true
 
 [lints]
 workspace = true

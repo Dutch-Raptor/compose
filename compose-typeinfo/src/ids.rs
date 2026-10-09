@@ -7,6 +7,12 @@
 
 use std::num::NonZeroU64;
 
+compose_utils::define_dense_id! {
+    /// Position of a field within its class layout.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub struct FieldSlot;
+}
+
 /// A unique identifier for a resolved source symbol.
 ///
 /// This lives below both `compose-resolve` and `compose-library` so type
@@ -133,7 +139,13 @@ impl SymbolId {
 
 #[cfg(test)]
 mod tests {
-    use super::{SymbolId, TypeParameterId};
+    use super::{FieldSlot, SymbolId, TypeParameterId};
+
+    #[test]
+    fn field_slots_preserve_layout_positions() {
+        let slot = FieldSlot::from_index(2).expect("fixture slot");
+        assert_eq!(slot.index(), 2);
+    }
 
     #[test]
     fn resolved_parameter_retains_symbol_identity() {

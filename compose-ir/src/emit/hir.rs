@@ -3,9 +3,7 @@
 use super::{Input, TypeError, TypeLowerer, collect_types};
 use crate::hir;
 use crate::source_map::SourceOrigin;
-use crate::{
-    ExternalDeclarationId, FieldSlot, HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId,
-};
+use crate::{ExternalDeclarationId, HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId};
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::ast::{
     Arg, AssignOp, AstNode, BinOp, CodeBlock, Condition, Expr, FnItem, ParamKind, Pattern,
@@ -542,7 +540,7 @@ impl BodyEmitter<'_, '_> {
                 for field in literal.fields() {
                     let value = self.emit_expr(field.value())?;
                     let (_, layout) = self.field_layout(field.name().span())?;
-                    let slot = layout.slot as usize;
+                    let slot = layout.slot.index();
                     if fields.len() <= slot {
                         fields.resize(slot + 1, None);
                     }
@@ -938,8 +936,7 @@ impl BodyEmitter<'_, '_> {
         let (_, field) = self.field_layout(access.field().span())?;
         Ok(hir::Place::Field {
             receiver,
-            field: FieldSlot::from_index(field.slot as usize)
-                .expect("checked field slots fit in u32"),
+            field: field.slot,
             ty,
         })
     }

@@ -12,7 +12,7 @@ use compose_syntax::ast::{
     AstNode, ClassDecl, Expr, FnItem, ImplBlock, InterfaceDecl, ParamKind, Pattern,
 };
 use compose_syntax::{Span, SyntaxNode};
-use compose_typeinfo::{FieldId, FunctionId, TypeParameterId};
+use compose_typeinfo::{FieldId, FieldSlot, FunctionId, TypeParameterId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A structured file error. Solver errors retain constraint provenance until rendering.
@@ -144,9 +144,30 @@ pub struct ClassFieldLayout {
     /// Authored field name retained for diagnostics and textual IR.
     pub name: String,
     /// Zero-based slot within the owning [`ClassLayout`].
-    pub slot: u32,
+    pub slot: FieldSlot,
     /// Field type expressed in the owning class's generic binders.
     pub ty: DeclaredType,
+}
+
+impl ClassLayout {
+    fn from_source(class: &SourceClass) -> Self {
+        Self {
+            ty: class.ty.clone(),
+            type_parameters: class.parameters.clone(),
+            fields: class
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| ClassFieldLayout {
+                    id: field.symbol,
+                    name: field.name.clone(),
+                    slot: FieldSlot::from_index(index)
+                        .expect("one class cannot contain more than u32::MAX fields"),
+                    ty: field.ty.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl FileCheckResult {
@@ -1856,22 +1877,7 @@ impl Checker<'_> {
         let class_layouts = self
             .classes
             .values()
-            .map(|class| ClassLayout {
-                ty: class.ty.clone(),
-                type_parameters: class.parameters.clone(),
-                fields: class
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .map(|(slot, field)| ClassFieldLayout {
-                        id: field.symbol,
-                        name: field.name.clone(),
-                        slot: u32::try_from(slot)
-                            .expect("one class cannot contain more than u32::MAX fields"),
-                        ty: field.ty.clone(),
-                    })
-                    .collect(),
-            })
+            .map(ClassLayout::from_source)
             .collect();
         FileAnalysis {
             declarations: FileDeclarations {

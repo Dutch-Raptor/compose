@@ -8,7 +8,7 @@ pub mod intern;
 pub mod registry;
 /// Phase-independent type expressions and declaration schemas.
 pub mod semantic;
-pub use ids::{FieldId, FunctionId, SymbolId, TypeParameterId};
+pub use ids::{FieldId, FieldSlot, FunctionId, SymbolId, TypeParameterId};
 pub use intern::{InterfaceName, Name, TypeName};
 pub use registry::{
     DeclarationError, DeclarationErrorKind, DeclarationPath, RegisteredType, TypeInfoBuilder,

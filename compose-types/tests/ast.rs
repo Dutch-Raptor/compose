@@ -797,15 +797,16 @@ fn checks_generic_class_literals_fields_and_identity_preserving_mutation() {
         .expect("Box layout");
     assert_eq!(layout.type_parameters.len(), 1);
     assert_eq!(layout.fields[0].name, "value");
-    assert_eq!(layout.fields[0].slot, 0);
+    assert_eq!(layout.fields[0].slot.index(), 0);
     assert_eq!(layout.fields[1].name, "label");
-    assert_eq!(layout.fields[1].slot, 1);
+    assert_eq!(layout.fields[1].slot.index(), 1);
     assert_eq!(
         report
             .field_layout(layout.fields[1].id)
             .expect("field layout")
             .1
-            .slot,
+            .slot
+            .index(),
         1
     );
     assert_valid("class Node { next: Node }");

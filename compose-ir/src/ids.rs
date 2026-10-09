@@ -81,7 +81,6 @@ dense_id!(
     ImplementationId,
     "Identity of a coherent interface implementation."
 );
-dense_id!(FieldSlot, "Position of a field within its class layout.");
 dense_id!(
     EvidenceParameterSlot,
     "Position of an evidence parameter within its generic declaration."

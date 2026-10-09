@@ -471,7 +471,9 @@ dependencies = [
 name = "compose-typeinfo"
 version = "0.1.0"
 dependencies = [
+ "compose-utils",
  "ecow",
+ "serde",
 ]
 
 [[package]]
