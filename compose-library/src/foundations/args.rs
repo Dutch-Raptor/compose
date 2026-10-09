@@ -164,7 +164,7 @@ impl Args {
 
     /// Return an "unexpected argument" error if there is any remaining
     /// argument.
-    pub fn finish(self) -> SourceResult<()> {
+    pub fn finish(&self) -> SourceResult<()> {
         if let Some(arg) = self.items.first() {
             // Remaining named and positional values are both unexpected at this boundary.
             bail!(arg.value.span, "unexpected argument");

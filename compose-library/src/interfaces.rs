@@ -46,7 +46,7 @@ impl Library {
             D: crate::foundations::cast::IntoValue + From<S>,
         {
             let input: S = args.expect("value")?;
-            args.clone().finish()?;
+            args.finish()?;
             Ok(D::from(input.clone()).into_value())
         }
         fn signature<
@@ -375,7 +375,7 @@ mod tests {
             }),
             closure: |_, args| {
                 let value: Value = args.expect("value")?;
-                args.clone().finish()?;
+                args.finish()?;
                 Ok(value)
             },
         }));
@@ -497,7 +497,7 @@ static IDENTITY: LazyLock<NativeFuncData> = LazyLock::new(|| NativeFuncData {
     }),
     closure: |_, args| {
         let value: Value = args.expect("value")?;
-        args.clone().finish()?;
+        args.finish()?;
         Ok(value)
     },
 });
@@ -523,7 +523,7 @@ static BLANKET_INTO: LazyLock<NativeFuncData> = LazyLock::new(|| NativeFuncData 
     }),
     closure: |vm, args| {
         let value: Value = args.expect("self")?;
-        args.clone().finish()?;
+        args.finish()?;
         let Some(source) = vm.type_argument(CONVERSIONS.source) else {
             bail!(args.span, "missing checked source type for conversion");
         };
@@ -592,7 +592,7 @@ pub(crate) fn install_conversions(library: &mut Library) {
 fn primitive_equality(_vm: &mut dyn crate::Vm, args: &mut Args) -> crate::SourceResult<Value> {
     let left: Value = args.expect("self")?;
     let right: Value = args.expect("other")?;
-    args.clone().finish()?;
+    args.finish()?;
     let equal = match (left, right) {
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Bool(a), Value::Bool(b)) => a == b,
