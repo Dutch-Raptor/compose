@@ -3,7 +3,7 @@ use compose_library::diag::{DiagnosticPolicy, FileError, FileResult, SourceDiagn
 use compose_library::{Library, World};
 use compose_project::{ModuleGraph, Project, SourceStore};
 use compose_syntax::ast::AstNode;
-use compose_syntax::{FileId, FixDisplay, Patch, Source, Span};
+use compose_syntax::{FileId, Fix, FixDisplay, Patch, Source, Span};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -272,6 +272,66 @@ impl SourceMap {
                 None
             }
         })
+    }
+
+    fn authored_fix(&self, fix: &mut Fix) -> bool {
+        let Some(id) = fix.span.id() else {
+            return true;
+        };
+        let mut valid = true;
+        let patches = fix
+            .patches
+            .iter()
+            .filter_map(|patch| {
+                let mapped = self.authored_patch(id, patch);
+                valid &= mapped.is_some();
+                mapped
+            })
+            .collect();
+        if let Some(span) = self.authored_span(fix.span) {
+            fix.span = span;
+        } else {
+            valid = false;
+        }
+        if let FixDisplay::Inline { span } = &mut fix.display {
+            if let Some(mapped) = self.authored_span(*span) {
+                *span = mapped;
+            } else {
+                valid = false;
+            }
+        }
+        if valid {
+            fix.patches = patches;
+        } else {
+            fix.span = Span::detached();
+            fix.patches.clear();
+            fix.snippet = None;
+        }
+        valid
+    }
+
+    fn authored_patch(&self, id: FileId, patch: &Patch) -> Option<Patch> {
+        let map_range =
+            |range: std::ops::Range<usize>| self.authored_span(Span::fake(id, range))?.range();
+        match patch {
+            Patch::Insert { at, text } => map_range(*at..*at).map(|range| Patch::Insert {
+                at: range.start,
+                text: text.clone(),
+            }),
+            Patch::Replace { range, text } => {
+                map_range(range.clone()).map(|range| Patch::Replace {
+                    range,
+                    text: text.clone(),
+                })
+            }
+            Patch::Delete { range } => {
+                map_range(range.clone()).map(|range| Patch::Delete { range })
+            }
+        }
+    }
+
+    fn body_offset(&self) -> usize {
+        self.body_range.as_ref().map_or(0, |range| range.start)
     }
 }
 
@@ -701,55 +761,13 @@ impl TestWorld {
                 continue;
             };
             // Edits must fit authored text exactly; never clamp generated edits.
-            let offset = map.body_range.as_ref().map_or(0, |r| r.start);
-            let map_range = |range: std::ops::Range<usize>| {
-                map.authored_span(Span::fake(id, range))
-                    .and_then(Span::range)
-            };
-            let mut patches = Vec::new();
-            let mut valid = true;
-            for patch in &fix.patches {
-                let mapped = match patch {
-                    Patch::Insert { at, text } => map_range(*at..*at).map(|r| Patch::Insert {
-                        at: r.start,
-                        text: text.clone(),
-                    }),
-                    Patch::Replace { range, text } => {
-                        map_range(range.clone()).map(|r| Patch::Replace {
-                            range: r,
-                            text: text.clone(),
-                        })
-                    }
-                    Patch::Delete { range } => {
-                        map_range(range.clone()).map(|range| Patch::Delete { range })
-                    }
-                };
-                if let Some(mapped) = mapped {
-                    patches.push(mapped);
-                } else {
-                    valid = false;
-                }
-            }
-            if let Some(span) = map.authored_span(fix.span) {
-                fix.span = span;
-            } else {
-                valid = false;
-            }
-            if let FixDisplay::Inline { span } = &mut fix.display {
-                if let Some(mapped) = map.authored_span(*span) {
-                    *span = mapped;
-                } else {
-                    valid = false;
-                }
-            }
-            if valid {
-                fix.patches = patches.into_iter().collect();
-            } else {
-                fix.span = Span::detached();
-                fix.patches.clear();
-                fix.snippet = None;
+            if !map.authored_fix(fix) {
                 diagnostic.notes.push(
-                    format!("fix crosses generated fixture context (offset {offset})").into(),
+                    format!(
+                        "fix crosses generated fixture context (offset {})",
+                        map.body_offset()
+                    )
+                    .into(),
                 );
             }
         }
