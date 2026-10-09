@@ -3,6 +3,10 @@ use crate::{DiagnosticId, Origin, Ty, TypeResolver};
 use compose_typeinfo::TypeParameterId;
 use std::collections::BTreeMap;
 
+pub(crate) fn unreachable_leaf<T, Leaf>(_: &Leaf) -> T {
+    unreachable!("portable types cannot contain inference or error leaves")
+}
+
 /// A portable source type; invalid annotations retain their original diagnostic.
 pub type DeclaredType = compose_typeinfo::TypeExpr<std::convert::Infallible, DiagnosticId>;
 
@@ -41,7 +45,7 @@ impl LowerDeclared for DeclaredType {
                 Ty::App(name.clone(), arguments)
             }
             Self::Str => Ty::Str,
-            Self::Var(v) => match *v {},
+            Self::Var(variable) => unreachable_leaf(variable),
             Self::Fn(parameters, result) => Ty::function_with_parameters(
                 parameters
                     .iter()

@@ -409,7 +409,7 @@ impl TypeResolver {
                 continue;
             }
             let instantiate = |ty: &crate::DeclaredType| -> Ty {
-                ty.map_leaves(&mut |v| match *v {}, &mut |_| {
+                ty.map_leaves(&mut crate::declared::unreachable_leaf, &mut |_| {
                     unreachable!("validated implementation")
                 })
             };
@@ -588,7 +588,7 @@ impl TypeResolver {
             }
             let interface: Ty = implementation
                 .interface
-                .map_leaves(&mut |void| match *void {}, &mut |_| {
+                .map_leaves(&mut crate::declared::unreachable_leaf, &mut |_| {
                     unreachable!("checked declaration")
                 });
             applications.push(compose_typeinfo::coherence::substitute(

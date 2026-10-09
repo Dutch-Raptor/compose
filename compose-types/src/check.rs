@@ -237,8 +237,10 @@ impl FileCheckResult {
             let interface = interface.lower(&mut solver, &origin, &BTreeMap::new());
             solver.assume_bound(subject, interface, *mode);
         }
-        let receiver =
-            receiver.map_leaves(&mut |void| match *void {}, &mut |unknown| unknown.clone());
+        let receiver = receiver
+            .map_leaves(&mut crate::declared::unreachable_leaf, &mut |unknown| {
+                unknown.clone()
+            });
         let mut members: Vec<_> = self
             .declarations
             .declared_members
@@ -367,8 +369,14 @@ impl FileCheckResult {
                         failure: compose_typeinfo::EvidenceFailure::Missing,
                     } = &d.payload
                     {
-                        let subject = actual.map_leaves(&mut |v| match *v {}, &mut |_| d.id);
-                        let required = interface.map_leaves(&mut |v| match *v {}, &mut |_| d.id);
+                        let subject = actual.map_leaves(
+                            &mut crate::declared::unreachable_leaf,
+                            &mut |_| d.id,
+                        );
+                        let required = interface.map_leaves(
+                            &mut crate::declared::unreachable_leaf,
+                            &mut |_| d.id,
+                        );
                         if let Some((_, _, span)) = self
                             .messages
                             .ordinary_bound_sites
@@ -517,8 +525,8 @@ struct LibraryDeclarations {
 /// Convert a phase-independent library type into a checker declaration type.
 fn import_library_type(ty: &compose_typeinfo::semantic::DeclaredType) -> DeclaredType {
     ty.map_leaves(
-        &mut |variable| match *variable {},
-        &mut |error| match *error {},
+        &mut crate::declared::unreachable_leaf,
+        &mut crate::declared::unreachable_leaf,
     )
 }
 
