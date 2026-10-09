@@ -97,7 +97,7 @@ pub fn write_diagnostics(
                 help = help.with_label(diagnostic::Label::primary(id, range));
             }
 
-            term::emit(writer, &config, &world, &help)?;
+            term::emit(writer, config, &world, &help)?;
         }
     }
 
