@@ -7,16 +7,27 @@ use compose_syntax::{FileId, FixDisplay, Patch, Source, Span};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex};
 
 /// Name of the generated function that contains a body fixture.
 ///
 /// Later analysis stages may use this name to invoke the fixture. Authored code
 /// must not define an item with this reserved name.
 pub const BODY_FUNCTION: &str = "__compose_snippet";
+
+compose_utils::define_id! {
+    struct FixtureId;
+}
+
+fn fixture_boundary() -> std::io::Result<PathBuf> {
+    static IDS: compose_utils::id::AtomicIdAllocator<FixtureId> =
+        compose_utils::id::AtomicIdAllocator::new();
+    Ok(std::env::temp_dir().canonicalize()?.join(format!(
+        "compose-fixture-{}-{}",
+        std::process::id(),
+        IDS.allocate()
+    )))
+}
 
 /// Furthest production pipeline stage a fixture is expected to reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -303,6 +314,112 @@ pub struct TestWorldBuilder {
     marked: bool,
 }
 
+#[derive(Default)]
+struct FixtureFiles {
+    store: SourceStore,
+    maps: BTreeMap<FileId, SourceMap>,
+    markers: BTreeMap<(String, String), Span>,
+    fragment_errors: Vec<SourceDiagnostic>,
+}
+
+impl FixtureFiles {
+    fn add(
+        &mut self,
+        project: &Project,
+        name: &str,
+        source: FixtureSource,
+        marked: bool,
+    ) -> std::io::Result<()> {
+        let path = fixture_path(project, name)?;
+        let id = FileId::new(&path);
+        if self.maps.contains_key(&id) {
+            return Err(std::io::Error::other("duplicate normalized fixture file"));
+        }
+        let (raw, returns) = match source {
+            FixtureSource::Module(text) => (text, None),
+            FixtureSource::Body { text, returns } => (text, Some(returns)),
+        };
+        let (text, ranges) = if marked {
+            strip_markers(&raw)?
+        } else {
+            (raw, BTreeMap::new())
+        };
+        for (marker, range) in ranges {
+            self.markers
+                .insert((name.to_owned(), marker), Span::fake(id, range));
+        }
+        let authored = Source::new(id, text.clone());
+        let (generated_text, body_range) = generated_source(id, &text, returns.as_deref())?;
+        self.store.set_overlay(&path, generated_text)?;
+        let generated = self.store.load(&path)?.source;
+        let map = SourceMap {
+            authored,
+            generated,
+            body_range,
+        };
+        if map.body_range.is_some() {
+            self.fragment_errors.extend(
+                compose_syntax::parse_body(map.authored.text(), id)
+                    .errors()
+                    .into_iter()
+                    .map(|diagnostic| map.generated_diagnostic(diagnostic.into())),
+            );
+        }
+        self.maps.insert(id, map);
+        Ok(())
+    }
+}
+
+fn fixture_path(project: &Project, name: &str) -> std::io::Result<PathBuf> {
+    let relative = Path::new(name);
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(std::io::Error::other(
+            "fixture paths must be relative, without parent components",
+        ));
+    }
+    project.checked_path(&project.boundary.join(relative))
+}
+
+fn generated_source(
+    id: FileId,
+    text: &str,
+    returns: Option<&str>,
+) -> std::io::Result<(String, Option<std::ops::Range<usize>>)> {
+    let Some(returns) = returns else {
+        return Ok((text.to_owned(), None));
+    };
+    validate_return_type(id, returns)?;
+    let prefix = format!("fn {BODY_FUNCTION}() -> {returns} {{\n");
+    let range = prefix.len()..prefix.len() + text.len();
+    // The leading newline keeps a trailing line comment from consuming the wrapper.
+    Ok((
+        format!("{prefix}{text}\n}}\nfn main() {{ {BODY_FUNCTION}(); }}"),
+        Some(range),
+    ))
+}
+
+fn validate_return_type(id: FileId, returns: &str) -> std::io::Result<()> {
+    let signature = Source::new(id, format!("fn {BODY_FUNCTION}() -> {returns} {{}}"));
+    let functions = signature.module().functions().collect::<Vec<_>>();
+    let valid_return = functions
+        .first()
+        .and_then(|function| function.return_type())
+        .is_some_and(|ty| {
+            signature
+                .span_text(ty.to_untyped().span())
+                .is_some_and(|text| text.trim() == returns.trim())
+        });
+    if signature.root_node().errors().is_empty() && functions.len() == 1 && valid_return {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("invalid fixture return type"))
+    }
+}
+
 impl TestWorldBuilder {
     /// Defines the fixture entrypoint and its source context.
     ///
@@ -375,114 +492,36 @@ impl TestWorldBuilder {
         if self.files.contains_key(&entry_name) {
             return Err(std::io::Error::other("duplicate entry file"));
         }
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let boundary = std::env::temp_dir().canonicalize()?.join(format!(
-            "compose-fixture-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let boundary = fixture_boundary()?;
         let project = Project {
             boundary: boundary.clone(),
             manifest: None,
         };
-        let mut store = SourceStore::default();
-        let mut maps = BTreeMap::new();
-        let mut markers = BTreeMap::new();
-        let mut fragment_errors = Vec::new();
         let is_body = matches!(entry_source, FixtureSource::Body { .. });
-        let files = std::iter::once((entry_name.clone(), entry_source))
-            .chain(self.files.into_iter().map(|(p, t)| (p, module(t))));
+        let mut sources = FixtureFiles::default();
+        let files = std::iter::once((entry_name.clone(), entry_source)).chain(
+            self.files
+                .into_iter()
+                .map(|(path, text)| (path, module(text))),
+        );
         for (name, source) in files {
-            let relative = Path::new(&name);
-            if relative.as_os_str().is_empty()
-                || relative
-                    .components()
-                    .any(|c| !matches!(c, Component::Normal(_)))
-            {
-                return Err(std::io::Error::other(
-                    "fixture paths must be relative, without parent components",
-                ));
-            }
-            let path = project.checked_path(&boundary.join(relative))?;
-            let id = FileId::new(&path);
-            if maps.contains_key(&id) {
-                return Err(std::io::Error::other("duplicate normalized fixture file"));
-            }
-            let (raw, returns) = match source {
-                FixtureSource::Module(text) => (text, None),
-                FixtureSource::Body { text, returns } => (text, Some(returns)),
-            };
-            let (text, ranges) = if self.marked {
-                strip_markers(&raw)?
-            } else {
-                (raw, BTreeMap::new())
-            };
-            for (marker, range) in ranges {
-                markers.insert((name.clone(), marker), Span::fake(id, range));
-            }
-            let authored = Source::new(id, text.clone());
-            let (generated_text, body_range) = if let Some(returns) = returns {
-                // Validate contract syntax separately: arbitrary metadata cannot inject items.
-                let signature = Source::new(id, format!("fn {BODY_FUNCTION}() -> {returns} {{}}"));
-                let functions: Vec<_> = signature.module().functions().collect();
-                let valid_return =
-                    functions
-                        .first()
-                        .and_then(|f| f.return_type())
-                        .is_some_and(|ty| {
-                            signature
-                                .span_text(ty.to_untyped().span())
-                                .is_some_and(|text| text.trim() == returns.trim())
-                        });
-                if !signature.root_node().errors().is_empty()
-                    || functions.len() != 1
-                    || !valid_return
-                {
-                    return Err(std::io::Error::other("invalid fixture return type"));
-                }
-                let prefix = format!("fn {BODY_FUNCTION}() -> {returns} {{\n");
-                let range = prefix.len()..prefix.len() + text.len();
-                // Compose's parser treats a final line comment as extending to the
-                // newline, so the separator prevents it from consuming our wrapper.
-                (
-                    format!("{prefix}{text}\n}}\nfn main() {{ {BODY_FUNCTION}(); }}"),
-                    Some(range),
-                )
-            } else {
-                (text, None)
-            };
-            store.set_overlay(&path, generated_text)?;
-            let generated = store.load(&path)?.source;
-            let map = SourceMap {
-                authored,
-                generated,
-                body_range,
-            };
-            if map.body_range.is_some() {
-                fragment_errors.extend(
-                    compose_syntax::parse_body(map.authored.text(), id)
-                        .errors()
-                        .into_iter()
-                        .map(|d| map.generated_diagnostic(d.into())),
-                );
-            }
-            maps.insert(id, map);
+            sources.add(&project, &name, source, self.marked)?;
         }
-        let entry = project.checked_path(&boundary.join(&entry_name))?;
-        let graph = ModuleGraph::build(&project, &mut store, &entry)?;
+        let entry = fixture_path(&project, &entry_name)?;
+        let graph = ModuleGraph::build(&project, &mut sources.store, &entry)?;
         Ok(TestWorld {
             graph,
             library: self.library,
             policy: self.policy,
             boundary,
             entry,
-            maps,
-            markers,
+            maps: sources.maps,
+            markers: sources.markers,
             output: Arc::new(Mutex::new(vec![])),
             input: Arc::new(Mutex::new(Cursor::new(self.input))),
             body: is_body,
-            fragment_errors,
-            store,
+            fragment_errors: sources.fragment_errors,
+            store: sources.store,
             marked: self.marked,
         })
     }
