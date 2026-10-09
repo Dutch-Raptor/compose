@@ -56,6 +56,16 @@ enum CallableResolution {
     Unavailable(Ty),
 }
 
+struct UnificationContext<'a> {
+    expected: &'a Ty,
+    actual: &'a Ty,
+    current: OriginId,
+    expected_provenance: &'a Provenance,
+    actual_provenance: &'a Provenance,
+    establishment: Option<(OriginId, Ty)>,
+    path: Vec<TypePath>,
+}
+
 fn implementation_type(ty: &crate::DeclaredType) -> Ty {
     ty.map_leaves(&mut crate::declared::unreachable_leaf, &mut |_| {
         unreachable!("validated implementation")
@@ -1227,84 +1237,31 @@ impl TypeResolver {
                 };
                 Ok(self.bind_variable(*id, ty, inherited, current))
             }
-            (Ty::App(an, a), Ty::App(bn, b)) if an == bn && a.len() == b.len() => {
-                let mut outcome = Outcome::Satisfied;
-                for (index, (a, b)) in a.iter().zip(b).enumerate() {
-                    let step = TypePath::Argument(TypeArgumentSlot::from_index(index));
-                    let mut child = path.clone();
-                    child.push(step);
-                    if self.unify(
-                        a,
-                        b,
-                        current,
-                        expected_provenance.component(step),
-                        actual_provenance.component(step),
-                        child,
-                    )? == Outcome::Blocked
-                    {
-                        outcome = Outcome::Blocked;
-                    }
-                }
-                Ok(outcome)
-            }
-            (Ty::Fn(a, ar), Ty::Fn(b, br))
-                if a.len() == b.len()
-                    && a.iter().all(|p| {
-                        b.iter().any(|q| {
-                            p.mode == q.mode
-                                && (p.mode != compose_typeinfo::ParameterMode::OptionalNamed
-                                    || p.name == q.name)
-                        })
-                    }) =>
-            {
-                let mut outcome = Outcome::Satisfied;
-                for (index, a) in a.iter().enumerate() {
-                    let b = if a.mode == compose_typeinfo::ParameterMode::OptionalNamed {
-                        b.iter()
-                            .find(|b| b.mode == a.mode && b.name == a.name)
-                            .expect("matched named parameter")
-                    } else {
-                        &b[index]
-                    };
-                    if a.mode != b.mode {
-                        return Err(Box::new(Conflict {
-                            reason: ConflictReason::Mismatch,
-                            expected,
-                            actual,
-                            establishment,
-                            path,
-                        }));
-                    }
-                    let mut child = path.clone();
-                    let parameter_slot = FunctionParameterSlot::from_index(index);
-                    child.push(TypePath::Parameter(parameter_slot));
-                    if self.unify(
-                        &a.ty,
-                        &b.ty,
-                        current,
-                        expected_provenance.component(TypePath::Parameter(parameter_slot)),
-                        actual_provenance.component(TypePath::Parameter(parameter_slot)),
-                        child,
-                    )? == Outcome::Blocked
-                    {
-                        outcome = Outcome::Blocked;
-                    }
-                }
-                let mut child = path;
-                child.push(TypePath::Return);
-                if self.unify(
-                    ar,
-                    br,
+            (Ty::App(an, a), Ty::App(bn, b)) if an == bn && a.len() == b.len() => self
+                .unify_applications(
+                    a,
+                    b,
                     current,
-                    expected_provenance.component(TypePath::Return),
-                    actual_provenance.component(TypePath::Return),
-                    child,
-                )? == Outcome::Blocked
-                {
-                    outcome = Outcome::Blocked;
-                }
-                Ok(outcome)
-            }
+                    &expected_provenance,
+                    &actual_provenance,
+                    path,
+                ),
+            (Ty::Fn(a, ar), Ty::Fn(b, br)) if Self::function_parameters_match(a, b) => self
+                .unify_functions(
+                    a,
+                    ar,
+                    b,
+                    br,
+                    UnificationContext {
+                        expected: &expected,
+                        actual: &actual,
+                        current,
+                        expected_provenance: &expected_provenance,
+                        actual_provenance: &actual_provenance,
+                        establishment,
+                        path,
+                    },
+                ),
             (Ty::Fn(a, _), Ty::Fn(b, _)) => Err(Box::new(Conflict {
                 reason: if a.len() == b.len() {
                     ConflictReason::Mismatch
@@ -1327,6 +1284,112 @@ impl TypeResolver {
                 path,
             })),
         }
+    }
+
+    fn unify_applications(
+        &mut self,
+        expected: &[Ty],
+        actual: &[Ty],
+        current: OriginId,
+        expected_provenance: &Provenance,
+        actual_provenance: &Provenance,
+        path: Vec<TypePath>,
+    ) -> Result<Outcome, Box<Conflict>> {
+        let mut outcome = Outcome::Satisfied;
+        for (index, (expected, actual)) in expected.iter().zip(actual).enumerate() {
+            let step = TypePath::Argument(TypeArgumentSlot::from_index(index));
+            let mut child = path.clone();
+            child.push(step);
+            if self.unify(
+                expected,
+                actual,
+                current,
+                expected_provenance.component(step),
+                actual_provenance.component(step),
+                child,
+            )? == Outcome::Blocked
+            {
+                outcome = Outcome::Blocked;
+            }
+        }
+        Ok(outcome)
+    }
+
+    fn function_parameters_match(
+        expected: &[compose_typeinfo::FunctionParameter<Ty>],
+        actual: &[compose_typeinfo::FunctionParameter<Ty>],
+    ) -> bool {
+        expected.len() == actual.len()
+            && expected.iter().all(|expected| {
+                actual.iter().any(|actual| {
+                    expected.mode == actual.mode
+                        && (expected.mode != compose_typeinfo::ParameterMode::OptionalNamed
+                            || expected.name == actual.name)
+                })
+            })
+    }
+
+    fn unify_functions(
+        &mut self,
+        expected_parameters: &[compose_typeinfo::FunctionParameter<Ty>],
+        expected_result: &Ty,
+        actual_parameters: &[compose_typeinfo::FunctionParameter<Ty>],
+        actual_result: &Ty,
+        context: UnificationContext<'_>,
+    ) -> Result<Outcome, Box<Conflict>> {
+        let mut outcome = Outcome::Satisfied;
+        for (index, expected_parameter) in expected_parameters.iter().enumerate() {
+            let actual_parameter =
+                if expected_parameter.mode == compose_typeinfo::ParameterMode::OptionalNamed {
+                    actual_parameters
+                        .iter()
+                        .find(|actual| {
+                            actual.mode == expected_parameter.mode
+                                && actual.name == expected_parameter.name
+                        })
+                        .expect("matched named parameter")
+                } else {
+                    &actual_parameters[index]
+                };
+            if expected_parameter.mode != actual_parameter.mode {
+                return Err(Box::new(Conflict {
+                    reason: ConflictReason::Mismatch,
+                    expected: context.expected.clone(),
+                    actual: context.actual.clone(),
+                    establishment: context.establishment,
+                    path: context.path,
+                }));
+            }
+            let parameter_slot = FunctionParameterSlot::from_index(index);
+            let step = TypePath::Parameter(parameter_slot);
+            let mut child = context.path.clone();
+            child.push(step);
+            if self.unify(
+                &expected_parameter.ty,
+                &actual_parameter.ty,
+                context.current,
+                context.expected_provenance.component(step),
+                context.actual_provenance.component(step),
+                child,
+            )? == Outcome::Blocked
+            {
+                outcome = Outcome::Blocked;
+            }
+        }
+        let mut child = context.path;
+        child.push(TypePath::Return);
+        if self.unify(
+            expected_result,
+            actual_result,
+            context.current,
+            context.expected_provenance.component(TypePath::Return),
+            context.actual_provenance.component(TypePath::Return),
+            child,
+        )? == Outcome::Blocked
+        {
+            outcome = Outcome::Blocked;
+        }
+        Ok(outcome)
     }
 
     /// Bind a non-recursive variable, carrying ownership, facts and dependencies
