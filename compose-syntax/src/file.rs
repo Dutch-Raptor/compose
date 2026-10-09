@@ -19,6 +19,27 @@ struct FileInterner {
     to_id: HashMap<FileRef, FileId>,
 }
 
+impl FileInterner {
+    fn intern(&mut self, path: VirtualPath) -> FileId {
+        if let Some(&id) = self.to_id.get(&path) {
+            return id;
+        }
+        let (id, path) = self.register(path);
+        self.to_id.insert(path, id);
+        id
+    }
+
+    fn register(&mut self, path: VirtualPath) -> (FileId, FileRef) {
+        let number = u16::try_from(self.from_id.len() + 1)
+            .and_then(NonZeroU16::try_from)
+            .expect("out of file ids");
+        let id = FileId(number);
+        let path = Box::leak(Box::new(path));
+        self.from_id.push(path);
+        (id, path)
+    }
+}
+
 type FileRef = &'static VirtualPath;
 
 /// An absolute path in the virtual file system of a project
@@ -77,22 +98,7 @@ impl FileId {
         drop(interner);
 
         let mut interner = INTERNER.write().unwrap();
-        // Another thread can publish this path after the read lock is released.
-        // Recheck and allocate the identifier under the same exclusive lock.
-        if let Some(&id) = interner.to_id.get(&path) {
-            return id;
-        }
-
-        let num = u16::try_from(interner.from_id.len() + 1)
-            .and_then(NonZeroU16::try_from)
-            .expect("out of file ids");
-
-        let id = FileId(num);
-        let leaked = Box::leak(Box::new(path));
-
-        interner.to_id.insert(leaked, id);
-        interner.from_id.push(leaked);
-        id
+        interner.intern(path)
     }
 
     /// Create a fake file id for a virtual path.
@@ -101,14 +107,7 @@ impl FileId {
     #[track_caller]
     pub fn fake(path: impl Into<VirtualPath>) -> Self {
         let mut interner = INTERNER.write().unwrap();
-        let num = u16::try_from(interner.from_id.len() + 1)
-            .and_then(NonZeroU16::try_from)
-            .expect("out of file ids");
-
-        let id = FileId(num);
-        let leaked = Box::leak(Box::new(path.into()));
-        interner.from_id.push(leaked);
-        id
+        interner.register(path.into()).0
     }
 
     #[track_caller]
