@@ -12,6 +12,7 @@ use compose_syntax::ast::{
 use compose_syntax::{Span, SyntaxNode};
 use compose_typeinfo::{FieldId, FunctionId};
 use compose_types::{NormalizedArgument, PlaceCapability, TypingResult};
+use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use std::collections::HashMap;
 
 mod lambda;
@@ -75,7 +76,7 @@ pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
         .collect();
     let mut sources = crate::source_map::SourceMap::default();
     let mut externals = HashMap::new();
-    let mut emitted = Vec::with_capacity(functions.len());
+    let mut emitted = EcoVec::with_capacity(functions.len());
     let classes = emit_class_layouts(report, &mut type_lowerer)?;
 
     for (item, function_id) in functions {
@@ -115,7 +116,7 @@ pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
 fn emit_class_layouts(
     report: &compose_types::FileCheckResult,
     types: &mut TypeLowerer,
-) -> Result<Vec<hir::ClassLayout>, Error> {
+) -> Result<EcoVec<hir::ClassLayout>, Error> {
     report
         .declarations
         .class_layouts
@@ -138,7 +139,7 @@ fn emit_class_layouts(
                     .iter()
                     .map(|field| {
                         Ok(hir::ClassField {
-                            name: field.name.clone(),
+                            name: field.name.clone().into(),
                             ty: types.lower_declared(&field.ty)?,
                             source: None,
                         })
@@ -252,14 +253,14 @@ fn emit_function(
         externals,
         types,
         sources,
-        locals: Vec::new(),
+        locals: EcoVec::new(),
         local_ids: HashMap::new(),
-        nodes: Vec::new(),
+        nodes: EcoVec::new(),
         values: HashMap::new(),
-        regions: Vec::new(),
+        regions: EcoVec::new(),
     };
 
-    let mut parameters = Vec::new();
+    let mut parameters = EcoVec::new();
     for (syntax, declared) in item.params().children().zip(&signature.parameters) {
         let default = match syntax.kind() {
             ParamKind::Named(named) => {
@@ -296,7 +297,7 @@ fn emit_function(
             syntax.span(),
         );
         parameters.push(hir::Parameter {
-            name: declared.name.clone(),
+            name: declared.name.clone().map(Into::into),
             local,
             ty: emitter.types.lower_declared(&declared.ty)?,
             mode: lower_mode(declared.mode),
@@ -325,7 +326,7 @@ fn emit_function(
         .map(|module| module.name.as_str())
         .unwrap_or("root");
     Ok(hir::Function {
-        name: format!("{module}::{}", symbol.name),
+        name: eco_format!("{module}::{}", symbol.name),
         type_parameters: signature
             .type_parameters
             .iter()
@@ -356,11 +357,11 @@ struct BodyEmitter<'a, 'report> {
     externals: &'a mut HashMap<FunctionId, u64>,
     types: &'a mut TypeLowerer,
     sources: &'a mut crate::source_map::SourceMap,
-    locals: Vec<hir::Local>,
+    locals: EcoVec<hir::Local>,
     local_ids: HashMap<SymbolId, LocalId>,
-    nodes: Vec<hir::Node>,
+    nodes: EcoVec<hir::Node>,
     values: HashMap<ExprId, NodeId>,
-    regions: Vec<hir::Region>,
+    regions: EcoVec<hir::Region>,
 }
 
 #[derive(Clone, Copy)]
@@ -524,7 +525,7 @@ impl BodyEmitter<'_, '_> {
                         })?;
                     hir::NodeKind::Closure {
                         function,
-                        captures: vec![],
+                        captures: eco_vec![],
                     }
                 }
             }
@@ -573,7 +574,7 @@ impl BodyEmitter<'_, '_> {
                 };
                 hir::NodeKind::Intrinsic {
                     operation,
-                    arguments: vec![argument],
+                    arguments: eco_vec![argument],
                 }
             }
             Expr::Binary(binary) => {
@@ -612,7 +613,7 @@ impl BodyEmitter<'_, '_> {
                 let rhs = self.emit_expr(binary.rhs())?;
                 hir::NodeKind::Intrinsic {
                     operation,
-                    arguments: vec![lhs, rhs],
+                    arguments: eco_vec![lhs, rhs],
                 }
             }
             Expr::Conditional(conditional) => {
@@ -820,7 +821,7 @@ impl BodyEmitter<'_, '_> {
 
     fn emit_break_region(&mut self, span: Span) -> Result<RegionId, Error> {
         let region = hir::Region {
-            nodes: vec![],
+            nodes: eco_vec![],
             terminator: hir::Terminator::Break(None),
             source: Some(source(self.sources, span)),
         };
@@ -1074,7 +1075,7 @@ impl BodyEmitter<'_, '_> {
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()
-                    .map(hir::CallArgument::Variadic),
+                    .map(|values| hir::CallArgument::Variadic(values.into())),
                 NormalizedArgument::Default => Ok(hir::CallArgument::Default),
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1115,9 +1116,9 @@ impl BodyEmitter<'_, '_> {
             result,
             hir::NodeKind::Call {
                 target,
-                type_arguments,
-                arguments,
-                evidence,
+                type_arguments: type_arguments.into(),
+                arguments: arguments.into(),
+                evidence: evidence.into(),
             },
             call.span(),
         );
@@ -1128,7 +1129,7 @@ impl BodyEmitter<'_, '_> {
     fn add_local(
         &mut self,
         symbol: SymbolId,
-        name: Option<String>,
+        name: Option<EcoString>,
         ty: TypeId,
         mutable: bool,
         span: Span,
@@ -1184,7 +1185,7 @@ fn source(sources: &mut crate::source_map::SourceMap, span: Span) -> SourceId {
     sources.push(SourceOrigin {
         file: span
             .id()
-            .map(|id| id.path().0.to_string_lossy().into_owned())
+            .map(|id| id.path().0.to_string_lossy().into_owned().into())
             .unwrap_or_else(|| "<detached>".into()),
         range: span.range(),
     })

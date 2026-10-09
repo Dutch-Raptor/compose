@@ -2,6 +2,7 @@
 
 use crate::{FunctionParameter, ParameterMode, TypeId, TypeKind, TypeTable};
 use compose_typeinfo::{TypeName, TypeParameterId};
+use ecow::EcoString;
 use std::collections::HashMap;
 
 /// Failure to translate a type that violates the valid-program input contract.
@@ -41,7 +42,7 @@ impl TypeLowerer {
     pub fn register_parameters(
         &mut self,
         owner: u64,
-        parameters: impl IntoIterator<Item = (TypeParameterId, String)>,
+        parameters: impl IntoIterator<Item = (TypeParameterId, EcoString)>,
     ) -> Vec<TypeId> {
         parameters
             .into_iter()
@@ -87,8 +88,8 @@ impl TypeLowerer {
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(self.table.intern(TypeKind::Nominal {
                     declaration,
-                    name: name.to_string(),
-                    arguments,
+                    name: name.to_string().into(),
+                    arguments: arguments.into(),
                 }))
             }
             compose_types::Type::Fn(parameters, result) => {
@@ -99,14 +100,18 @@ impl TypeLowerer {
                         Ok(FunctionParameter {
                             name: (mode == ParameterMode::OptionalNamed)
                                 .then(|| parameter.name.clone())
-                                .flatten(),
+                                .flatten()
+                                .map(Into::into),
                             ty: self.lower(&parameter.ty)?,
                             mode,
                         })
                     })
                     .collect::<Result<Vec<_>, Error>>()?;
                 let result = self.lower(result)?;
-                Ok(self.table.intern(TypeKind::Function { parameters, result }))
+                Ok(self.table.intern(TypeKind::Function {
+                    parameters: parameters.into(),
+                    result,
+                }))
             }
             compose_types::Type::Unknown(_) => Err(Error::RecoveryType),
             compose_types::Type::Var(variable) => match *variable {},
@@ -139,8 +144,8 @@ impl TypeLowerer {
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(self.table.intern(TypeKind::Nominal {
                     declaration,
-                    name: name.to_string(),
-                    arguments,
+                    name: name.to_string().into(),
+                    arguments: arguments.into(),
                 }))
             }
             compose_types::DeclaredType::Fn(parameters, result) => {
@@ -151,14 +156,18 @@ impl TypeLowerer {
                         Ok(FunctionParameter {
                             name: (mode == ParameterMode::OptionalNamed)
                                 .then(|| parameter.name.clone())
-                                .flatten(),
+                                .flatten()
+                                .map(Into::into),
                             ty: self.lower_declared(&parameter.ty)?,
                             mode,
                         })
                     })
                     .collect::<Result<Vec<_>, Error>>()?;
                 let result = self.lower_declared(result)?;
-                Ok(self.table.intern(TypeKind::Function { parameters, result }))
+                Ok(self.table.intern(TypeKind::Function {
+                    parameters: parameters.into(),
+                    result,
+                }))
             }
             compose_types::DeclaredType::Unknown(_) => Err(Error::RecoveryType),
             compose_types::DeclaredType::Var(variable) => match *variable {},

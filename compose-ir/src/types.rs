@@ -1,6 +1,7 @@
 //! Interned semantic types used by both persistent IR levels.
 
 use crate::TypeId;
+use ecow::{EcoString, EcoVec};
 use serde::{Deserialize, Serialize};
 
 /// Argument-matching behavior retained after static call normalization.
@@ -18,7 +19,7 @@ pub enum ParameterMode {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FunctionParameter {
     /// Optional authored name used by diagnostics and textual IR.
-    pub name: Option<String>,
+    pub name: Option<EcoString>,
     /// Semantic type accepted by the normalized slot.
     pub ty: TypeId,
     /// Argument-matching behavior of the declared slot.
@@ -45,21 +46,21 @@ pub enum TypeKind {
         /// Stable binder position within its owning declaration.
         index: u32,
         /// Authored name used only for presentation.
-        name: String,
+        name: EcoString,
     },
     /// Nominal type applied to semantic arguments.
     Nominal {
         /// Compiler identity encoded independently of display spelling.
         declaration: u64,
         /// Human-readable declaration name.
-        name: String,
+        name: EcoString,
         /// Type arguments in declaration order.
-        arguments: Vec<TypeId>,
+        arguments: EcoVec<TypeId>,
     },
     /// Structural callable type after parameter-slot normalization.
     Function {
         /// Parameters in declared slot order.
-        parameters: Vec<FunctionParameter>,
+        parameters: EcoVec<FunctionParameter>,
         /// Result supplied by normal completion.
         result: TypeId,
     },
@@ -71,7 +72,7 @@ pub enum TypeKind {
 /// verified before use because serialization has no cross-version guarantee.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TypeTable {
-    entries: Vec<TypeKind>,
+    entries: EcoVec<TypeKind>,
 }
 
 impl TypeTable {

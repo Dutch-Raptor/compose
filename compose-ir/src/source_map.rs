@@ -1,6 +1,7 @@
 //! Source provenance attached to IR without participating in semantics.
 
 use crate::SourceId;
+use ecow::{EcoString, EcoVec};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -8,7 +9,7 @@ use std::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceOrigin {
     /// Display path of the source snapshot.
-    pub file: String,
+    pub file: EcoString,
     /// UTF-8 byte range when the item came from contiguous authored text.
     pub range: Option<Range<usize>>,
 }
@@ -19,7 +20,7 @@ pub struct SourceOrigin {
 /// them for type equality, dispatch, ownership, or control-flow decisions.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SourceMap {
-    origins: Vec<SourceOrigin>,
+    origins: EcoVec<SourceOrigin>,
 }
 
 impl SourceMap {

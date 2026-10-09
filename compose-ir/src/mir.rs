@@ -5,6 +5,7 @@ use crate::{
     BlockId, ExternalInstanceId, MirFunctionId, PlaceId, SourceId, TypeId, TypeTable, ValueId,
     VtableId,
 };
+use ecow::{EcoString, EcoVec};
 use serde::{Deserialize, Serialize};
 
 /// Concrete program after reachability-driven monomorphisation.
@@ -15,26 +16,26 @@ pub struct Program {
     /// Diagnostic provenance independent of backend layout.
     pub sources: SourceMap,
     /// Reachable function instances in stable identity order.
-    pub functions: Vec<Function>,
+    pub functions: EcoVec<Function>,
     /// Dynamic interface tables required by existential calls.
-    pub vtables: Vec<Vtable>,
+    pub vtables: EcoVec<Vtable>,
 }
 
 /// One concrete function control-flow graph.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Function {
     /// Human-readable specialized name.
-    pub name: String,
+    pub name: EcoString,
     /// Parameters in declaration-slot order.
-    pub parameters: Vec<Parameter>,
+    pub parameters: EcoVec<Parameter>,
     /// Declared concrete result type.
     pub result: TypeId,
     /// Addressable storage in stable identity order.
-    pub places: Vec<Place>,
+    pub places: EcoVec<Place>,
     /// Entry block.
     pub entry: BlockId,
     /// Basic blocks in stable identity order.
-    pub blocks: Vec<BasicBlock>,
+    pub blocks: EcoVec<BasicBlock>,
     /// Optional declaration provenance.
     pub source: Option<SourceId>,
 }
@@ -43,7 +44,7 @@ pub struct Function {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Parameter {
     /// Optional authored name retained by callable type identity where required.
-    pub name: Option<String>,
+    pub name: Option<EcoString>,
     /// Place initialized before the function body begins.
     pub place: PlaceId,
     /// Concrete type accepted by this call slot.
@@ -58,7 +59,7 @@ pub struct Parameter {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Place {
     /// Optional name used by diagnostics and printers.
-    pub name: Option<String>,
+    pub name: Option<EcoString>,
     /// Concrete semantic type stored at the place.
     pub ty: TypeId,
     /// Whether explicit stores may target this place.
@@ -80,7 +81,7 @@ pub enum PlaceKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BasicBlock {
     /// Operations evaluated in order.
-    pub operations: Vec<Operation>,
+    pub operations: EcoVec<Operation>,
     /// Required control-flow edge or function exit.
     pub terminator: Terminator,
     /// Optional provenance for the block's structured origin.
@@ -112,7 +113,7 @@ pub enum OperationKind {
     Unit,
     Bool(bool),
     Int(i64),
-    String(String),
+    String(EcoString),
     Load(PlaceId),
     Initialize {
         place: PlaceId,
@@ -124,19 +125,19 @@ pub enum OperationKind {
     },
     AllocateClass {
         ty: TypeId,
-        fields: Vec<ValueId>,
+        fields: EcoVec<ValueId>,
     },
     Intrinsic {
         operation: crate::Intrinsic,
-        arguments: Vec<ValueId>,
+        arguments: EcoVec<ValueId>,
     },
     Call {
         target: CallTarget,
-        arguments: Vec<CallArgument>,
+        arguments: EcoVec<CallArgument>,
     },
     Closure {
         function: MirFunctionId,
-        captures: Vec<ValueId>,
+        captures: EcoVec<ValueId>,
     },
 }
 
@@ -162,7 +163,7 @@ pub enum CallArgument {
     /// Explicit value for a positional or optional-named slot.
     Value(ValueId),
     /// Explicit values collected by a variadic slot, in source order.
-    Variadic(Vec<ValueId>),
+    Variadic(EcoVec<ValueId>),
     /// Omitted optional slot whose callable-owned default must run.
     Default,
 }
@@ -200,7 +201,7 @@ pub struct Vtable {
     /// Concrete payload semantic type.
     pub payload: TypeId,
     /// Function instances in interface slot order.
-    pub methods: Vec<MirFunctionId>,
+    pub methods: EcoVec<MirFunctionId>,
     /// Optional diagnostic provenance of the selected implementation.
     pub source: Option<SourceId>,
 }

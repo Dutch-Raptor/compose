@@ -62,7 +62,7 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
             signature.type_parameters.iter().map(|parameter| {
                 let name = symbols
                     .get(*parameter)
-                    .map(|symbol| symbol.metadata().name.to_string())
+                    .map(|symbol| symbol.metadata().name.clone())
                     .unwrap_or_else(|| "T".into());
                 (*parameter, name)
             }),
@@ -103,7 +103,7 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
             parameters.into_iter().map(|parameter| {
                 let name = symbols
                     .get(parameter)
-                    .map(|symbol| symbol.metadata().name.to_string())
+                    .map(|symbol| symbol.metadata().name.clone())
                     .unwrap_or_else(|| "T".into());
                 (parameter, name)
             }),
@@ -151,7 +151,7 @@ fn register_declared_parameters(
         parameters.into_iter().map(|parameter| {
             let name = symbols
                 .get(parameter)
-                .map(|symbol| symbol.metadata().name.to_string())
+                .map(|symbol| symbol.metadata().name.clone())
                 .unwrap_or_else(|| "T".into());
             (parameter, name)
         }),

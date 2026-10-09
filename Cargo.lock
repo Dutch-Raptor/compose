@@ -375,6 +375,7 @@ dependencies = [
  "compose-test-support",
  "compose-typeinfo",
  "compose-types",
+ "ecow",
  "serde",
 ]
 
@@ -593,6 +594,9 @@ name = "ecow"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef5eeffa816451f3a6a4cce9cd796e3e5ba6018638d3ce5cc7f87b73bababf60"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "either"

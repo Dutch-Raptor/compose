@@ -2,6 +2,7 @@
 
 use crate::source_map::SourceMap;
 use crate::{HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId, TypeTable};
+use ecow::{EcoString, EcoVec};
 use serde::{Deserialize, Serialize};
 
 /// A generic program whose declaration and body identities are program-local.
@@ -12,9 +13,9 @@ pub struct Program {
     /// Diagnostic provenance, independent of semantic identity.
     pub sources: SourceMap,
     /// Source class layouts indexed by their nominal declaration identity.
-    pub classes: Vec<ClassLayout>,
+    pub classes: EcoVec<ClassLayout>,
     /// Functions in stable identity order.
-    pub functions: Vec<Function>,
+    pub functions: EcoVec<Function>,
 }
 
 /// Generic logical storage layout for one source class.
@@ -23,9 +24,9 @@ pub struct ClassLayout {
     /// Nominal class type applied to its declaration binders.
     pub ty: TypeId,
     /// Declaration binders in source order.
-    pub type_parameters: Vec<TypeId>,
+    pub type_parameters: EcoVec<TypeId>,
     /// Fields in logical slot order.
-    pub fields: Vec<ClassField>,
+    pub fields: EcoVec<ClassField>,
     /// Optional declaration provenance.
     pub source: Option<SourceId>,
 }
@@ -34,7 +35,7 @@ pub struct ClassLayout {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClassField {
     /// Authored name retained for diagnostics and textual IR.
-    pub name: String,
+    pub name: EcoString,
     /// Field type expressed in the class's generic binders.
     pub ty: TypeId,
     /// Optional declaration provenance.
@@ -45,19 +46,19 @@ pub struct ClassField {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Function {
     /// Human-readable qualified name.
-    pub name: String,
+    pub name: EcoString,
     /// Generic binders in declaration order.
-    pub type_parameters: Vec<TypeId>,
+    pub type_parameters: EcoVec<TypeId>,
     /// Locals in stable identity order, including parameters and captures.
-    pub locals: Vec<Local>,
+    pub locals: EcoVec<Local>,
     /// Parameters in normalized declaration-slot order.
-    pub parameters: Vec<Parameter>,
+    pub parameters: EcoVec<Parameter>,
     /// Declared result type.
     pub result: TypeId,
     /// Function entry region.
     pub entry: RegionId,
     /// Structured regions owned exclusively by this function.
-    pub regions: Vec<Region>,
+    pub regions: EcoVec<Region>,
     /// Optional declaration provenance.
     pub source: Option<SourceId>,
 }
@@ -66,7 +67,7 @@ pub struct Function {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Parameter {
     /// Optional authored name retained by callable type identity where required.
-    pub name: Option<String>,
+    pub name: Option<EcoString>,
     /// Local initialized before the function body begins.
     pub local: LocalId,
     /// Type accepted by this call slot; variadics accept zero or more values of this type.
@@ -81,7 +82,7 @@ pub struct Parameter {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Local {
     /// Optional authored name used by diagnostics and printers.
-    pub name: Option<String>,
+    pub name: Option<EcoString>,
     /// Semantic type stored in the place.
     pub ty: TypeId,
     /// Whether the local binding may be assigned after initialization.
@@ -94,7 +95,7 @@ pub struct Local {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Region {
     /// Nodes evaluated in source-defined order.
-    pub nodes: Vec<Node>,
+    pub nodes: EcoVec<Node>,
     /// Control transfer required at the end of the region.
     pub terminator: Terminator,
     /// Optional provenance for the containing expression or block.
@@ -123,7 +124,7 @@ pub enum NodeKind {
     /// Integer literal.
     Int(i64),
     /// String literal.
-    String(String),
+    String(EcoString),
     /// Reads the current value of a place.
     Load(Place),
     /// Marks a local's initialization and yields Unit.
@@ -131,19 +132,19 @@ pub enum NodeKind {
     /// Updates a place and yields Unit.
     Store { place: Place, value: NodeId },
     /// Allocates an identity-bearing class value from fields in layout order.
-    AllocateClass { fields: Vec<NodeId> },
+    AllocateClass { fields: EcoVec<NodeId> },
     /// Applies a language-core primitive to prior values.
     Intrinsic {
         operation: crate::Intrinsic,
-        arguments: Vec<NodeId>,
+        arguments: EcoVec<NodeId>,
     },
     /// Calls a normalized target with one operand per declared slot.
     Call {
         target: CallTarget,
         /// Instantiated generic arguments in declaration-binder order.
-        type_arguments: Vec<TypeId>,
-        arguments: Vec<CallArgument>,
-        evidence: Vec<EvidencePlan>,
+        type_arguments: EcoVec<TypeId>,
+        arguments: EcoVec<CallArgument>,
+        evidence: EcoVec<EvidencePlan>,
     },
     /// Evaluates exactly one branch and yields its region result.
     If {
@@ -156,7 +157,7 @@ pub enum NodeKind {
     /// Creates a closure from a generic function and typed captured values.
     Closure {
         function: HirFunctionId,
-        captures: Vec<ClosureCapture>,
+        captures: EcoVec<ClosureCapture>,
     },
 }
 
@@ -205,7 +206,7 @@ pub enum CallArgument {
     /// Explicit value for a positional or optional-named slot.
     Value(NodeId),
     /// Explicit values collected by a variadic slot, in source order.
-    Variadic(Vec<NodeId>),
+    Variadic(EcoVec<NodeId>),
     /// Omitted optional slot whose callable-owned default must run.
     Default,
 }
@@ -216,7 +217,7 @@ pub enum EvidencePlan {
     /// Statically selected coherent implementation and its nested requirements.
     Static {
         implementation: u64,
-        arguments: Vec<EvidencePlan>,
+        arguments: EcoVec<EvidencePlan>,
     },
     /// Witness supplied by a generic declaration's bound slot.
     Parameter {

@@ -87,11 +87,11 @@ pub(super) fn emit_lambda(
         externals,
         types,
         sources,
-        locals: Vec::new(),
+        locals: EcoVec::new(),
         local_ids: HashMap::new(),
-        nodes: Vec::new(),
+        nodes: EcoVec::new(),
         values: HashMap::new(),
-        regions: Vec::new(),
+        regions: EcoVec::new(),
     };
     for capture in typing.captures.get(&expression).into_iter().flatten() {
         let name = report
@@ -99,12 +99,12 @@ pub(super) fn emit_lambda(
             .resolution
             .symbol_table
             .get(capture.binding)
-            .map(|symbol| symbol.name.to_string());
+            .map(|symbol| symbol.name.clone().into());
         let ty = emitter.types.lower(&capture.ty)?;
         emitter.add_local(capture.binding, name, ty, false, lambda.span());
     }
 
-    let mut parameters = Vec::new();
+    let mut parameters = EcoVec::new();
     for (syntax, declared) in lambda.params().children().zip(parameter_types) {
         let default = match syntax.kind() {
             ParamKind::Named(named) => {
@@ -140,7 +140,7 @@ pub(super) fn emit_lambda(
             syntax.span(),
         );
         parameters.push(hir::Parameter {
-            name: declared.name.clone(),
+            name: declared.name.clone().map(Into::into),
             local,
             ty: emitter.types.lower(&declared.ty)?,
             mode: lower_mode(declared.mode),
@@ -151,11 +151,11 @@ pub(super) fn emit_lambda(
     let entry = emitter.add_region(entry_region);
     let name = lambda.span().range().map_or_else(
         || "lambda@detached".into(),
-        |range| format!("lambda@{}..{}", range.start, range.end),
+        |range| eco_format!("lambda@{}..{}", range.start, range.end),
     );
     Ok(hir::Function {
         name,
-        type_parameters: vec![],
+        type_parameters: eco_vec![],
         locals: emitter.locals,
         parameters,
         result: emitter.types.lower(result)?,

@@ -1,6 +1,7 @@
 //! Reachability and instance identities for generic HIR to concrete MIR lowering.
 
 use crate::{HirFunctionId, TypeId};
+use ecow::EcoVec;
 use serde::{Deserialize, Serialize};
 
 /// Canonical key for one monomorphic function instance.
@@ -9,9 +10,9 @@ pub struct InstanceKey {
     /// Generic HIR function being instantiated.
     pub function: HirFunctionId,
     /// Concrete arguments in generic binder order.
-    pub types: Vec<TypeId>,
+    pub types: EcoVec<TypeId>,
     /// Canonical static evidence arguments in bound order.
-    pub evidence: Vec<EvidenceArgument>,
+    pub evidence: EcoVec<EvidenceArgument>,
 }
 
 /// Evidence identity that participates in monomorphic instance selection.
@@ -20,7 +21,7 @@ pub enum EvidenceArgument {
     /// Coherent static implementation and its nested evidence.
     Static {
         implementation: u64,
-        arguments: Vec<EvidenceArgument>,
+        arguments: EcoVec<EvidenceArgument>,
     },
     /// Existential witness keyed by its applied interface type.
     Dynamic { interface: TypeId },

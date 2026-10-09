@@ -8,6 +8,7 @@ use compose_ir::{
     TypeKind, ValueId,
 };
 use compose_typeinfo::{TypeName, TypeParameterId};
+use ecow::eco_vec;
 
 #[test]
 fn verifies_and_prints_minimal_hir() {
@@ -15,13 +16,13 @@ fn verifies_and_prints_minimal_hir() {
     let unit = program.types.intern(TypeKind::Unit);
     program.functions.push(hir::Function {
         name: "root::main".into(),
-        type_parameters: vec![],
-        locals: vec![],
-        parameters: vec![],
+        type_parameters: eco_vec![],
+        locals: eco_vec![],
+        parameters: eco_vec![],
         result: unit,
         entry: RegionId::from_index(0).unwrap(),
-        regions: vec![hir::Region {
-            nodes: vec![],
+        regions: eco_vec![hir::Region {
+            nodes: eco_vec![],
             terminator: hir::Terminator::Return(None),
             source: None,
         }],
@@ -40,12 +41,12 @@ fn rejects_foreign_hir_region_identity() {
     let unit = program.types.intern(TypeKind::Unit);
     program.functions.push(hir::Function {
         name: "broken".into(),
-        type_parameters: vec![],
-        locals: vec![],
-        parameters: vec![],
+        type_parameters: eco_vec![],
+        locals: eco_vec![],
+        parameters: eco_vec![],
         result: unit,
         entry: RegionId::from_index(1).unwrap(),
-        regions: vec![],
+        regions: eco_vec![],
         source: None,
     });
 
@@ -59,12 +60,12 @@ fn verifies_and_prints_minimal_mir() {
     let unit = program.types.intern(TypeKind::Unit);
     program.functions.push(mir::Function {
         name: "root::main".into(),
-        parameters: vec![],
+        parameters: eco_vec![],
         result: unit,
-        places: vec![],
+        places: eco_vec![],
         entry: BlockId::from_index(0).unwrap(),
-        blocks: vec![mir::BasicBlock {
-            operations: vec![],
+        blocks: eco_vec![mir::BasicBlock {
+            operations: eco_vec![],
             terminator: mir::Terminator::Return(None),
             source: None,
         }],
@@ -83,11 +84,11 @@ fn rejects_foreign_mir_block_identity() {
     let unit = program.types.intern(TypeKind::Unit);
     program.functions.push(mir::Function {
         name: "broken".into(),
-        parameters: vec![],
+        parameters: eco_vec![],
         result: unit,
-        places: vec![],
+        places: eco_vec![],
         entry: BlockId::from_index(1).unwrap(),
-        blocks: vec![],
+        blocks: eco_vec![],
         source: None,
     });
 
@@ -102,18 +103,18 @@ fn verifier_distinguishes_initialization_from_reassignment() {
     let int = hir.types.intern(TypeKind::Int);
     hir.functions.push(hir::Function {
         name: "broken".into(),
-        type_parameters: vec![],
-        locals: vec![hir::Local {
+        type_parameters: eco_vec![],
+        locals: eco_vec![hir::Local {
             name: Some("value".into()),
             ty: int,
             mutable: false,
             source: None,
         }],
-        parameters: vec![],
+        parameters: eco_vec![],
         result: unit,
         entry: RegionId::from_index(0).unwrap(),
-        regions: vec![hir::Region {
-            nodes: vec![
+        regions: eco_vec![hir::Region {
+            nodes: eco_vec![
                 hir::Node {
                     ty: int,
                     kind: hir::NodeKind::Int(1),
@@ -145,17 +146,17 @@ fn verifier_distinguishes_initialization_from_reassignment() {
     let int = mir.types.intern(TypeKind::Int);
     mir.functions.push(mir::Function {
         name: "broken".into(),
-        parameters: vec![],
+        parameters: eco_vec![],
         result: unit,
-        places: vec![mir::Place {
+        places: eco_vec![mir::Place {
             name: Some("value".into()),
             ty: int,
             mutable: false,
             kind: mir::PlaceKind::Local,
         }],
         entry: BlockId::from_index(0).unwrap(),
-        blocks: vec![mir::BasicBlock {
-            operations: vec![
+        blocks: eco_vec![mir::BasicBlock {
+            operations: eco_vec![
                 mir::Operation {
                     ty: int,
                     kind: mir::OperationKind::Int(1),
@@ -192,13 +193,13 @@ fn rejects_hir_nodes_whose_declared_type_disagrees_with_their_semantics() {
     let int = program.types.intern(TypeKind::Int);
     program.functions.push(hir::Function {
         name: "broken".into(),
-        type_parameters: vec![],
-        locals: vec![],
-        parameters: vec![],
+        type_parameters: eco_vec![],
+        locals: eco_vec![],
+        parameters: eco_vec![],
         result: unit,
         entry: RegionId::from_index(0).unwrap(),
-        regions: vec![hir::Region {
-            nodes: vec![hir::Node {
+        regions: eco_vec![hir::Region {
+            nodes: eco_vec![hir::Node {
                 ty: int,
                 kind: hir::NodeKind::Bool(true),
                 source: None,
@@ -220,13 +221,13 @@ fn rejects_mir_values_used_across_control_flow_edges() {
     let boolean = program.types.intern(TypeKind::Bool);
     program.functions.push(mir::Function {
         name: "broken".into(),
-        parameters: vec![],
+        parameters: eco_vec![],
         result: unit,
-        places: vec![],
+        places: eco_vec![],
         entry: BlockId::from_index(0).unwrap(),
-        blocks: vec![
+        blocks: eco_vec![
             mir::BasicBlock {
-                operations: vec![mir::Operation {
+                operations: eco_vec![mir::Operation {
                     ty: boolean,
                     kind: mir::OperationKind::Bool(true),
                     impact: mir::Impact::Pure,
@@ -236,7 +237,7 @@ fn rejects_mir_values_used_across_control_flow_edges() {
                 source: None,
             },
             mir::BasicBlock {
-                operations: vec![],
+                operations: eco_vec![],
                 terminator: mir::Terminator::Branch {
                     condition: ValueId::from_index(0).unwrap(),
                     then_block: BlockId::from_index(2).unwrap(),
@@ -245,7 +246,7 @@ fn rejects_mir_values_used_across_control_flow_edges() {
                 source: None,
             },
             mir::BasicBlock {
-                operations: vec![],
+                operations: eco_vec![],
                 terminator: mir::Terminator::Return(None),
                 source: None,
             },
@@ -263,7 +264,7 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
     let unit = program.types.intern(TypeKind::Unit);
     let int = program.types.intern(TypeKind::Int);
     let signature = program.types.intern(TypeKind::Function {
-        parameters: vec![
+        parameters: eco_vec![
             FunctionParameter {
                 name: None,
                 ty: int,
@@ -284,8 +285,8 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
     });
     program.functions.push(hir::Function {
         name: "callee".into(),
-        type_parameters: vec![],
-        locals: vec![
+        type_parameters: eco_vec![],
+        locals: eco_vec![
             hir::Local {
                 name: Some("first".into()),
                 ty: int,
@@ -305,7 +306,7 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
                 source: None,
             },
         ],
-        parameters: vec![
+        parameters: eco_vec![
             hir::Parameter {
                 name: Some("first".into()),
                 local: LocalId::from_index(0).unwrap(),
@@ -330,14 +331,14 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
         ],
         result: unit,
         entry: RegionId::from_index(0).unwrap(),
-        regions: vec![
+        regions: eco_vec![
             hir::Region {
-                nodes: vec![],
+                nodes: eco_vec![],
                 terminator: hir::Terminator::Return(None),
                 source: None,
             },
             hir::Region {
-                nodes: vec![hir::Node {
+                nodes: eco_vec![hir::Node {
                     ty: int,
                     kind: hir::NodeKind::Int(4),
                     source: None,
@@ -350,18 +351,18 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
     });
     program.functions.push(hir::Function {
         name: "caller".into(),
-        type_parameters: vec![],
-        locals: vec![],
-        parameters: vec![],
+        type_parameters: eco_vec![],
+        locals: eco_vec![],
+        parameters: eco_vec![],
         result: unit,
         entry: RegionId::from_index(0).unwrap(),
-        regions: vec![hir::Region {
-            nodes: vec![
+        regions: eco_vec![hir::Region {
+            nodes: eco_vec![
                 hir::Node {
                     ty: signature,
                     kind: hir::NodeKind::Closure {
                         function: HirFunctionId::from_index(0).unwrap(),
-                        captures: vec![],
+                        captures: eco_vec![],
                     },
                     source: None,
                 },
@@ -379,13 +380,13 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
                     ty: unit,
                     kind: hir::NodeKind::Call {
                         target: hir::CallTarget::Indirect(NodeId::from_index(0).unwrap()),
-                        type_arguments: vec![],
-                        arguments: vec![
+                        type_arguments: eco_vec![],
+                        arguments: eco_vec![
                             hir::CallArgument::Value(NodeId::from_index(1).unwrap()),
-                            hir::CallArgument::Variadic(vec![NodeId::from_index(2).unwrap()]),
+                            hir::CallArgument::Variadic(eco_vec![NodeId::from_index(2).unwrap()]),
                             hir::CallArgument::Default,
                         ],
-                        evidence: vec![],
+                        evidence: eco_vec![],
                     },
                     source: None,
                 },
@@ -622,7 +623,7 @@ fn verifier_rejects_field_types_that_disagree_with_their_class_layout() {
         .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
     let mut program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
     let boolean = program.types.intern(TypeKind::Bool);
-    program.classes[0].fields[0].ty = boolean;
+    program.classes.make_mut()[0].fields.make_mut()[0].ty = boolean;
 
     let error = verify_hir(&program).unwrap_err();
     assert!(error.message.contains("allocation field"), "{error}");
@@ -656,13 +657,13 @@ fn verifier_rejects_intrinsics_with_the_wrong_operand_type() {
     let int = program.types.intern(TypeKind::Int);
     program.functions.push(hir::Function {
         name: "broken".into(),
-        type_parameters: vec![],
-        locals: vec![],
-        parameters: vec![],
+        type_parameters: eco_vec![],
+        locals: eco_vec![],
+        parameters: eco_vec![],
         result: unit,
         entry: RegionId::from_index(0).unwrap(),
-        regions: vec![hir::Region {
-            nodes: vec![
+        regions: eco_vec![hir::Region {
+            nodes: eco_vec![
                 hir::Node {
                     ty: boolean,
                     kind: hir::NodeKind::Bool(true),
@@ -672,7 +673,7 @@ fn verifier_rejects_intrinsics_with_the_wrong_operand_type() {
                     ty: int,
                     kind: hir::NodeKind::Intrinsic {
                         operation: compose_ir::Intrinsic::IntNeg,
-                        arguments: vec![NodeId::from_index(0).unwrap()],
+                        arguments: eco_vec![NodeId::from_index(0).unwrap()],
                     },
                     source: None,
                 },
