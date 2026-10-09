@@ -64,6 +64,14 @@ struct AssociatedOwner {
     qualifier: Option<crate::DeclaredType>,
 }
 
+struct EnclosingBodyContext {
+    result: Option<Ty>,
+    inferred_result: bool,
+    unreachable: bool,
+    result_requirement: Option<TypeRequirement>,
+    loop_depth: usize,
+}
+
 compose_utils::define_scoped_id! {
     struct MemberObligationId;
 }
@@ -1309,8 +1317,25 @@ impl<'a, 'b> Body<'a, 'b> {
 
     fn lambda(&mut self, lambda: Lambda<'_>, expected: Option<&Ty>) -> Completion {
         let owner = self.file.origin(lambda.span(), OriginKind::Definition);
-        let mut parameters = Vec::new();
+        self.bind_lambda_captures(lambda);
+        let parameters = self.lambda_parameters(lambda, &owner);
+        self.check_lambda_defaults(lambda, &parameters);
+        self.bind_lambda_parameters(lambda, &parameters);
 
+        let result = self.solver.fresh(owner.clone());
+        let function = Ty::function_with_parameters(parameters, result.clone());
+        if let Some(expected) = expected {
+            self.solver.compatible(
+                expected,
+                &function,
+                self.file.origin(lambda.span(), OriginKind::Annotation),
+            );
+        }
+        self.check_lambda_body(lambda, &result, &owner, expected.is_none());
+        Completion::Value(function)
+    }
+
+    fn bind_lambda_captures(&mut self, lambda: Lambda<'_>) {
         let captures = self
             .file
             .resolution
@@ -1346,7 +1371,14 @@ impl<'a, 'b> Body<'a, 'b> {
                 },
             );
         }
+    }
 
+    fn lambda_parameters(
+        &mut self,
+        lambda: Lambda<'_>,
+        owner: &Origin,
+    ) -> Vec<compose_typeinfo::FunctionParameter<Ty>> {
+        let mut parameters = Vec::new();
         for param in lambda.params().children() {
             let parameter_ty = if param.is_ref() {
                 self.error(param.span(), "reference parameters are not supported")
@@ -1377,18 +1409,25 @@ impl<'a, 'b> Body<'a, 'b> {
                     name.expect("named"),
                     parameter_ty,
                 ),
-                _ if param.is_variadic() => {
+                ParamKind::Pos(_) if param.is_variadic() => {
                     compose_typeinfo::FunctionParameter::variadic(name, parameter_ty)
                 }
-                _ => compose_typeinfo::FunctionParameter::new(name, parameter_ty),
+                ParamKind::Pos(_) => compose_typeinfo::FunctionParameter::new(name, parameter_ty),
             });
         }
-
         if let Err(message) = compose_typeinfo::semantic::validate_parameters(&parameters) {
             self.file.error(lambda.params().span(), message);
         }
+        parameters
+    }
+
+    fn check_lambda_defaults(
+        &mut self,
+        lambda: Lambda<'_>,
+        parameters: &[compose_typeinfo::FunctionParameter<Ty>],
+    ) {
         // Defaults are checked before introducing any parameter bindings.
-        for (param, parameter) in lambda.params().children().zip(&parameters) {
+        for (param, parameter) in lambda.params().children().zip(parameters) {
             if let ParamKind::Named(named) = param.kind() {
                 let value = self.expr_expected(named.expr(), Some(&parameter.ty));
                 if let Some(actual) = value.type_for_check() {
@@ -1401,58 +1440,68 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
         }
-        for (param, parameter) in lambda.params().children().zip(&parameters) {
+    }
+
+    fn bind_lambda_parameters(
+        &mut self,
+        lambda: Lambda<'_>,
+        parameters: &[compose_typeinfo::FunctionParameter<Ty>],
+    ) {
+        for (param, parameter) in lambda.params().children().zip(parameters) {
             if let Some(name) = param.name() {
                 let ty = if param.is_variadic() {
-                    self.file
-                        .vector
-                        .clone()
-                        .map(|vector| Ty::App(vector, vec![parameter.ty.clone()]))
-                        .unwrap_or_else(|| {
-                            self.error(param.span(), "variadic binding requires Vec")
-                        })
+                    self.file.vector.clone().map_or_else(
+                        || self.error(param.span(), "variadic binding requires Vec"),
+                        |vector| Ty::App(vector, vec![parameter.ty.clone()]),
+                    )
                 } else {
                     parameter.ty.clone()
                 };
                 self.bind(name, Completion::Value(ty), param.is_mut());
             }
         }
+    }
 
-        let result = self.solver.fresh(owner.clone());
-        let function = Ty::function_with_parameters(parameters, result.clone());
-        if let Some(expected) = expected {
-            self.solver.compatible(
-                expected,
-                &function,
-                self.file.origin(lambda.span(), OriginKind::Annotation),
-            );
-        }
-
-        let outer_result = self.result.replace(result.clone());
-        let outer_inferred = std::mem::replace(&mut self.inferred_result, expected.is_none());
-        let outer_unreachable = std::mem::replace(&mut self.unreachable, false);
-        let outer_requirement = self.result_requirement.take();
-        let outer_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
-        let completion = self.block_with_expected(lambda.to_untyped(), Some(&result));
+    fn check_lambda_body(
+        &mut self,
+        lambda: Lambda<'_>,
+        result: &Ty,
+        owner: &Origin,
+        inferred_result: bool,
+    ) {
+        let enclosing = self.enter_nested_body(result.clone(), inferred_result);
+        let completion = self.block_with_expected(lambda.to_untyped(), Some(result));
         if completion.completes_normally()
             && let Some(actual) = completion.type_for_check()
         {
             self.solver.compatible(
-                &result,
+                result,
                 actual,
                 self.return_origin(result_expression(lambda.to_untyped()), lambda.span()),
             );
         }
-        if !completion.completes_normally() && matches!(self.solver.head(&result), Ty::Var(_)) {
-            self.solver.equal(&result, &Ty::Never, owner.clone());
+        if !completion.completes_normally() && matches!(self.solver.head(result), Ty::Var(_)) {
+            self.solver.equal(result, &Ty::Never, owner.clone());
         }
-        self.inferred_result = outer_inferred;
-        self.unreachable = outer_unreachable;
-        self.result = outer_result;
-        self.result_requirement = outer_requirement;
-        self.loop_depth = outer_loop_depth;
+        self.restore_enclosing_body(enclosing);
+    }
 
-        Completion::Value(function)
+    fn enter_nested_body(&mut self, result: Ty, inferred_result: bool) -> EnclosingBodyContext {
+        EnclosingBodyContext {
+            result: self.result.replace(result),
+            inferred_result: std::mem::replace(&mut self.inferred_result, inferred_result),
+            unreachable: std::mem::replace(&mut self.unreachable, false),
+            result_requirement: self.result_requirement.take(),
+            loop_depth: std::mem::replace(&mut self.loop_depth, 0),
+        }
+    }
+
+    fn restore_enclosing_body(&mut self, enclosing: EnclosingBodyContext) {
+        self.result = enclosing.result;
+        self.inferred_result = enclosing.inferred_result;
+        self.unreachable = enclosing.unreachable;
+        self.result_requirement = enclosing.result_requirement;
+        self.loop_depth = enclosing.loop_depth;
     }
 
     /// Check an expression and record its completion under its syntax identity.
