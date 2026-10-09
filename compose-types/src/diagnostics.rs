@@ -1,6 +1,6 @@
 //! Body-owned diagnostic storage and presentation adaptation.
 
-use crate::storage::{IdStore, SessionId};
+use crate::storage::IdStore;
 use crate::{DiagnosticId, DiagnosticPayload, OriginKind, Type, TypeDiagnostic};
 use compose_library::SourceDiagnostic;
 use compose_resolve::symbol::SymbolTable;
@@ -25,9 +25,9 @@ pub struct Diagnostics {
 }
 
 impl Diagnostics {
-    pub(crate) const fn new(session: SessionId) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            entries: IdStore::new(session),
+            entries: IdStore::new(),
         }
     }
 

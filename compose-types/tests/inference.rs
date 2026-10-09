@@ -662,7 +662,7 @@ fn reversing_an_alias_equality_does_not_change_diagnostic_evidence() {
 }
 
 #[test]
-#[should_panic(expected = "different body")]
+#[should_panic(expected = "different store")]
 fn inference_variables_cannot_silently_cross_body_boundaries() {
     let mut first = TypeResolver::new();
     let foreign = first.fresh(origin(1));
@@ -777,7 +777,7 @@ fn unknown_causes_index_their_diagnostic_collection_directly() {
 }
 
 #[test]
-#[should_panic(expected = "different body")]
+#[should_panic(expected = "different store")]
 fn diagnostic_ids_cannot_silently_cross_body_boundaries() {
     let result = || {
         let mut body = TypeResolver::new();

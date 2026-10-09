@@ -5,7 +5,7 @@
 //! Finalization removes all live inference variables from returned types.
 
 use crate::model::SignatureValidity;
-use crate::storage::{IdStore, OriginId, SessionId};
+use crate::storage::{IdStore, OriginId};
 use crate::{
     Argument, Branch, Completion, DiagnosticId, DiagnosticPayload, Diagnostics, InferenceEvidence,
     Origin, OriginKind, Outcome, Signature, Ty, TyVarId, Type, TypeDiagnostic, TypePath, Unknown,
@@ -227,7 +227,6 @@ pub struct TypeResolver {
 
 impl Default for TypeResolver {
     fn default() -> Self {
-        let session = SessionId::default();
         Self {
             interface_requirements: Default::default(),
             application_guard: Default::default(),
@@ -236,9 +235,9 @@ impl Default for TypeResolver {
             implementations: Vec::new(),
             bounds: Vec::new(),
             interface_obligations: Vec::new(),
-            variables: IdStore::new(session),
-            origins: IdStore::new(session),
-            diagnostics: Diagnostics::new(session),
+            variables: IdStore::new(),
+            origins: IdStore::new(),
+            diagnostics: Diagnostics::new(),
             expressions: BTreeMap::new(),
             unknowns: BTreeMap::new(),
             bindings: BTreeMap::new(),

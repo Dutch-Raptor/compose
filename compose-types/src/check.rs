@@ -1,5 +1,5 @@
 //! File orchestration, declaration collection and diagnostic ownership.
-use crate::storage::{IdStore, SessionId};
+use crate::storage::IdStore;
 use crate::{
     DeclaredSignature, DeclaredType, DiagnosticId, Origin, OriginKind, TypeDiagnostic, TypingResult,
 };
@@ -729,7 +729,7 @@ impl Checker<'_> {
             signatures: library.signatures,
             members: BTreeMap::new(),
             member_types: BTreeMap::new(),
-            errors: IdStore::new(SessionId::default()),
+            errors: IdStore::new(),
             roots: BTreeMap::new(),
             warnings,
         }

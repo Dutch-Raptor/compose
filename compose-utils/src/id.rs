@@ -6,6 +6,7 @@
 //! allocation, or [`IdRegistry`] to associate semantic keys with stable IDs.
 
 use std::num::NonZeroU64;
+use std::ops::{Index, IndexMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Defines a role-specific identifier backed by a zero-based `u32` index.
@@ -32,6 +33,33 @@ macro_rules! define_dense_id {
             #[must_use]
             $visibility const fn index(self) -> usize {
                 self.0 as usize
+            }
+        }
+    };
+}
+
+/// Defines an opaque identity for values in a [`ScopedIdStore`].
+///
+/// The generated identity records its owning store's domain as well as its
+/// dense position. It can only be constructed through the store interface.
+#[macro_export]
+macro_rules! define_scoped_id {
+    ($(#[$meta:meta])* $visibility:vis struct $name:ident;) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        $visibility struct $name {
+            domain: $crate::id::IdDomain,
+            offset: usize,
+        }
+
+        impl $crate::id::ScopedId for $name {
+            fn from_offset(domain: $crate::id::IdDomain, offset: usize) -> Self {
+                Self { domain, offset }
+            }
+
+            fn offset(self, domain: $crate::id::IdDomain) -> usize {
+                assert_eq!(self.domain, domain, "ID belongs to a different store");
+                self.offset
             }
         }
     };
@@ -135,6 +163,113 @@ impl<I: Id> Default for AtomicIdAllocator<I> {
     }
 }
 
+/// Private identity domain of one scoped dense store.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IdDomain(NonZeroU64);
+
+impl From<NonZeroU64> for IdDomain {
+    fn from(value: NonZeroU64) -> Self {
+        Self(value)
+    }
+}
+
+impl IdDomain {
+    fn fresh() -> Self {
+        static DOMAINS: AtomicIdAllocator<IdDomain> = AtomicIdAllocator::new();
+        DOMAINS.allocate()
+    }
+}
+
+/// Internal contract implemented by IDs created with [`crate::define_scoped_id`].
+#[doc(hidden)]
+pub trait ScopedId: Copy {
+    /// Creates an identity in `domain` for one dense storage offset.
+    fn from_offset(domain: IdDomain, offset: usize) -> Self;
+
+    /// Returns the offset after verifying that this identity belongs to `domain`.
+    fn offset(self, domain: IdDomain) -> usize;
+}
+
+/// Append-only dense storage indexed by a role-specific, store-qualified identity.
+///
+/// Cloning a store preserves its identity domain so transactional snapshots can
+/// continue to use identities allocated before the snapshot.
+#[derive(Clone, Debug)]
+pub struct ScopedIdStore<I, T> {
+    domain: IdDomain,
+    values: Vec<T>,
+    id: std::marker::PhantomData<I>,
+}
+
+impl<I: ScopedId, T> ScopedIdStore<I, T> {
+    /// Creates an empty store with a fresh identity domain.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            domain: IdDomain::fresh(),
+            values: Vec::new(),
+            id: std::marker::PhantomData,
+        }
+    }
+
+    /// Returns the identity that the next insertion will receive.
+    ///
+    /// The identity is not valid for lookup until a value is inserted.
+    #[must_use]
+    pub fn next_id(&self) -> I {
+        I::from_offset(self.domain, self.values.len())
+    }
+
+    /// Appends `value` and returns its identity.
+    pub fn push(&mut self, value: T) -> I {
+        let id = self.next_id();
+        self.values.push(value);
+        id
+    }
+
+    /// Iterates over identities and stored values in insertion order.
+    pub fn iter(&self) -> impl Iterator<Item = (I, &T)> {
+        self.values
+            .iter()
+            .enumerate()
+            .map(|(offset, value)| (I::from_offset(self.domain, offset), value))
+    }
+
+    /// Returns stored values in insertion order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[T] {
+        &self.values
+    }
+
+    /// Verifies that `id` belongs to this store.
+    ///
+    /// This also verifies that the identity currently names an inserted value.
+    pub fn validate(&self, id: I) {
+        let _ = &self[id];
+    }
+}
+
+impl<I: ScopedId, T> Default for ScopedIdStore<I, T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<I: ScopedId, T> Index<I> for ScopedIdStore<I, T> {
+    type Output = T;
+
+    fn index(&self, id: I) -> &Self::Output {
+        &self.values[id.offset(self.domain)]
+    }
+}
+
+impl<I: ScopedId, T> IndexMut<I> for ScopedIdStore<I, T> {
+    fn index_mut(&mut self, id: I) -> &mut Self::Output {
+        &mut self.values[id.offset(self.domain)]
+    }
+}
+
 /// Stable association between semantic keys and allocated typed identifiers.
 ///
 /// Repeatedly interning an equal key returns the same identifier. New keys
@@ -184,11 +319,15 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{AtomicIdAllocator, IdRegistry};
+    use super::{AtomicIdAllocator, IdRegistry, ScopedIdStore};
     use std::num::NonZeroU64;
 
     crate::define_dense_id! {
         struct DenseTestId;
+    }
+
+    crate::define_scoped_id! {
+        struct ScopedTestId;
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,5 +364,15 @@ mod tests {
 
         assert_eq!(id.index(), 12);
         assert!(DenseTestId::from_index(u32::MAX as usize + 1).is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "ID belongs to a different store")]
+    fn scoped_ids_reject_a_different_store() {
+        let mut first = ScopedIdStore::<ScopedTestId, _>::new();
+        let second = ScopedIdStore::<ScopedTestId, i32>::new();
+        let id = first.push(1);
+
+        let _ = second[id];
     }
 }
