@@ -8,11 +8,13 @@ use compose_syntax::ast::{
     AstNode, ClassDecl, FnItem, ImportPath, InterfaceDecl, ModuleDecl, UseDecl,
 };
 use compose_syntax::{Span, SyntaxKind, SyntaxNode};
+use compose_utils::id::ScopedIdStore;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-/// Index into [`ProgramIndex::declarations`].
-pub struct DeclarationId(pub usize);
+compose_utils::define_scoped_id! {
+    /// Identity of a declaration in one linked [`ProgramIndex`].
+    pub struct DeclarationId;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Namespace role and downstream semantic kind of a declaration.
@@ -145,8 +147,28 @@ impl ProgramResolution {
                         .and_then(|span| self.alias_symbols.get(&span))
                 })
                 .copied()
-                .unwrap_or(self.symbols[binding.declaration.0]),
+                .unwrap_or_else(|| self.symbol(binding.declaration)),
         )
+    }
+
+    /// Returns the symbol allocated for an indexed declaration.
+    #[must_use]
+    pub fn symbol(&self, declaration: DeclarationId) -> crate::SymbolId {
+        self.symbols[&declaration]
+    }
+
+    /// Returns the declaration represented by `symbol`, if it is canonical.
+    #[must_use]
+    pub fn declaration_for_symbol(&self, symbol: crate::SymbolId) -> Option<DeclarationId> {
+        self.symbols
+            .iter()
+            .find_map(|(declaration, candidate)| (*candidate == symbol).then_some(*declaration))
+    }
+
+    /// Returns whether `symbol` belongs to a canonical program declaration.
+    #[must_use]
+    pub fn contains_symbol(&self, symbol: crate::SymbolId) -> bool {
+        self.symbols.values().any(|candidate| *candidate == symbol)
     }
 }
 
@@ -185,10 +207,10 @@ impl NameResolver<'_, '_> {
                 id: self.module_ids.allocate(),
             });
         }
-        let mut symbols = Vec::new();
-        for (position, declaration) in index.declarations.iter().enumerate() {
+        let mut symbols = BTreeMap::new();
+        for (declaration_id, declaration) in index.declarations.iter() {
             let id = self.symbol_ids.allocate();
-            let origin = if position == 0 {
+            let origin = if declaration_id == index.root_declaration() {
                 SymbolOrigin::Implicit
             } else {
                 SymbolOrigin::Static(self.expr_id(declaration.name_span))
@@ -211,18 +233,18 @@ impl NameResolver<'_, '_> {
                 }
             }
             self.symbol_table.insert(symbol);
-            if position != 0 {
+            if declaration_id != index.root_declaration() {
                 self.expr_to_symbol
                     .insert(self.expr_id(declaration.name_span), id);
             }
-            symbols.push(id);
+            symbols.insert(declaration_id, id);
         }
         let mut alias_symbols = BTreeMap::new();
         for module in &index.modules {
             for (name, binding) in &module.bindings {
                 if binding.explicit_alias {
                     let id = self.symbol_ids.allocate();
-                    let target = symbols[binding.declaration.0];
+                    let target = symbols[&binding.declaration];
                     let mut alias = Symbol::new(
                         name.clone().into(),
                         id,
@@ -308,10 +330,7 @@ impl NameResolver<'_, '_> {
         if !matches!(*head, "root" | "self" | "super") {
             if let Some(symbol) = self.get(head) {
                 let declaration = program
-                    .symbols
-                    .iter()
-                    .position(|candidate| *candidate == self.symbol_table.canonical(symbol))
-                    .map(DeclarationId)
+                    .declaration_for_symbol(self.symbol_table.canonical(symbol))
                     .ok_or_else(|| PathError::NotModule {
                         name: (*head).into(),
                     })?;
@@ -329,8 +348,13 @@ impl NameResolver<'_, '_> {
             }
         } else {
             let parent = self.source_path(&components[..components.len() - 1])?;
-            if let DeclarationKind::Module(module) =
-                self.program.as_ref().unwrap().index.declarations[parent.0].kind
+            if let DeclarationKind::Module(module) = self
+                .program
+                .as_ref()
+                .unwrap()
+                .index
+                .declaration(parent)
+                .kind
             {
                 if let Some(symbol) = self
                     .program
@@ -342,7 +366,7 @@ impl NameResolver<'_, '_> {
                 }
             }
         }
-        Ok(self.program.as_ref().unwrap().symbols[declaration.0])
+        Ok(self.program.as_ref().unwrap().symbol(declaration))
     }
 
     pub(crate) fn resolve_imports(&mut self, imports: &[UseDecl<'_>]) {
@@ -466,7 +490,7 @@ impl NameResolver<'_, '_> {
             Ok(declaration) => {
                 let symbol = self
                     .source_symbol(&components)
-                    .unwrap_or(self.program.as_ref().unwrap().symbols[declaration.0]);
+                    .unwrap_or_else(|_| self.program.as_ref().unwrap().symbol(declaration));
                 let name = names.last().expect("nonempty type path");
                 let expr_id = self.expr_id(name.span());
                 self.expr_to_symbol.insert(expr_id, symbol);
@@ -494,22 +518,21 @@ impl NameResolver<'_, '_> {
             return;
         };
         let target = self.symbol_table.canonical(*target);
-        let Some(declaration) = program.symbols.iter().position(|symbol| *symbol == target) else {
+        let Some(declaration) = program.declaration_for_symbol(target) else {
             return;
         };
-        let DeclarationKind::Module(owner) = program.index.declarations[declaration].kind else {
+        let DeclarationKind::Module(owner) = program.index.declaration(declaration).kind else {
             return;
         };
         let module = self.graph_module.unwrap();
-        match program.index.resolve_from(
-            module,
-            DeclarationId(declaration),
-            &[path.member().as_str()],
-        ) {
+        match program
+            .index
+            .resolve_from(module, declaration, &[path.member().as_str()])
+        {
             Ok(declaration) => {
                 let symbol = program
                     .binding_symbol(owner, path.member().as_str())
-                    .unwrap_or(program.symbols[declaration.0]);
+                    .unwrap_or_else(|| program.symbol(declaration));
                 self.expr_to_symbol
                     .insert(self.expr_id(path.span()), symbol);
                 let expr_id = self.expr_id(path.member().span());
@@ -541,7 +564,7 @@ impl NameResolver<'_, '_> {
             .resolve_path(self.graph_module.unwrap(), &[name.as_str()])
         {
             Ok(declaration) => {
-                let symbol = self.program.as_ref().unwrap().symbols[declaration.0];
+                let symbol = self.program.as_ref().unwrap().symbol(declaration);
                 let expr_id = self.expr_id(name.span());
                 self.expr_to_symbol.insert(expr_id, symbol);
                 self.symbol_usage.push(SymbolUsage {
@@ -565,7 +588,7 @@ pub struct ProgramIndex {
     /// Linked namespace for every graph module, indexed by [`ModuleId`].
     pub modules: Vec<LinkedModule>,
     /// Canonical modules, functions, classes, and interfaces.
-    pub declarations: Vec<Declaration>,
+    declarations: ScopedIdStore<DeclarationId, Declaration>,
     /// Project/link errors retained alongside partial index data.
     pub diagnostics: Vec<ProjectDiagnostic>,
     module_declarations: Vec<DeclarationId>,
@@ -581,12 +604,27 @@ struct PendingImport {
 }
 
 impl ProgramIndex {
+    /// Returns declarations and their identities in collection order.
+    pub fn declarations(&self) -> impl Iterator<Item = (DeclarationId, &Declaration)> {
+        self.declarations.iter()
+    }
+
+    /// Returns declaration metadata for `id`.
+    #[must_use]
+    pub fn declaration(&self, id: DeclarationId) -> &Declaration {
+        &self.declarations[id]
+    }
+
+    fn root_declaration(&self) -> DeclarationId {
+        self.module_declarations[0]
+    }
+
     fn path_binding(&self, from: ModuleId, components: &[&str]) -> Option<&ImportBinding> {
         let (last, prefix) = components.split_last()?;
         let owner = if prefix.is_empty() {
             from
         } else {
-            match self.declarations[self.resolve_path(from, prefix).ok()?.0].kind {
+            match self.declarations[self.resolve_path(from, prefix).ok()?].kind {
                 DeclarationKind::Module(module) => module,
                 _ => return None,
             }
@@ -602,7 +640,7 @@ impl ProgramIndex {
     pub fn link(graph: &ModuleGraph) -> Self {
         let mut index = Self {
             modules: Vec::new(),
-            declarations: Vec::new(),
+            declarations: ScopedIdStore::new(),
             diagnostics: graph.diagnostics.clone(),
             module_declarations: Vec::new(),
             imports: BTreeMap::new(),
@@ -637,15 +675,14 @@ impl ProgramIndex {
                     .and_then(ModuleDecl::name)
                     .map_or(module.body, |name| name.span()),
             };
-            let declaration_id = DeclarationId(index.declarations.len());
-            index.declarations.push(declaration);
+            let declaration_id = index.declarations.push(declaration);
             index.module_declarations.push(declaration_id);
         }
         let mut pending = Vec::new();
         for (home, module) in graph.modules() {
             for child in &module.children {
                 let id = index.module_declarations[child.index()];
-                let declaration = &index.declarations[id.0];
+                let declaration = &index.declarations[id];
                 index.insert(
                     home,
                     declaration.name.clone(),
@@ -673,8 +710,7 @@ impl ProgramIndex {
                     None
                 };
                 if let Some((name, public, kind)) = item {
-                    let id = DeclarationId(index.declarations.len());
-                    index.declarations.push(Declaration {
+                    let id = index.declarations.push(Declaration {
                         name: name.as_str().into(),
                         home,
                         public,
@@ -723,7 +759,7 @@ impl ProgramIndex {
                     .collect();
                 match index.resolve_path(import.home, &components) {
                     Ok(declaration) => {
-                        let target = &index.declarations[declaration.0];
+                        let target = &index.declarations[declaration];
                         if import.public && !target.public {
                             index.error(
                                 import.span,
@@ -920,9 +956,9 @@ impl ProgramIndex {
         tail: &[&str],
     ) -> Result<DeclarationId, PathError> {
         for name in tail {
-            let DeclarationKind::Module(owner) = self.declarations[target.0].kind else {
+            let DeclarationKind::Module(owner) = self.declarations[target].kind else {
                 return Err(PathError::NotModule {
-                    name: self.declarations[target.0].name.clone(),
+                    name: self.declarations[target].name.clone(),
                 });
             };
             if *name == "super" {
@@ -941,7 +977,7 @@ impl ProgramIndex {
 
     /// Returns the root-qualified diagnostic name of `declaration`.
     pub fn qualified_name(&self, declaration: DeclarationId) -> String {
-        let declaration = &self.declarations[declaration.0];
+        let declaration = &self.declarations[declaration];
         if let DeclarationKind::Module(module) = declaration.kind {
             self.modules[module.index()].path.clone()
         } else {

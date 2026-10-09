@@ -1104,14 +1104,8 @@ impl Checker<'_> {
             .as_ref()
             .and_then(|program| {
                 program
-                    .symbols
-                    .iter()
-                    .position(|candidate| *candidate == symbol)
-                    .map(|position| {
-                        program
-                            .index
-                            .qualified_name(compose_resolve::program::DeclarationId(position))
-                    })
+                    .declaration_for_symbol(symbol)
+                    .map(|declaration| program.index.qualified_name(declaration))
             })
             .unwrap_or_else(|| fallback.into());
         compose_typeinfo::TypeName::new(name)

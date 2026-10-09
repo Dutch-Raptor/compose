@@ -28,7 +28,7 @@ macro_rules! define_id {
 
         impl ::std::fmt::Display for $name {
             fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                self.0.fmt(formatter)
+                ::std::fmt::Display::fmt(&self.0, formatter)
             }
         }
     };

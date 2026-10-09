@@ -113,7 +113,7 @@ fn reexport_aliases_and_module_aliases_retain_target_links() {
             .iter()
             .find(|(_, symbol)| {
                 symbol.name == name
-                    && (program.symbols.contains(&symbol.symbol_id)
+                    && (program.contains_symbol(symbol.symbol_id)
                         || program
                             .alias_symbols
                             .values()
@@ -159,7 +159,7 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
         .source
         .resolution
         .symbol_table
-        .function_id(program.symbols[actual.0])
+        .function_id(program.symbol(actual))
         .expect("resolved callable");
     assert!(report.declarations.signatures.contains_key(&function));
     let alias_symbol = *report
@@ -440,7 +440,7 @@ fn source_docs_and_relative_paths_survive_program_resolution() {
             .source
             .resolution
             .symbol_table
-            .get(program.symbols[declaration.0])
+            .get(program.symbol(declaration))
             .unwrap()
             .documentation
             .as_deref(),

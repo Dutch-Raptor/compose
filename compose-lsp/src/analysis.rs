@@ -547,11 +547,11 @@ impl Document {
         else {
             return Ok(vec![]);
         };
-        let Some(index) = program.symbols.iter().position(|id| *id == symbol) else {
+        let Some(declaration) = program.declaration_for_symbol(symbol) else {
             return Ok(vec![]);
         };
         let compose_resolve::program::DeclarationKind::Module(module) =
-            program.index.declarations[index].kind
+            program.index.declaration(declaration).kind
         else {
             return Ok(vec![]);
         };

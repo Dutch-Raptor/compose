@@ -59,7 +59,7 @@ pub struct ProgramResolution {
     /// Immutable declaration and import routes.
     pub index: program::ProgramIndex,
     /// Symbol identity corresponding to each indexed declaration.
-    pub symbols: Vec<SymbolId>,
+    symbols: std::collections::BTreeMap<program::DeclarationId, SymbolId>,
     /// Distinct explicit alias bindings, keyed by their declaration name span.
     pub alias_symbols: std::collections::BTreeMap<Span, SymbolId>,
     /// Project-graph identity corresponding to each resolver-local module.
@@ -308,7 +308,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 Some(
                     program
                         .binding_symbol(module, name)
-                        .unwrap_or(program.symbols[declaration.0]),
+                        .unwrap_or_else(|| program.symbol(declaration)),
                 )
             })
             .or_else(|| self.global.get(name))
