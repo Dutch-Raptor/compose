@@ -49,7 +49,8 @@ pub use world::World;
 
 #[derive(Clone)]
 pub struct Library {
-    pub implementation_scopes: std::collections::BTreeMap<usize, Scope>,
+    pub implementation_scopes:
+        std::collections::BTreeMap<compose_typeinfo::ImplementationId, Scope>,
     pub type_owners: std::collections::HashMap<compose_typeinfo::TypeName, String>,
     /// The module containing global functions, types, and values.
     pub global: Module,

@@ -560,6 +560,23 @@ impl TypeInfoRegistry {
         &self.implementations
     }
 
+    /// Atomically add an interface implementation and return its registry identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns all errors in the combined declaration graph. On failure, this
+    /// registry is unchanged and no implementation identity is published.
+    pub fn register_implementation(
+        &mut self,
+        implementation: crate::InterfaceImplementation,
+    ) -> Result<crate::ImplementationId, Vec<DeclarationError>> {
+        let id = crate::ImplementationId::from_index(self.implementations.len());
+        let mut builder = self.to_builder();
+        builder.add_implementation(implementation);
+        *self = builder.finish()?;
+        Ok(id)
+    }
+
     /// Atomically add a type to an existing valid registry.
     ///
     /// # Errors

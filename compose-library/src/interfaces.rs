@@ -294,12 +294,8 @@ impl Library {
                 "native witness contains a member not declared by its interface",
             ));
         }
-        let index = self.type_info.implementations().len();
-        let mut builder = self.type_info.to_builder();
-        builder.add_implementation(implementation);
-        let registry = builder.finish()?;
-        self.type_info = registry;
-        self.implementation_scopes.insert(index, adapters);
+        let id = self.type_info.register_implementation(implementation)?;
+        self.implementation_scopes.insert(id, adapters);
         Ok(())
     }
 }

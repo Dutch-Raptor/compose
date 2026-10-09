@@ -1,8 +1,9 @@
 use compose_typeinfo::semantic::DeclaredType as T;
 use compose_typeinfo::{
     CallableSignature, DeclarationErrorKind, DeclarationPath, DefinitionKind, FieldDefinition,
-    FunctionParameter, GenericParameter, MethodDefinition, Receiver, TypeDefinition,
-    TypeInfoBuilder, TypeName, TypeParameterId, VariantDefinition,
+    FunctionParameter, GenericParameter, ImplementationId, InterfaceImplementation,
+    MethodDefinition, Receiver, TypeDefinition, TypeInfoBuilder, TypeName, TypeParameterId,
+    VariantDefinition,
 };
 
 #[test]
@@ -183,4 +184,32 @@ fn failed_incremental_registration_is_atomic() {
             .any(|error| error.kind == DeclarationErrorKind::DuplicateExport)
     );
     assert_eq!(registry.types().count(), 1);
+}
+
+#[test]
+fn incremental_implementation_registration_returns_its_typed_identity() {
+    let identity = TypeName::new("Marker");
+    let mut builder = TypeInfoBuilder::new();
+    builder.add_type(
+        "Marker",
+        TypeDefinition {
+            identity: identity.clone(),
+            parameters: vec![],
+            kind: DefinitionKind::Interface,
+            methods: vec![],
+        },
+        T::App(identity.clone(), vec![]),
+    );
+    let mut registry = builder.finish().expect("valid interface");
+
+    let id = registry
+        .register_implementation(InterfaceImplementation {
+            target: T::Int,
+            interface: T::App(identity, vec![]),
+            bounds: vec![],
+        })
+        .expect("valid implementation");
+
+    assert_eq!(id, ImplementationId::from_index(0));
+    assert_eq!(registry.implementations().len(), 1);
 }
