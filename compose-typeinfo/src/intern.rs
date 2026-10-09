@@ -8,6 +8,21 @@
 use crate::SymbolId;
 use ecow::EcoString;
 use std::fmt;
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct TypeIdentity(NonZeroU64);
+
+impl TypeIdentity {
+    fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(
+            NonZeroU64::new(NEXT.fetch_add(1, Ordering::Relaxed))
+                .expect("type identity space exhausted"),
+        )
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// Namespace-aware spelling of a semantic declaration.
@@ -43,7 +58,7 @@ impl fmt::Display for Name {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TypeName {
     /// Process-local identity, independent of the display name.
-    identity: u64,
+    identity: TypeIdentity,
     /// Diagnostic spelling; never used alone to establish type equality.
     name: Name,
 }
@@ -51,9 +66,8 @@ pub struct TypeName {
 impl TypeName {
     /// Allocate a fresh identity, even when another type has the same spelling.
     pub fn new(name: impl Into<EcoString>) -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
-            identity: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            identity: TypeIdentity::fresh(),
             name: Name::std(name),
         }
     }
