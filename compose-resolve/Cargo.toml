@@ -11,7 +11,7 @@ compose-syntax = {workspace = true}
 compose-project = {workspace = true}
 compose-library = {workspace = true}
 compose-typeinfo = {workspace = true}
-compose-utils= {workspace = true}
+compose-utils = {workspace = true}
 fxhash = {workspace = true}
 ecow = {workspace = true}
 

@@ -289,7 +289,7 @@ impl NameResolver<'_, '_> {
         });
         for (module_id, module) in graph.modules() {
             self.graph_module = Some(module_id);
-            self.current_module_idx = module_id.index() + 1;
+            self.current_module = self.modules[module_id.index() + 1].id;
             self.frames.enter_frame(
                 self.scope_ids.allocate(),
                 ScopeSource::module(self.current_module_id()),

@@ -84,7 +84,8 @@ pub struct NameResolver<'a, 'w> {
     modules: Vec<Module>,
     module_ids: IdAllocator<ModuleId>,
     scope_ids: IdAllocator<ScopeId>,
-    current_module_idx: usize,
+    global_module: ModuleId,
+    current_module: ModuleId,
     global: Scope,
     unresolved_symbols: Vec<UnresolvedSymbol>,
     symbol_usage: Vec<SymbolUsage>,
@@ -119,6 +120,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             name: "main".into(),
             id: module_ids.allocate(),
         };
+        let current_module = module.id;
 
         let mut instance = Self {
             symbol_table: SymbolTable::new(),
@@ -134,7 +136,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             symbol_ids: IdAllocator::new(),
             module_ids,
             unresolved_symbols: vec![],
-            current_module_idx: 1,
+            global_module: first_module_id,
+            current_module,
             modules: vec![global_module, module],
             symbol_usage: vec![],
             sink: Sink::default(),
@@ -189,7 +192,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     /// the same resolved identity that its uses will carry.
     pub fn register_builtin(&mut self, name: &str, kind: SymbolKind) -> SymbolId {
         let id = self.symbol_ids.allocate();
-        let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
+        let mut symbol = Symbol::new(name.into(), id, self.global_module, SymbolOrigin::Implicit);
         symbol.with_kind(kind);
         self.global.bind(name.into(), id);
         self.symbol_table.insert(symbol);
@@ -199,7 +202,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     /// Allocate a builtin's generic binder without exposing it as a global type.
     pub fn register_builtin_parameter(&mut self, name: &str) -> compose_typeinfo::TypeParameterId {
         let id = self.symbol_ids.allocate();
-        let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
+        let mut symbol = Symbol::new(name.into(), id, self.global_module, SymbolOrigin::Implicit);
         symbol.with_type_parameter();
         self.symbol_table.insert(symbol);
         compose_typeinfo::TypeParameterId::from_symbol(id)
@@ -212,7 +215,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         name: &str,
     ) {
         let id = parameter.symbol();
-        let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
+        let mut symbol = Symbol::new(name.into(), id, self.global_module, SymbolOrigin::Implicit);
         symbol.with_type_parameter();
         self.symbol_table.insert(symbol);
     }
@@ -225,7 +228,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     /// Allocate a native callable member without exposing it as a global name.
     pub fn register_builtin_member(&mut self, name: &str) -> compose_typeinfo::FunctionId {
         let id = self.symbol_ids.allocate();
-        let mut symbol = Symbol::new(name.into(), id, self.modules[0].id, SymbolOrigin::Implicit);
+        let mut symbol = Symbol::new(name.into(), id, self.global_module, SymbolOrigin::Implicit);
         symbol.with_kind(SymbolKind::Function);
         self.symbol_table.insert(symbol);
         compose_typeinfo::FunctionId::from_symbol(id)
@@ -239,7 +242,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     fn current_module_id(&self) -> ModuleId {
-        self.modules[self.current_module_idx].id
+        self.current_module
     }
 
     fn expr_id(&self, span: Span) -> ExprId {
