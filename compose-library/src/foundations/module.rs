@@ -26,7 +26,7 @@ pub struct Module {
 }
 
 #[derive(Debug, Clone)]
-pub struct Inner {
+struct Inner {
     /// The scope containing the module's definitions.
     scope: Scope,
     /// The file that defines this module. Or `None` if the module is defined in memory.
@@ -39,7 +39,6 @@ impl PartialEq for Module {
     }
 }
 
-/// path access
 impl Module {
     pub fn path(
         &self,
@@ -75,7 +74,7 @@ impl Module {
     }
 }
 
-pub fn add_pub_fix(binding_span: Span, ctx: &SyntaxContext) -> Option<Fix> {
+fn add_pub_fix(binding_span: Span, ctx: &SyntaxContext) -> Option<Fix> {
     let source = ctx.world.related_source(binding_span)?;
     let node = source.find(binding_span)?;
 
@@ -90,7 +89,6 @@ pub fn add_pub_fix(binding_span: Span, ctx: &SyntaxContext) -> Option<Fix> {
     Some(fix_builder.build())
 }
 
-/// Creators
 impl Module {
     pub fn new(name: impl Into<EcoString>, scope: Scope) -> Self {
         Self {
@@ -118,7 +116,6 @@ impl Module {
     }
 }
 
-/// Accessors
 impl Module {
     pub fn name(&self) -> &EcoString {
         &self.name

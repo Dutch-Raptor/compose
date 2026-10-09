@@ -24,5 +24,3 @@ impl Debug for Engine<'_> {
         f.debug_struct("Engine").field("sink", &self.sink).finish()
     }
 }
-
-pub struct Routes {}

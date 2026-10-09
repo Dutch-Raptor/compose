@@ -16,7 +16,7 @@ use ecow::{EcoVec, eco_vec};
 #[derive(Debug, Clone)]
 pub struct Args {
     pub span: Span,
-    pub items: EcoVec<Arg>,
+    items: EcoVec<Arg>,
 }
 
 impl Args {
@@ -27,11 +27,11 @@ impl Args {
             if let Some(name) = &item.name {
                 named = true;
                 if !seen.insert(name) {
-                    bail!(item.span, "duplicate named argument `{name}`");
+                    bail!(item.value.span, "duplicate named argument `{name}`");
                 }
             } else if named {
                 bail!(
-                    item.span,
+                    item.value.span,
                     "positional arguments must precede named arguments"
                 );
             }
@@ -42,27 +42,22 @@ impl Args {
         let items = items
             .into_iter()
             .map(|value| Arg {
-                span,
                 name: None,
                 value: Spanned::new(value.into_value(), span),
             })
             .collect();
         Self { span, items }
     }
-    pub fn insert(&mut self, index: i32, span: Span, value: Value) {
-        self.items.insert(
-            index as usize,
-            Arg {
-                span,
-                name: None,
-                value: Spanned::new(value, span),
-            },
-        );
-    }
     pub fn push(&mut self, span: Span, value: Value) {
         self.items.push(Arg {
-            span,
             name: None,
+            value: Spanned::new(value, span),
+        });
+    }
+
+    pub fn push_named(&mut self, name: impl Into<String>, span: Span, value: Value) {
+        self.items.push(Arg {
+            name: Some(name.into()),
             value: Spanned::new(value, span),
         });
     }
@@ -100,8 +95,7 @@ impl Args {
         }
     }
 
-    /// Remove all args with the given name and return the last
-    /// or an error if the conversion fails.
+    /// Remove and convert the argument with the given name.
     ///
     /// If no such arg exists, then Ok(None) is returned
     pub fn named<T>(&mut self, name: &str) -> SourceResult<Option<T>>
@@ -173,40 +167,16 @@ impl Args {
     pub fn finish(self) -> SourceResult<()> {
         if let Some(arg) = self.items.first() {
             // Remaining named and positional values are both unexpected at this boundary.
-            bail!(arg.span, "unexpected argument");
+            bail!(arg.value.span, "unexpected argument");
         }
         Ok(())
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct Arg {
-    pub span: Span,
-    pub name: Option<String>,
-    pub value: Spanned<Value>,
-}
-
-pub struct Meta(u8);
-
-impl Meta {
-    const REF: Meta = Meta(1);
-    const MUT: Meta = Meta(2);
-
-    pub fn new() -> Meta {
-        Meta(0)
-    }
-
-    pub fn is_ref(&self) -> bool {
-        (self.0 & Meta::REF.0) > 0
-    }
-
-    pub fn is_mut(&self) -> bool {
-        (self.0 & Meta::MUT.0) > 0
-    }
-
-    pub fn join(&self, other: Meta) -> Meta {
-        Meta(self.0 | other.0)
-    }
+struct Arg {
+    name: Option<String>,
+    value: Spanned<Value>,
 }
 
 impl Trace for Args {
@@ -214,5 +184,41 @@ impl Trace for Args {
         for arg in &self.items {
             arg.value.value.visit_refs(f);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+    use crate::Value;
+    use compose_syntax::Span;
+
+    #[test]
+    fn named_arguments_are_constructed_and_consumed_through_args() {
+        let mut args = Args::new(Span::detached(), [Value::Int(1)]);
+        args.push_named("limit", Span::detached(), Value::Int(2));
+
+        assert_eq!(
+            args.eat::<Value>().expect("positional argument"),
+            Some(Value::Int(1))
+        );
+        assert_eq!(
+            args.named::<Value>("limit").expect("named argument"),
+            Some(Value::Int(2))
+        );
+        assert!(args.finish().is_ok());
+    }
+
+    #[test]
+    fn validation_rejects_duplicate_names_and_late_positional_arguments() {
+        let mut duplicate = Args::new(Span::detached(), [] as [Value; 0]);
+        duplicate.push_named("value", Span::detached(), Value::Int(1));
+        duplicate.push_named("value", Span::detached(), Value::Int(2));
+        assert!(duplicate.validate().is_err());
+
+        let mut late = Args::new(Span::detached(), [] as [Value; 0]);
+        late.push_named("value", Span::detached(), Value::Int(1));
+        late.push(Span::detached(), Value::Int(2));
+        assert!(late.validate().is_err());
     }
 }
