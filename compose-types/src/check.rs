@@ -527,6 +527,32 @@ struct LibraryDeclarations {
     vector: Option<compose_typeinfo::TypeName>,
 }
 
+fn declared_type_mentions(ty: &DeclaredType, binder: TypeParameterId) -> bool {
+    match ty {
+        DeclaredType::Param(id) => *id == binder,
+        DeclaredType::App(_, arguments) => arguments
+            .iter()
+            .any(|argument| declared_type_mentions(argument, binder)),
+        DeclaredType::Fn(parameters, result) => {
+            parameters
+                .iter()
+                .any(|parameter| declared_type_mentions(&parameter.ty, binder))
+                || declared_type_mentions(result, binder)
+        }
+        _ => false,
+    }
+}
+
+fn self_type_position(node: &SyntaxNode) -> Option<Span> {
+    if node
+        .cast::<compose_syntax::ast::Ident<'_>>()
+        .is_some_and(|ident| ident.as_str() == "Self")
+    {
+        return Some(node.span());
+    }
+    node.children().find_map(self_type_position)
+}
+
 /// Convert a phase-independent library type into a checker declaration type.
 fn import_library_type(ty: &compose_typeinfo::semantic::DeclaredType) -> DeclaredType {
     ty.map_leaves(
@@ -978,98 +1004,104 @@ impl Checker<'_> {
             },
         );
         for method in item.methods() {
-            self.collect_method(method, &parameters, &self_ty, false);
-            if let Some(symbol) = method.try_name().and_then(|n| self.function(n.span())) {
-                let signature = self.signatures.get_mut(&symbol).expect("collected method");
-                signature.bounds.extend(interface_bounds.clone());
-                signature.bounds.push((
-                    self_ty.clone(),
-                    owner.clone(),
-                    if method.is_concrete() {
-                        compose_typeinfo::EvidenceMode::Concrete
-                    } else {
-                        compose_typeinfo::EvidenceMode::Dynamic
-                    },
-                ));
+            if let Some(symbol) = self.define_interface_method(
+                method,
+                &parameters,
+                &self_ty,
+                &owner,
+                &interface_bounds,
+                self_parameter,
+            ) {
                 methods.push(symbol);
-                self.interface_prototypes
-                    .insert(symbol, method.to_untyped().clone());
             }
-            let associated = !method.params().children().next().is_some_and(|param| {
-                param.name().is_some_and(|name| name.as_str() == "self")
-                    && param.type_annotation().is_none()
-            });
-            let symbol = self.function(method.name().span()).expect("method symbol");
-            let signature = &self.signatures[&symbol];
-            fn mentions(ty: &DeclaredType, binder: TypeParameterId) -> bool {
-                match ty {
-                    DeclaredType::Param(id) => *id == binder,
-                    DeclaredType::App(_, args) => args.iter().any(|t| mentions(t, binder)),
-                    DeclaredType::Fn(args, result) => {
-                        args.iter().any(|p| mentions(&p.ty, binder)) || mentions(result, binder)
-                    }
-                    _ => false,
-                }
-            }
-            let restricted = associated
-                || method.type_args().items().next().is_some()
-                || !method.bounds().is_empty()
-                || signature
-                    .parameters
-                    .iter()
-                    .skip(1)
-                    .any(|p| mentions(&p.ty, self_parameter))
-                || mentions(&signature.result, self_parameter);
-            if restricted && !method.is_concrete() {
-                fn self_position(node: &SyntaxNode) -> Option<Span> {
-                    if node
-                        .cast::<compose_syntax::ast::Ident<'_>>()
-                        .is_some_and(|ident| ident.as_str() == "Self")
-                    {
-                        return Some(node.span());
-                    }
-                    node.children().find_map(self_position)
-                }
-                let position =
-                    self_position(method.to_untyped()).unwrap_or_else(|| method.name().span());
-                let cause = self.error(
-                    position,
-                    "this signature requires type-directed dispatch; declare it as `concrete fn`",
-                );
-                self.errors[cause]
-                    .labels
-                    .push(compose_syntax::Label::secondary(
-                        method.name().span(),
-                        "this member requires static dispatch",
-                    ));
-                if let Some(keyword) = method
-                    .to_untyped()
-                    .children()
-                    .find(|node| node.kind() == compose_syntax::SyntaxKind::FnKW)
-                {
-                    let mut fix = compose_syntax::FixBuilder::new(
-                        "declare this member as concrete fn",
-                        method.span(),
-                    );
-                    fix.insert_before(keyword, "concrete ");
-                    self.errors[cause].fixes.push(fix.build());
-                }
-            }
-            self.member_public.insert(symbol.symbol(), true);
-            // Associated members were provisionally recorded by collect_method.
-            self.library_members.retain(|m| m.symbol != symbol);
-            self.library_members.push(Member {
-                owner: owner.clone(),
-                name: method.name().as_str().into(),
-                symbol,
-                receiver: if associated {
-                    compose_typeinfo::Receiver::Associated
-                } else {
-                    compose_typeinfo::Receiver::Shared
-                },
-            });
         }
         self.interface_methods.insert(identity.clone(), methods);
+    }
+
+    fn define_interface_method(
+        &mut self,
+        method: FnItem<'_>,
+        parameters: &[TypeParameterId],
+        self_ty: &DeclaredType,
+        owner: &DeclaredType,
+        interface_bounds: &[crate::solver::DeclaredBound],
+        self_parameter: TypeParameterId,
+    ) -> Option<FunctionId> {
+        self.collect_method(method, parameters, self_ty, false);
+        let symbol = method
+            .try_name()
+            .and_then(|name| self.function(name.span()))?;
+        let signature = self.signatures.get_mut(&symbol).expect("collected method");
+        signature.bounds.extend_from_slice(interface_bounds);
+        signature.bounds.push((
+            self_ty.clone(),
+            owner.clone(),
+            if method.is_concrete() {
+                compose_typeinfo::EvidenceMode::Concrete
+            } else {
+                compose_typeinfo::EvidenceMode::Dynamic
+            },
+        ));
+        self.interface_prototypes
+            .insert(symbol, method.to_untyped().clone());
+        let associated = !method.params().children().next().is_some_and(|parameter| {
+            parameter.name().is_some_and(|name| name.as_str() == "self")
+                && parameter.type_annotation().is_none()
+        });
+        let signature = &self.signatures[&symbol];
+        let restricted = associated
+            || method.type_args().items().next().is_some()
+            || !method.bounds().is_empty()
+            || signature
+                .parameters
+                .iter()
+                .skip(1)
+                .any(|parameter| declared_type_mentions(&parameter.ty, self_parameter))
+            || declared_type_mentions(&signature.result, self_parameter);
+        if restricted && !method.is_concrete() {
+            self.require_concrete_interface_method(method);
+        }
+        self.member_public.insert(symbol.symbol(), true);
+        self.library_members
+            .retain(|member| member.symbol != symbol);
+        self.library_members.push(Member {
+            owner: owner.clone(),
+            name: method.name().as_str().into(),
+            symbol,
+            receiver: if associated {
+                compose_typeinfo::Receiver::Associated
+            } else {
+                compose_typeinfo::Receiver::Shared
+            },
+        });
+        Some(symbol)
+    }
+
+    fn require_concrete_interface_method(&mut self, method: FnItem<'_>) {
+        let position =
+            self_type_position(method.to_untyped()).unwrap_or_else(|| method.name().span());
+        let cause = self.error(
+            position,
+            "this signature requires type-directed dispatch; declare it as `concrete fn`",
+        );
+        self.errors[cause]
+            .labels
+            .push(compose_syntax::Label::secondary(
+                method.name().span(),
+                "this member requires static dispatch",
+            ));
+        if let Some(keyword) = method
+            .to_untyped()
+            .children()
+            .find(|node| node.kind() == compose_syntax::SyntaxKind::FnKW)
+        {
+            let mut fix = compose_syntax::FixBuilder::new(
+                "declare this member as concrete fn",
+                method.span(),
+            );
+            fix.insert_before(keyword, "concrete ");
+            self.errors[cause].fixes.push(fix.build());
+        }
     }
     /// Look up the identity of an AST node already indexed for this file.
     pub(crate) fn id(&self, span: Span) -> ExprId {
