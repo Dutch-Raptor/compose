@@ -395,13 +395,14 @@ impl NameResolver<'_, '_> {
             ScopeSource::module(self.current_module_id()),
         );
         let body = module.body_node();
+        let imports: Vec<_> = body.children().filter_map(SyntaxNode::cast).collect();
         self.resolve_code(
             body.children().filter_map(SyntaxNode::cast).collect(),
             body.children().filter_map(SyntaxNode::cast).collect(),
             body.children().filter_map(SyntaxNode::cast).collect(),
             body.children().filter_map(SyntaxNode::cast).collect(),
             body.children().filter_map(SyntaxNode::cast).collect(),
-            body.children().filter_map(SyntaxNode::cast).collect(),
+            &imports,
         );
         self.frames.exit_frame();
     }

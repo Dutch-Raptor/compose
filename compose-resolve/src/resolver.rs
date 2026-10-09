@@ -17,8 +17,8 @@ use compose_library::{SourceDiagnostic, Value, World, error};
 use compose_syntax::ast::DestructuringItem;
 use compose_syntax::ast::ty::{Type, TypeForm};
 use compose_syntax::ast::{
-    Arg, AstNode, ClassDecl, Expr, FnItem, Ident, ImplBlock, ModuleContents, ParamKind, Pattern,
-    Statement,
+    Arg, AstNode, ClassDecl, Conditional, Expr, FnItem, ForLoop, Ident, ImplBlock, Lambda,
+    MatchExpression, ModuleContents, ParamKind, Pattern, Statement, WhileLoop,
 };
 use compose_syntax::{Label, Span};
 use compose_typeinfo::SymbolId;
@@ -239,11 +239,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     /// Enables or suppresses immediate unbound-name diagnostics.
     ///
     /// Unresolved records are retained in either mode.
-    pub fn set_emit_diagnostics(&mut self, emit_diagnostics: bool) {
+    pub const fn set_emit_diagnostics(&mut self, emit_diagnostics: bool) {
         self.emit_diagnostics = emit_diagnostics;
     }
 
-    fn current_module_id(&self) -> ModuleId {
+    const fn current_module_id(&self) -> ModuleId {
         self.current_module
     }
 
@@ -268,10 +268,10 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     fn bind_symbol_lexical(&mut self, symbol: Symbol) -> &mut Symbol {
         trace_log!("binding symbol {symbol:?} in lexical scope");
 
-        if self.lambda_frames.len() > *self.capture_floors.last().unwrap_or(&0) {
-            if let Some(frame) = self.lambda_frames.last_mut() {
-                frame.locals.insert(symbol.symbol_id);
-            }
+        if self.lambda_frames.len() > *self.capture_floors.last().unwrap_or(&0)
+            && let Some(frame) = self.lambda_frames.last_mut()
+        {
+            frame.locals.insert(symbol.symbol_id);
         }
 
         if let Some(expr_id) = symbol.symbol_origin.expr_id() {
@@ -343,10 +343,10 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     fn bind_symbol_flow(&mut self, symbol: Symbol) -> &mut Symbol {
         trace_log!("binding symbol {symbol:?} in flow");
 
-        if self.lambda_frames.len() > *self.capture_floors.last().unwrap_or(&0) {
-            if let Some(frame) = self.lambda_frames.last_mut() {
-                frame.locals.insert(symbol.symbol_id);
-            }
+        if self.lambda_frames.len() > *self.capture_floors.last().unwrap_or(&0)
+            && let Some(frame) = self.lambda_frames.last_mut()
+        {
+            frame.locals.insert(symbol.symbol_id);
         }
 
         if let Some(expr_id) = symbol.symbol_origin.expr_id() {
@@ -437,7 +437,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 self.unresolved_symbols.push(UnresolvedSymbol::new(
                     name.clone(),
                     expr_id,
-                    self.frames.current().source().clone(),
+                    *self.frames.current().source(),
                 ));
                 trace_log!("unresolved symbol {name} in {expr_id:?}");
                 Err(self
@@ -449,6 +449,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     /// Resolves a standalone entrypoint source and returns all partial tables.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the world's entrypoint is unavailable or its expression table
+    /// does not cover the entrypoint syntax.
     pub fn resolve(&mut self) -> ResolutionResult {
         let source = self
             .world
@@ -464,13 +469,14 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             ScopeSource::module(self.current_module_id()),
         );
 
+        let imports: Vec<_> = code.imports().collect();
         self.resolve_code(
             code.functions().collect(),
             code.classes().collect(),
             code.interfaces().collect(),
             code.implementations().collect(),
             Vec::new(),
-            code.imports().collect(),
+            &imports,
         );
 
         self.frames.exit_frame();
@@ -478,7 +484,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         let mut sorted_unresolved = self.unresolved_symbols.clone();
         sorted_unresolved.sort_by(|a, b| a.expr_id.cmp(&b.expr_id));
         if self.emit_diagnostics {
-            for unresolved in self.unresolved_symbols.iter() {
+            for unresolved in &self.unresolved_symbols {
                 let span = self
                     .expr_id_table
                     .get_span(unresolved.expr_id)
@@ -595,7 +601,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             self.unresolved_symbols.push(UnresolvedSymbol::new(
                 name.clone(),
                 expr_id,
-                self.frames.current().source().clone(),
+                *self.frames.current().source(),
             ));
             trace_log!("unresolved type symbol {name} in {expr_id:?}");
             return;
@@ -607,7 +613,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
         let symbol = self.symbol(symbol_id);
 
-        if let SymbolKind::Type = symbol.symbol_kind {
+        if symbol.symbol_kind == SymbolKind::Type {
             return;
         }
 
@@ -625,7 +631,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             "expected a type, but found {origin_kind} `{name}`";
             label_message: "`{name}` is used as a type here";
             label: Label::secondary(origin_span, eco_format!("`{name}` was defined here as a {origin_kind}"))
-            ))
+            ));
     }
 
     fn resolve_type_annotation(&mut self, annotation: Type<'_>) {
@@ -671,7 +677,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     bind(self, ident);
                 }
             }
-            Pattern::PlaceHolder(_) => { /* placeholder has no symbols */ }
+            Pattern::PlaceHolder(_) | Pattern::LiteralPattern(_) => {}
             Pattern::Destructuring(destruct) => {
                 for item in destruct.items() {
                     match item {
@@ -687,7 +693,6 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     }
                 }
             }
-            Pattern::LiteralPattern(_) => {}
             Pattern::TypedPattern(typed) => {
                 self.resolve_type(typed.ty());
                 self.resolve_pattern(typed.pattern(), bind);
@@ -696,11 +701,15 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     /// Resolves all names and nested scopes in one expression.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the expression table does not contain the traversed syntax.
     pub fn resolve_expression(&mut self, expression: Expr<'_>) {
         trace_fn!("resolve expression", "expression: {}", expression.to_text());
         match expression {
             Expr::Unary(un) => self.resolve_expression(un.expr()),
-            Expr::Unit(_) => {}
+            Expr::Unit(_) | Expr::Int(_) | Expr::Str(_) | Expr::Bool(_) => {}
             Expr::Ident(ident) => {
                 let _ = self.record_usage(ident);
             }
@@ -708,17 +717,17 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 // if not already in a flow scope, enter one now
                 let mut self_ = self.in_flow_guard(ScopeSource::expr(
                     self.current_module_id(),
-                    self.expr_id_table.get_expr_id(bin.span()).unwrap(),
+                    self.expr_id(bin.span()),
                 ));
 
                 self_.resolve_expression(bin.lhs());
                 self_.resolve_expression(bin.rhs());
             }
-            Expr::Int(_) => {}
             Expr::CodeBlock(code) => {
+                let imports: Vec<_> = code.imports().collect();
                 let mut self_ = self.new_lexical_guard(ScopeSource::expr(
                     self.current_module_id(),
-                    self.expr_id_table.get_expr_id(code.span()).unwrap(),
+                    self.expr_id(code.span()),
                 ));
                 self_.resolve_code(
                     code.items().collect(),
@@ -726,11 +735,9 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     code.interfaces().collect(),
                     code.implementations().collect(),
                     code.statements().collect(),
-                    code.imports().collect(),
+                    &imports,
                 );
             }
-            Expr::Str(_) => {}
-            Expr::Bool(_) => {}
             Expr::FuncCall(call) => {
                 for arg in call.args().items() {
                     match arg {
@@ -755,106 +762,9 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 self.resolve_module_member(path);
             }
             Expr::Parenthesized(par) => self.resolve_expression(par.expr()),
-            Expr::Conditional(cond) => {
-                {
-                    let mut self_ = self.new_flow_guard(ScopeSource::expr(
-                        self.current_module_id(),
-                        self.expr_id_table
-                            .get_expr_id(cond.condition().span())
-                            .unwrap(),
-                    ));
-                    self_.resolve_expression(cond.condition().expr());
-                    let scope_source = ScopeSource::expr(
-                        self_.current_module_id(),
-                        self_.expr_id(cond.consequent().span()),
-                    );
-                    let mut self_ = self_.new_lexical_guard(scope_source);
-                    self_.resolve_expression(
-                        cond.consequent()
-                            .cast()
-                            .expect("Code block is an expression"),
-                    );
-                }
-
-                for alternate in cond.cond_alternates() {
-                    let mut self_ = self.new_flow_guard(ScopeSource::expr(
-                        self.current_module_id(),
-                        self.expr_id_table
-                            .get_expr_id(alternate.condition().span())
-                            .unwrap(),
-                    ));
-                    self_.resolve_expression(alternate.condition().expr());
-                    let scope_source = ScopeSource::expr(
-                        self_.current_module_id(),
-                        self_.expr_id(alternate.consequent().span()),
-                    );
-                    let mut self_ = self_.new_lexical_guard(scope_source);
-                    self_.resolve_expression(
-                        alternate
-                            .consequent()
-                            .cast()
-                            .expect("Code block is an expression"),
-                    );
-                }
-
-                if let Some(cond_else) = cond.cond_else() {
-                    let scope_source = ScopeSource::expr(
-                        self.current_module_id(),
-                        self.expr_id(cond_else.consequent().span()),
-                    );
-                    let mut self_ = self.new_lexical_guard(scope_source);
-                    self_.resolve_expression(
-                        cond_else
-                            .consequent()
-                            .cast()
-                            .expect("Code block is an expression"),
-                    );
-                }
-            }
-            Expr::WhileLoop(while_) => {
-                let source = ScopeSource::expr(
-                    self.current_module_id(),
-                    self.expr_id_table.get_expr_id(while_.span()).unwrap(),
-                );
-                let mut self_ = self.new_flow_guard(source);
-
-                self_.resolve_expression(while_.condition().expr());
-
-                let source = ScopeSource::expr(
-                    self_.current_module_id(),
-                    self_
-                        .expr_id_table
-                        .get_expr_id(while_.body().span())
-                        .unwrap(),
-                );
-                let mut self_ = self_.new_lexical_guard(source);
-
-                self_
-                    .resolve_expression(while_.body().cast().expect("Code block is an expression"));
-            }
-            Expr::ForLoop(for_) => {
-                let source = ScopeSource::expr(
-                    self.current_module_id(),
-                    self.expr_id_table.get_expr_id(for_.span()).unwrap(),
-                );
-                let mut self_ = self.new_flow_guard(source);
-
-                self_.resolve_expression(for_.iterable());
-
-                let source = ScopeSource::expr(
-                    self_.current_module_id(),
-                    self_.expr_id_table.get_expr_id(for_.body().span()).unwrap(),
-                );
-
-                let mut self_ = self_.new_lexical_guard(source);
-
-                self_.resolve_pattern(for_.binding(), &mut |this, ident| {
-                    let expr_id = this.expr_id(ident.span());
-                    this.bind_ident_lexical(ident, SymbolOrigin::Local(expr_id));
-                });
-
-                self_.resolve_expression(for_.body().cast().expect("Code block is an expression"));
-            }
+            Expr::Conditional(conditional) => self.resolve_conditional(conditional),
+            Expr::WhileLoop(while_loop) => self.resolve_while_loop(while_loop),
+            Expr::ForLoop(for_loop) => self.resolve_for_loop(for_loop),
             Expr::Array(arr) => {
                 for item in arr.elements() {
                     self.resolve_expression(item);
@@ -877,102 +787,12 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     self.resolve_expression(entry.value());
                 }
             }
-            Expr::Lambda(lambda) => {
-                let source = ScopeSource::expr(
-                    self.current_module_id(),
-                    self.expr_id_table.get_expr_id(lambda.span()).unwrap(),
-                );
-                let expression = self.expr_id(lambda.span());
-                let scope = self.scope_ids.allocate();
-                self.frames.enter_lexical(source, scope);
-                self.lambda_frames.push(LambdaFrame {
-                    expression,
-                    scope,
-                    locals: FxHashSet::default(),
-                    captures: FxHashMap::default(),
-                });
-                // Defaults capture the enclosing scope before any callable parameter is bound.
-                for param in lambda.params().children() {
-                    if let Some(annotation) = param.type_annotation() {
-                        self.resolve_type_annotation(annotation);
-                    }
-                    match param.kind() {
-                        ParamKind::Pos(_) => {
-                            // bind these after named params have been evaluated
-                        }
-                        ParamKind::Named(named) => {
-                            self.resolve_expression(named.expr());
-                        }
-                    }
-                }
-                for param in lambda.params().children() {
-                    match param.kind() {
-                        ParamKind::Pos(pos) => {
-                            self.resolve_pattern(pos, &mut |this, ident| {
-                                let expr_id = this.expr_id(ident.span());
-                                this.bind_ident_lexical(ident, SymbolOrigin::Param(expr_id));
-                            });
-                        }
-                        ParamKind::Named(named) => {
-                            let origin = SymbolOrigin::Param(
-                                self.expr_id_table.get_expr_id(named.name().span()).unwrap(),
-                            );
-                            self.bind_ident_lexical(named.name(), origin);
-                        }
-                    }
-                }
-
-                self.resolve_code(
-                    lambda.items().collect(),
-                    lambda.classes().collect(),
-                    lambda.interfaces().collect(),
-                    lambda.implementations().collect(),
-                    lambda.statements().collect(),
-                    lambda.imports().collect(),
-                );
-                self.lambda_frames.pop();
-                self.frames.exit_lexical();
-            }
+            Expr::Lambda(lambda) => self.resolve_lambda(lambda),
             Expr::IndexAccess(idx) => {
                 self.resolve_expression(idx.target());
                 self.resolve_expression(idx.index());
             }
-            Expr::MatchExpression(mat) => {
-                let current_module = self.current_module_id();
-                let mut self_ = self.new_flow_guard(ScopeSource::expr(
-                    current_module,
-                    self.expr_id_table.get_expr_id(mat.span()).unwrap(),
-                ));
-
-                // The expression matched on might introduce flow bindings
-                // `match (v is [a, b]) { true if a > 2 => { ... }, ... }
-                self_.resolve_expression(mat.expr());
-
-                for arm in mat.match_arms() {
-                    let source = ScopeSource::expr(
-                        self_.current_module_id(),
-                        self_.expr_id_table.get_expr_id(arm.span()).unwrap(),
-                    );
-
-                    let mut self_ = self_.new_flow_guard(source);
-                    for pat in arm.patterns() {
-                        self_.resolve_pattern(pat, &mut |this, ident| {
-                            this.bind_ident_flow(ident);
-                        });
-                    }
-
-                    if let Some(guard) = arm.guard() {
-                        self_.resolve_expression(guard);
-                    }
-
-                    let source = ScopeSource::expr(
-                        self_.current_module_id(),
-                        self_.expr_id_table.get_expr_id(arm.expr().span()).unwrap(),
-                    );
-                    let mut self_ = self_.new_lexical_guard(source);
-                    self_.resolve_expression(arm.expr());
-                }
-            }
+            Expr::MatchExpression(match_expression) => self.resolve_match(match_expression),
             Expr::IsExpression(is) => {
                 self.resolve_expression(is.expr());
                 self.resolve_pattern(is.pattern(), &mut |this, ident| {
@@ -985,6 +805,174 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     self.resolve_expression(field.value());
                 }
             }
+        }
+    }
+
+    fn resolve_conditional(&mut self, conditional: Conditional<'_>) {
+        {
+            let source = ScopeSource::expr(
+                self.current_module_id(),
+                self.expr_id(conditional.condition().span()),
+            );
+            let mut resolver = self.new_flow_guard(source);
+            resolver.resolve_expression(conditional.condition().expr());
+            let source = ScopeSource::expr(
+                resolver.current_module_id(),
+                resolver.expr_id(conditional.consequent().span()),
+            );
+            let mut resolver = resolver.new_lexical_guard(source);
+            resolver.resolve_expression(
+                conditional
+                    .consequent()
+                    .cast()
+                    .expect("conditional consequence should be an expression"),
+            );
+        }
+        for alternate in conditional.cond_alternates() {
+            let source = ScopeSource::expr(
+                self.current_module_id(),
+                self.expr_id(alternate.condition().span()),
+            );
+            let mut resolver = self.new_flow_guard(source);
+            resolver.resolve_expression(alternate.condition().expr());
+            let source = ScopeSource::expr(
+                resolver.current_module_id(),
+                resolver.expr_id(alternate.consequent().span()),
+            );
+            let mut resolver = resolver.new_lexical_guard(source);
+            resolver.resolve_expression(
+                alternate
+                    .consequent()
+                    .cast()
+                    .expect("conditional alternate should be an expression"),
+            );
+        }
+        if let Some(otherwise) = conditional.cond_else() {
+            let source = ScopeSource::expr(
+                self.current_module_id(),
+                self.expr_id(otherwise.consequent().span()),
+            );
+            let mut resolver = self.new_lexical_guard(source);
+            resolver.resolve_expression(
+                otherwise
+                    .consequent()
+                    .cast()
+                    .expect("conditional fallback should be an expression"),
+            );
+        }
+    }
+
+    fn resolve_while_loop(&mut self, while_loop: WhileLoop<'_>) {
+        let source = ScopeSource::expr(self.current_module_id(), self.expr_id(while_loop.span()));
+        let mut resolver = self.new_flow_guard(source);
+        resolver.resolve_expression(while_loop.condition().expr());
+        let source = ScopeSource::expr(
+            resolver.current_module_id(),
+            resolver.expr_id(while_loop.body().span()),
+        );
+        let mut resolver = resolver.new_lexical_guard(source);
+        resolver.resolve_expression(
+            while_loop
+                .body()
+                .cast()
+                .expect("while body should be an expression"),
+        );
+    }
+
+    fn resolve_for_loop(&mut self, for_loop: ForLoop<'_>) {
+        let source = ScopeSource::expr(self.current_module_id(), self.expr_id(for_loop.span()));
+        let mut resolver = self.new_flow_guard(source);
+        resolver.resolve_expression(for_loop.iterable());
+        let source = ScopeSource::expr(
+            resolver.current_module_id(),
+            resolver.expr_id(for_loop.body().span()),
+        );
+        let mut resolver = resolver.new_lexical_guard(source);
+        resolver.resolve_pattern(for_loop.binding(), &mut |this, ident| {
+            let expr_id = this.expr_id(ident.span());
+            this.bind_ident_lexical(ident, SymbolOrigin::Local(expr_id));
+        });
+        resolver.resolve_expression(
+            for_loop
+                .body()
+                .cast()
+                .expect("for body should be an expression"),
+        );
+    }
+
+    fn resolve_lambda(&mut self, lambda: Lambda<'_>) {
+        let expression = self.expr_id(lambda.span());
+        let source = ScopeSource::expr(self.current_module_id(), expression);
+        let scope = self.scope_ids.allocate();
+        self.frames.enter_lexical(source, scope);
+        self.lambda_frames.push(LambdaFrame {
+            expression,
+            scope,
+            locals: FxHashSet::default(),
+            captures: FxHashMap::default(),
+        });
+        // Defaults capture the enclosing scope before any callable parameter is bound.
+        for param in lambda.params().children() {
+            if let Some(annotation) = param.type_annotation() {
+                self.resolve_type_annotation(annotation);
+            }
+            if let ParamKind::Named(named) = param.kind() {
+                self.resolve_expression(named.expr());
+            }
+        }
+        for param in lambda.params().children() {
+            match param.kind() {
+                ParamKind::Pos(pos) => {
+                    self.resolve_pattern(pos, &mut |this, ident| {
+                        let expr_id = this.expr_id(ident.span());
+                        this.bind_ident_lexical(ident, SymbolOrigin::Param(expr_id));
+                    });
+                }
+                ParamKind::Named(named) => {
+                    let origin = SymbolOrigin::Param(self.expr_id(named.name().span()));
+                    self.bind_ident_lexical(named.name(), origin);
+                }
+            }
+        }
+        let imports: Vec<_> = lambda.imports().collect();
+        self.resolve_code(
+            lambda.items().collect(),
+            lambda.classes().collect(),
+            lambda.interfaces().collect(),
+            lambda.implementations().collect(),
+            lambda.statements().collect(),
+            &imports,
+        );
+        self.lambda_frames.pop();
+        self.frames.exit_lexical();
+    }
+
+    fn resolve_match(&mut self, match_expression: MatchExpression<'_>) {
+        let source = ScopeSource::expr(
+            self.current_module_id(),
+            self.expr_id(match_expression.span()),
+        );
+        let mut resolver = self.new_flow_guard(source);
+        // The matched expression may introduce flow bindings used by its arms.
+        resolver.resolve_expression(match_expression.expr());
+        for arm in match_expression.match_arms() {
+            let source =
+                ScopeSource::expr(resolver.current_module_id(), resolver.expr_id(arm.span()));
+            let mut resolver = resolver.new_flow_guard(source);
+            for pattern in arm.patterns() {
+                resolver.resolve_pattern(pattern, &mut |this, ident| {
+                    this.bind_ident_flow(ident);
+                });
+            }
+            if let Some(guard) = arm.guard() {
+                resolver.resolve_expression(guard);
+            }
+            let source = ScopeSource::expr(
+                resolver.current_module_id(),
+                resolver.expr_id(arm.expr().span()),
+            );
+            let mut resolver = resolver.new_lexical_guard(source);
+            resolver.resolve_expression(arm.expr());
         }
     }
 
@@ -1036,7 +1024,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         interfaces: Vec<compose_syntax::ast::InterfaceDecl<'_>>,
         implementations: Vec<ImplBlock<'_>>,
         statements: Vec<Statement<'_>>,
-        imports: Vec<compose_syntax::ast::UseDecl<'_>>,
+        imports: &[compose_syntax::ast::UseDecl<'_>],
     ) {
         self.declare_fn_items(&items);
         self.declare_classes(&classes);
@@ -1052,7 +1040,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             self.bind_ident_lexical(name, SymbolOrigin::Local(id))
                 .with_kind(SymbolKind::Type);
         }
-        self.resolve_imports(&imports);
+        self.resolve_imports(imports);
         for interface in interfaces {
             let owner = self.expr_to_symbol[&self.expr_id(interface.name().span())];
             self.symbol_table
@@ -1156,10 +1144,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
     fn resolve_fn_item(&mut self, item: FnItem<'_>) {
         self.capture_floors.push(self.lambda_frames.len());
-        let source = ScopeSource::expr(
-            self.current_module_id(),
-            self.expr_id_table.get_expr_id(item.span()).unwrap(),
-        );
+        let source = ScopeSource::expr(self.current_module_id(), self.expr_id(item.span()));
         let mut self_ = self.new_lexical_guard(source);
 
         for ty in item.type_args().items() {
@@ -1202,13 +1187,14 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
 
         if let Some(body) = item.try_body() {
+            let imports: Vec<_> = body.imports().collect();
             self_.resolve_code(
                 body.items().collect(),
                 body.classes().collect(),
                 body.interfaces().collect(),
                 body.implementations().collect(),
                 body.statements().collect(),
-                body.imports().collect(),
+                &imports,
             );
         }
         self_.capture_floors.pop();
@@ -1225,7 +1211,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 }
 
                 if let Some(ty_annotation) = let_binding.type_annotation() {
-                    self.resolve_type_annotation(ty_annotation)
+                    self.resolve_type_annotation(ty_annotation);
                 }
 
                 let bindings = let_binding.pattern().bindings();
@@ -1251,8 +1237,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     self.resolve_expression(value);
                 }
             }
-            Statement::Continue(_) => {}
-            Statement::ModuleImport(_) => {}
+            Statement::Continue(_) | Statement::ModuleImport(_) => {}
         }
     }
 }
