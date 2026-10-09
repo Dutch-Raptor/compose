@@ -939,7 +939,7 @@ mod tests {
         let world = TestWorld::builder()
             .entrypoint("main.comp", module(text))
             .build()
-            .unwrap();
+            .expect("documented module fixture should build");
         assert!(
             world.syntax_errors().is_empty(),
             "{:?}\n{:#?}",
@@ -961,7 +961,7 @@ mod tests {
         let module = TestWorld::builder()
             .entrypoint("main.comp", module("let n = 1;"))
             .build()
-            .unwrap();
+            .expect("module fixture should build");
         assert!(!module.syntax_errors().is_empty());
         assert!(
             TestWorld::from_body("let n = 1;")
@@ -996,39 +996,46 @@ mod tests {
             )
             .markers()
             .build()
-            .unwrap();
+            .expect("marked Unicode fixture should build");
         let marker = world.marker("main.comp", "binding");
-        let generated = world.generated_span(marker).unwrap();
+        let file = marker.id().expect("fixture marker should have a file ID");
+        let generated = world
+            .generated_span(marker)
+            .expect("authored marker should map to generated source");
         assert_eq!(world.authored_span(generated), Some(marker));
         let eof = world.marker("main.comp", "eof");
         assert_eq!(
-            world.authored_span(world.generated_span(eof).unwrap()),
+            world.authored_span(
+                world
+                    .generated_span(eof)
+                    .expect("authored EOF marker should map to generated source"),
+            ),
             Some(eof)
         );
         assert!(
-            world
-                .generated_span(Span::fake(marker.id().unwrap(), 4..5))
-                .is_none(),
+            world.generated_span(Span::fake(file, 4..5)).is_none(),
             "split UTF-8 is invalid"
         );
         let mut snippet = Snippet::default();
         snippet.push_text(": ");
-        snippet.push_placeholder(NonZeroU32::new(1).unwrap(), "Int");
+        snippet.push_placeholder(NonZeroU32::MIN, "Int");
         let mut builder = FixBuilder::new("annotate", marker);
-        builder.insert_snippet_after(&marker, snippet).unwrap();
+        builder
+            .insert_snippet_after(&marker, snippet)
+            .expect("valid marker should accept a trailing snippet");
         let mut diagnostic = SourceDiagnostic::error(marker, "example");
         diagnostic.labels.push(Label::secondary(eof, "end"));
         diagnostic.fixes.push(builder.build());
         let mapped = world.map_diagnostic(
             world
-                .source_map(marker.id().unwrap())
-                .unwrap()
+                .source_map(file)
+                .expect("fixture marker source should have a source map")
                 .generated_diagnostic(diagnostic.clone()),
         );
         assert_eq!(mapped, diagnostic);
         let mut generated = world
-            .source_map(marker.id().unwrap())
-            .unwrap()
+            .source_map(file)
+            .expect("fixture marker source should have a source map")
             .generated_diagnostic(diagnostic);
         generated.fixes.make_mut()[0].patches.push(Patch::Insert {
             at: 0,
@@ -1048,13 +1055,13 @@ mod tests {
                 module("mod child; fn main() { child::value(); }"),
             )
             .build()
-            .unwrap();
+            .expect("module fixture should build before the child exists");
         let entry_id = world.entry_point();
         let revision = world.graph.source_revision;
         assert!(!world.graph.diagnostics.is_empty());
         world
             .edit("src/child.cmps", "pub fn value() -> Int { 1 }")
-            .unwrap();
+            .expect("adding the referenced child should rebuild the fixture");
         assert!(
             world.graph.diagnostics.is_empty(),
             "{:?}",
@@ -1112,7 +1119,7 @@ mod tests {
             .entrypoint("main.cmps", module("fn main() {}"))
             .file("unreferenced.cmps", "let broken = (")
             .build()
-            .unwrap();
+            .expect("unreferenced malformed source should not prevent fixture construction");
         assert!(world.syntax_errors().is_empty());
         assert_eq!(world.graph.len(), 1);
     }
