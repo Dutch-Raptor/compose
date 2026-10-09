@@ -19,13 +19,13 @@ pub struct CheckedProgram {
 impl CheckedProgram {
     /// Returns the exact module graph and source snapshots that were checked.
     #[must_use]
-    pub fn graph(&self) -> &ModuleGraph {
+    pub const fn graph(&self) -> &ModuleGraph {
         &self.graph
     }
 
     /// Returns the complete static-analysis facts for this program.
     #[must_use]
-    pub fn report(&self) -> &FileCheckResult {
+    pub const fn report(&self) -> &FileCheckResult {
         &self.report
     }
 
@@ -48,13 +48,13 @@ pub struct InvalidProgram {
 impl InvalidProgram {
     /// Returns the module graph whose sources failed static validation.
     #[must_use]
-    pub fn graph(&self) -> &ModuleGraph {
+    pub const fn graph(&self) -> &ModuleGraph {
         &self.graph
     }
 
     /// Returns the recovering report, including every source diagnostic.
     #[must_use]
-    pub fn report(&self) -> &FileCheckResult {
+    pub const fn report(&self) -> &FileCheckResult {
         &self.report
     }
 
@@ -71,6 +71,10 @@ impl InvalidProgram {
 /// File-loading failures use the outer [`FileResult`]. A successfully loaded but
 /// invalid program returns [`InvalidProgram`], preserving its diagnostics without
 /// granting access to the lowering contract.
+///
+/// # Errors
+///
+/// Returns a file error if a source in `graph` cannot be loaded from `world`.
 pub fn check_checked_program(
     world: &dyn World,
     graph: ModuleGraph,

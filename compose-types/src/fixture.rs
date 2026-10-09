@@ -17,10 +17,12 @@ pub struct CheckedFixture {
 }
 impl CheckedFixture {
     /// Returns the last stage completed under the analysis contract.
-    pub fn reached(&self) -> Stage {
+    #[must_use]
+    pub const fn reached(&self) -> Stage {
         self.frontend.reached
     }
     /// Returns errors from the most recently reached stage.
+    #[must_use]
     pub fn errors(&self) -> &[SourceDiagnostic] {
         &self.frontend.errors
     }
@@ -31,6 +33,10 @@ impl CheckedFixture {
 /// Earlier diagnostics retained by the production checker are filtered from the
 /// checker stage snapshot, while genuinely new type errors remain. This lets
 /// recovery tests distinguish an accepted upstream failure from a downstream one.
+///
+/// # Errors
+///
+/// Returns a file error if a source needed by production checking cannot be loaded.
 pub fn check_fixture(world: &TestWorld, contract: &AnalysisContract) -> FileResult<CheckedFixture> {
     let mut frontend = resolve_fixture(world, contract);
     if contract.target <= Stage::Resolve

@@ -400,7 +400,7 @@ pub enum Completion {
 impl Completion {
     /// Return the available type for ordinary type checking, if there is one.
     #[must_use]
-    pub fn type_for_check(&self) -> Option<&Ty> {
+    pub const fn type_for_check(&self) -> Option<&Ty> {
         match self {
             Self::Value(ty) | Self::UnreachableValue(ty) => Some(ty),
             Self::NoNormalValue => None,
