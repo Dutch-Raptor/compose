@@ -20,15 +20,7 @@ impl PartialEq for StringIterator {
             return false;
         }
 
-        // Load the positions of each iterator.
-        let pos_a = self.byte_pos.lock().expect("Poisoned");
-        let pos_b = self.byte_pos.lock().expect("Poisoned");
-
-        if *pos_a != *pos_b {
-            return false;
-        }
-
-        true
+        super::shared_state_eq(&self.byte_pos, &other.byte_pos)
     }
 }
 
@@ -43,7 +35,10 @@ impl StringIterator {
 
 impl ValueIterator for StringIterator {
     fn next(&self, _: &mut dyn Vm) -> SourceResult<Option<Value>> {
-        let mut idx = self.byte_pos.lock().expect("Poisoned");
+        let mut idx = self
+            .byte_pos
+            .lock()
+            .expect("string iterator state lock poisoned");
 
         if *idx >= self.s.len() {
             return Ok(None);

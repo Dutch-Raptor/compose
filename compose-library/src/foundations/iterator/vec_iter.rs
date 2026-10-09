@@ -23,15 +23,7 @@ impl PartialEq for VecIter {
             return false;
         }
 
-        // Load the positions of each iterator.
-        let pos_a = self.index.lock().expect("Poisoned");
-        let pos_b = self.index.lock().expect("Poisoned");
-
-        if *pos_a != *pos_b {
-            return false;
-        }
-
-        true
+        super::shared_state_eq(&self.index, &other.index)
     }
 }
 
@@ -60,9 +52,14 @@ impl ValueIterator for VecIter {
     }
 
     fn nth(&self, _: &mut dyn Vm, n: usize) -> SourceResult<Option<Value>> {
-        let mut idx = self.index.lock().expect("Poisoned");
+        let mut idx = self
+            .index
+            .lock()
+            .expect("vector iterator state lock poisoned");
 
-        let new_idx = *idx + n;
+        let Some(new_idx) = idx.checked_add(n) else {
+            return Ok(None);
+        };
 
         if new_idx >= self.arr.len() {
             return Ok(None);

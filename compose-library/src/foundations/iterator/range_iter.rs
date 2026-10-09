@@ -13,27 +13,43 @@ use std::sync::{Arc, Mutex};
 enum RangeIterType {
     Int(i64),
     Char(u32),
+    Exhausted,
 }
 
 impl RangeIterType {
     fn nth(&mut self, n: usize) -> Option<RangeIterType> {
-        let cur_offset = n;
-        let next_offset = cur_offset + 1;
-        match self {
-            RangeIterType::Int(i) => {
-                let return_value = *i + cur_offset as i64;
-                *i += next_offset as i64;
-                Some(RangeIterType::Int(return_value))
+        let next = n.checked_add(1);
+        let (item, successor) = match *self {
+            Self::Int(current) => {
+                let item = i64::try_from(n)
+                    .ok()
+                    .and_then(|offset| current.checked_add(offset))
+                    .map(Self::Int);
+                let successor = next
+                    .and_then(|offset| i64::try_from(offset).ok())
+                    .and_then(|offset| current.checked_add(offset))
+                    .map(Self::Int);
+                (item, successor)
             }
-            RangeIterType::Char(c) => {
-                if char::from_u32(*c + cur_offset as u32).is_none() {
-                    return None;
-                };
-                *c += next_offset as u32;
-                Some(RangeIterType::Char(*c))
-            }
-        }
+            Self::Char(current) => (
+                advance_scalar(current, n).map(Self::Char),
+                next.and_then(|offset| advance_scalar(current, offset))
+                    .map(Self::Char),
+            ),
+            Self::Exhausted => return None,
+        };
+        *self = successor.unwrap_or(Self::Exhausted);
+        item
     }
+}
+
+fn advance_scalar(current: u32, offset: usize) -> Option<u32> {
+    let offset = u32::try_from(offset).ok()?;
+    let mut advanced = current.checked_add(offset)?;
+    if current < 0xD800 && advanced >= 0xD800 {
+        advanced = advanced.checked_add(0x800)?;
+    }
+    char::from_u32(advanced).map(u32::from)
 }
 
 impl IntoValue for RangeIterType {
@@ -44,6 +60,7 @@ impl IntoValue for RangeIterType {
                 "{}",
                 char::from_u32(c).expect("Invalid char code. This is a bug.")
             ))),
+            RangeIterType::Exhausted => unreachable!("exhausted ranges do not yield values"),
         }
     }
 }
@@ -64,14 +81,7 @@ impl PartialEq for RangeIter {
             return false;
         }
 
-        let cur = self.current.lock().unwrap();
-        let other_cur = other.current.lock().unwrap();
-
-        if *cur != *other_cur {
-            return false;
-        }
-
-        true
+        super::shared_state_eq(&self.current, &other.current)
     }
 }
 
@@ -108,7 +118,10 @@ impl ValueIterator for RangeIter {
     }
 
     fn nth(&self, _: &mut dyn Vm<'_>, n: usize) -> SourceResult<Option<Value>> {
-        let mut current = self.current.lock().unwrap();
+        let mut current = self
+            .current
+            .lock()
+            .expect("range iterator state lock poisoned");
         let Some(next) = current.nth(n) else {
             return Ok(None);
         };
@@ -140,5 +153,34 @@ impl ValueIterator for RangeIter {
         }
 
         Ok(Some(next.into_value()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RangeIterType, advance_scalar};
+
+    #[test]
+    fn nth_returns_the_selected_item_and_advances_past_it() {
+        let mut integers = RangeIterType::Int(10);
+        assert_eq!(integers.nth(2), Some(RangeIterType::Int(12)));
+        assert_eq!(integers.nth(0), Some(RangeIterType::Int(13)));
+
+        let mut characters = RangeIterType::Char(u32::from('a'));
+        assert_eq!(characters.nth(1), Some(RangeIterType::Char(u32::from('b'))));
+        assert_eq!(characters.nth(0), Some(RangeIterType::Char(u32::from('c'))));
+    }
+
+    #[test]
+    fn scalar_advancement_skips_surrogates_and_stops_after_unicode() {
+        assert_eq!(advance_scalar(0xD7FF, 1), Some(0xE000));
+        assert_eq!(advance_scalar(0x10_FFFF, 1), None);
+    }
+
+    #[test]
+    fn integer_advancement_exhausts_instead_of_wrapping() {
+        let mut integers = RangeIterType::Int(i64::MAX);
+        assert_eq!(integers.nth(0), Some(RangeIterType::Int(i64::MAX)));
+        assert_eq!(integers.nth(0), None);
     }
 }

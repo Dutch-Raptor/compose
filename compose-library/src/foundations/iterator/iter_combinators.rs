@@ -4,7 +4,7 @@ use crate::diag::StrResult;
 use compose_library::Value;
 use compose_library::diag::{At, SourceResult, bail};
 use compose_library::foundations::args::Args;
-use compose_library::foundations::iterator::{IterValue, ValueIterator};
+use compose_library::foundations::iterator::{IterValue, ValueIterator, shared_state_eq};
 use compose_library::foundations::support::eval_predicate;
 use compose_library::foundations::types::Func;
 use compose_library::gc::{Trace, UntypedRef};
@@ -34,14 +34,7 @@ impl PartialEq for TakeIter {
             return false;
         }
 
-        let take_a = self.take.lock().expect("mutex poisoned").clone();
-        let take_b = other.take.lock().expect("mutex poisoned").clone();
-
-        if take_a != take_b {
-            return false;
-        }
-
-        true
+        shared_state_eq(&self.take, &other.take)
     }
 }
 
@@ -82,16 +75,7 @@ impl PartialEq for SkipIter {
             return false;
         }
 
-        {
-            let skip_a = self.skip.lock().expect("mutex poisoned").clone();
-            let skip_b = self.skip.lock().expect("mutex poisoned").clone();
-
-            if skip_a != skip_b {
-                return false;
-            }
-        }
-
-        true
+        shared_state_eq(&self.skip, &other.skip)
     }
 }
 
@@ -111,7 +95,10 @@ impl ValueIterator for SkipIter {
     fn nth(&self, vm: &mut dyn Vm, n: usize) -> SourceResult<Option<Value>> {
         let mut skip = self.skip.lock().expect("Skip lock poisoned");
         let to_skip = std::mem::replace(skip.deref_mut(), 0);
-        self.inner.nth(vm, to_skip + n)
+        let Some(offset) = to_skip.checked_add(n) else {
+            return Ok(None);
+        };
+        self.inner.nth(vm, offset)
     }
 }
 
@@ -272,14 +259,7 @@ impl PartialEq for StepByIter {
             return false;
         }
 
-        let self_first_step = self.first_step.lock().expect("lock poisened").clone();
-        let other_first_step = other.first_step.lock().expect("lock poisened").clone();
-
-        if self_first_step != other_first_step {
-            return false;
-        }
-
-        true
+        shared_state_eq(&self.first_step, &other.first_step)
     }
 }
 
@@ -296,7 +276,10 @@ impl ValueIterator for StepByIter {
     }
 
     fn nth(&self, vm: &mut dyn Vm, n: usize) -> SourceResult<Option<Value>> {
-        let mut first_step = self.first_step.lock().unwrap();
+        let mut first_step = self
+            .first_step
+            .lock()
+            .expect("iterator state lock poisoned");
         let first_step = std::mem::replace(first_step.deref_mut(), false);
 
         // Compute the number of elements to skip in the underlying iterator.
@@ -312,11 +295,15 @@ impl ValueIterator for StepByIter {
         //
         // This ensures consistent stepping after the initial yield.
         let offset = if first_step {
-            self.step * n
+            self.step.checked_mul(n)
         } else {
-            self.step * (n + 1) - 1
+            n.checked_add(1)
+                .and_then(|n| self.step.checked_mul(n))
+                .and_then(|offset| offset.checked_sub(1))
         };
-
+        let Some(offset) = offset else {
+            return Ok(None);
+        };
         self.inner.nth(vm, offset)
     }
 }

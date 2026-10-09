@@ -30,6 +30,15 @@ pub use range_iter::*;
 pub use string_iter::*;
 pub use vec_iter::*;
 
+fn shared_state_eq<T: Clone + PartialEq>(left: &Arc<Mutex<T>>, right: &Arc<Mutex<T>>) -> bool {
+    if Arc::ptr_eq(left, right) {
+        return true;
+    }
+    let left = left.lock().expect("iterator state lock poisoned").clone();
+    let right = right.lock().expect("iterator state lock poisoned").clone();
+    left == right
+}
+
 #[ty(scope, cast, name = "Iterator")]
 #[derive(Debug, Clone, Copy)]
 pub struct IterValue {
@@ -56,6 +65,10 @@ impl IterValue {
         }
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "the casting interface carries diagnostics inline until a source span is attached"
+    )]
     pub fn try_from_value(
         value: Value,
         mutable: bool,
@@ -108,6 +121,10 @@ impl IterValue {
     }
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "the casting interface carries diagnostics inline until a source span is attached"
+)]
 pub fn requires_mutable_iter<T>(value: Value) -> Result<T, UnSpanned<SourceDiagnostic>> {
     Err(error!(
         Span::detached(),
@@ -362,21 +379,21 @@ pub trait ValueIterator: Debug + Send + Sync {
     }
 }
 
-macro_rules! impl_into_iter {
+macro_rules! impl_from_iter {
     (
         $($iter:ident => $ty:ty),* $(,)?
     ) => {
         $(
-            impl Into<Iter> for $ty {
-                fn into(self) -> Iter {
-                    Iter::$iter(self)
+            impl From<$ty> for Iter {
+                fn from(value: $ty) -> Iter {
+                    Iter::$iter(value)
                 }
             }
         )*
     };
 }
 
-impl_into_iter!(
+impl_from_iter!(
     String => StringIterator,
     Vector => VecIter,
     Take => TakeIter,
