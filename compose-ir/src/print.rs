@@ -26,6 +26,24 @@ impl fmt::Display for Hir<'_> {
         for (id, ty) in self.0.types.iter() {
             writeln!(formatter, "  type t{} = {ty:?}", id.index())?;
         }
+        for (index, external) in self.0.externals.iter().enumerate() {
+            writeln!(
+                formatter,
+                "  external e{index} {}: t{} {:?}",
+                external.name,
+                external.signature.index(),
+                external.evidence_parameters
+            )?;
+        }
+        for (index, implementation) in self.0.implementations.iter().enumerate() {
+            writeln!(formatter, "  implementation i{index} {implementation:?}")?;
+        }
+        for (index, interface) in self.0.interfaces.iter().enumerate() {
+            writeln!(formatter, "  interface d{index} {interface:?}")?;
+        }
+        for (index, binders) in self.0.binders.iter().enumerate() {
+            writeln!(formatter, "  binders b{index} {binders:?}")?;
+        }
         for (index, class) in self.0.classes.iter().enumerate() {
             writeln!(formatter, "  class c{index}: t{} {{", class.ty.index())?;
             for (slot, field) in class.fields.iter().enumerate() {

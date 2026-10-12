@@ -22,6 +22,7 @@ fn verifies_and_prints_minimal_hir() {
     let mut program = hir::Program::default();
     let unit = program.types.intern(TypeKind::Unit);
     program.functions.push(hir::Function {
+        evidence_parameters: eco_vec![],
         name: "root::main".into(),
         type_parameters: eco_vec![],
         locals: eco_vec![],
@@ -47,6 +48,7 @@ fn rejects_foreign_hir_region_identity() {
     let mut program = hir::Program::default();
     let unit = program.types.intern(TypeKind::Unit);
     program.functions.push(hir::Function {
+        evidence_parameters: eco_vec![],
         name: "broken".into(),
         type_parameters: eco_vec![],
         locals: eco_vec![],
@@ -109,6 +111,7 @@ fn verifier_distinguishes_initialization_from_reassignment() {
     let unit = hir.types.intern(TypeKind::Unit);
     let int = hir.types.intern(TypeKind::Int);
     hir.functions.push(hir::Function {
+        evidence_parameters: eco_vec![],
         name: "broken".into(),
         type_parameters: eco_vec![],
         locals: eco_vec![hir::Local {
@@ -199,6 +202,7 @@ fn rejects_hir_nodes_whose_declared_type_disagrees_with_their_semantics() {
     let unit = program.types.intern(TypeKind::Unit);
     let int = program.types.intern(TypeKind::Int);
     program.functions.push(hir::Function {
+        evidence_parameters: eco_vec![],
         name: "broken".into(),
         type_parameters: eco_vec![],
         locals: eco_vec![],
@@ -291,6 +295,7 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
         result: unit,
     });
     program.functions.push(hir::Function {
+        evidence_parameters: eco_vec![],
         name: "callee".into(),
         type_parameters: eco_vec![],
         locals: eco_vec![
@@ -357,6 +362,7 @@ fn verifies_indirect_calls_with_normalized_variadics_and_defaults() {
         source: None,
     });
     program.functions.push(hir::Function {
+        evidence_parameters: eco_vec![],
         name: "caller".into(),
         type_parameters: eco_vec![],
         locals: eco_vec![],
@@ -664,6 +670,7 @@ fn verifier_rejects_intrinsics_with_the_wrong_operand_type() {
     let boolean = program.types.intern(TypeKind::Bool);
     let int = program.types.intern(TypeKind::Int);
     program.functions.push(hir::Function {
+        evidence_parameters: eco_vec![],
         name: "broken".into(),
         type_parameters: eco_vec![],
         locals: eco_vec![],

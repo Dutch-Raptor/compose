@@ -379,6 +379,7 @@ dependencies = [
  "compose-utils",
  "ecow",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

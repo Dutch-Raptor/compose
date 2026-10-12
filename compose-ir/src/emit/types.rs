@@ -27,11 +27,50 @@ pub enum Error {
 pub struct TypeLowerer {
     table: TypeTable,
     binder_owners: IdAllocator<BinderOwnerId>,
+    /// Preserves declaring owners across inherited and reordered binder uses.
+    declared_owners: HashMap<compose_types::GenericOwnerId, BinderOwnerId>,
     nominals: IdRegistry<TypeName, NominalDeclarationId>,
     parameters: HashMap<TypeParameterId, TypeId>,
 }
 
 impl TypeLowerer {
+    /// Registers a binder using the declaration identity retained by checking.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a binder is reassigned or two semantic binders occupy one slot.
+    pub fn register_binder(
+        &mut self,
+        parameter: TypeParameterId,
+        declaration: compose_types::GenericBinder,
+        name: EcoString,
+    ) -> TypeId {
+        let owner = *self
+            .declared_owners
+            .entry(declaration.owner)
+            .or_insert_with(|| self.binder_owners.allocate());
+        let kind = TypeKind::Parameter {
+            owner,
+            index: BinderIndex::from_index(declaration.index.index()),
+            name,
+        };
+        if let Some(existing) = self.parameters.get(&parameter) {
+            assert_eq!(
+                self.table.get(*existing),
+                Some(&kind),
+                "generic binder reassigned"
+            );
+            return *existing;
+        }
+        let ty = self.table.intern(kind);
+        assert!(
+            !self.parameters.values().any(|existing| *existing == ty),
+            "two binders occupy one declaration slot"
+        );
+        self.parameters.insert(parameter, ty);
+        ty
+    }
+
     /// Creates an empty program-scoped type lowering session.
     #[must_use]
     pub fn new() -> Self {

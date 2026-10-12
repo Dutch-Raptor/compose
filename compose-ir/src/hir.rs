@@ -19,6 +19,67 @@ pub struct Program {
     pub classes: EcoVec<ClassLayout>,
     /// Functions in stable identity order.
     pub functions: EcoVec<Function>,
+    /// Runtime declarations in external identity order, retained for linkage and verification.
+    pub externals: EcoVec<ExternalDeclaration>,
+    /// Coherent implementation contracts in checked implementation identity order.
+    pub implementations: EcoVec<Implementation>,
+    /// Declaring binder groups; callables may inherit these without owning them.
+    pub binders: EcoVec<BinderDeclaration>,
+    /// Interface application and dynamic-slot contracts.
+    pub interfaces: EcoVec<InterfaceDeclaration>,
+}
+
+/// One declaration's own ordered generic binders, excluding inherited binders.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BinderDeclaration {
+    /// Parameter types with one declaring owner and consecutive positions.
+    pub parameters: EcoVec<TypeId>,
+}
+
+/// Application binders and callable contracts for one interface's dynamic slots.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InterfaceDeclaration {
+    /// Interface type applied to its authored binders.
+    pub ty: TypeId,
+    /// Application binders in declaration order.
+    pub type_parameters: EcoVec<TypeId>,
+    /// Dynamic slot signatures with an erased, interface-typed receiver.
+    pub methods: EcoVec<TypeId>,
+}
+
+/// Portable linkage contract for one runtime-provided callable.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExternalDeclaration {
+    /// Library declaration name used to link the runtime implementation.
+    pub name: EcoString,
+    /// Generic callable type before applying call-site substitutions.
+    pub signature: TypeId,
+    /// Binders in declaration order.
+    pub type_parameters: EcoVec<TypeId>,
+    /// Required witnesses in declaration order.
+    pub evidence_parameters: EcoVec<EvidenceRequirement>,
+}
+
+/// The relationship guaranteed by one declared witness slot.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EvidenceRequirement {
+    /// Type that provides the witness.
+    pub target: TypeId,
+    /// Applied interface provided by the witness.
+    pub interface: TypeId,
+    /// Whether the witness grants concrete rather than only dynamic dispatch.
+    pub concrete: bool,
+}
+
+/// A coherent implementation template and the witnesses needed to construct it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Implementation {
+    /// Implementation binders in substitution order.
+    pub type_parameters: EcoVec<TypeId>,
+    /// Target and applied interface proven by this implementation.
+    pub provides: EvidenceRequirement,
+    /// Nested witness contracts in declaration order.
+    pub requirements: EcoVec<EvidenceRequirement>,
 }
 
 /// Generic logical storage layout for one source class.
@@ -52,6 +113,8 @@ pub struct Function {
     pub name: EcoString,
     /// Generic binders in declaration order.
     pub type_parameters: EcoVec<TypeId>,
+    /// Witness slots available to this function's body in declaration order.
+    pub evidence_parameters: EcoVec<EvidenceRequirement>,
     /// Locals in stable identity order, including parameters and captures.
     pub locals: EcoVec<Local>,
     /// Parameters in normalized declaration-slot order.
@@ -192,10 +255,7 @@ pub enum CallTarget {
     /// Compose function whose concrete instance is selected during monomorphisation.
     Function(HirFunctionId),
     /// Runtime-provided function declaration.
-    External {
-        declaration: ExternalDeclarationId,
-        signature: TypeId,
-    },
+    External { declaration: ExternalDeclarationId },
     /// First-class callable value carrying code and any captured environment.
     Indirect(NodeId),
     /// Method slot selected from an existential interface value.
@@ -223,6 +283,8 @@ pub enum EvidencePlan {
     /// Statically selected coherent implementation and its nested requirements.
     Static {
         implementation: ImplementationId,
+        /// Instantiated types in the implementation's binder order.
+        type_arguments: EcoVec<TypeId>,
         arguments: EcoVec<Self>,
     },
     /// Witness supplied by a generic declaration's bound slot.

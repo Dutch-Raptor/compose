@@ -33,7 +33,8 @@ fn collect_lambdas<'a>(
             continue;
         }
         if let Some(lambda) = child.cast::<Lambda<'_>>() {
-            let expression = report.source()
+            let expression = report
+                .source()
                 .expression_ids()
                 .get_expr_id(lambda.span())
                 .ok_or(Error::MissingFact {
@@ -84,7 +85,8 @@ pub(super) fn emit_lambda(
     let mut emitter = program.body_emitter(typing);
     for capture in typing.captures().get(&expression).into_iter().flatten() {
         let name = emitter
-            .report.source()
+            .report
+            .source()
             .resolution()
             .symbol_table()
             .get(capture.binding)
@@ -101,6 +103,7 @@ pub(super) fn emit_lambda(
         |range| eco_format!("lambda@{}..{}", range.start, range.end),
     );
     Ok(hir::Function {
+        evidence_parameters: eco_vec![],
         name,
         type_parameters: eco_vec![],
         locals: emitter.locals,

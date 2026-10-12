@@ -8,7 +8,7 @@
 use super::{Input, TypeError, TypeLowerer, collect_types};
 use crate::hir;
 use crate::source_map::SourceOrigin;
-use crate::{ExternalDeclarationId, HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId};
+use crate::{HirFunctionId, LocalId, NodeId, RegionId, SourceId, TypeId};
 use compose_resolve::{ExprId, SymbolId};
 use compose_syntax::ast::{
     Arg, AssignOp, AstNode, BinOp, CodeBlock, Condition, Expr, FnItem, ParamKind, Pattern,
@@ -17,10 +17,10 @@ use compose_syntax::ast::{
 use compose_syntax::{Span, SyntaxNode};
 use compose_typeinfo::{FieldId, FunctionId};
 use compose_types::{NormalizedArgument, PlaceCapability, TypingResult};
-use compose_utils::id::IdRegistry;
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use std::collections::HashMap;
 
+mod externals;
 mod lambda;
 
 /// Failure to translate valid checked syntax into HIR.
@@ -42,8 +42,11 @@ impl From<TypeError> for Error {
     }
 }
 
+/// Joins checked callable identities to the functions retained by this HIR program.
 struct CallableIds {
+    /// Source declarations, including inherent and interface implementation methods.
     functions: HashMap<FunctionId, HirFunctionId>,
+    /// Lambda code declarations keyed by their owning source expression.
     lambdas: HashMap<ExprId, HirFunctionId>,
 }
 
@@ -74,10 +77,13 @@ impl CallableIds {
     }
 }
 
+/// Program-wide type, callable, linkage, and provenance ownership shared across bodies.
 struct ProgramEmitter<'report> {
+    /// Valid-only callable decisions shared by all emitted bodies.
+    checked: &'report compose_types::CheckedProgram,
     report: &'report compose_types::FileCheckResult,
     callables: CallableIds,
-    externals: IdRegistry<FunctionId, ExternalDeclarationId>,
+    externals: externals::ExternalDeclarations,
     types: TypeLowerer,
     sources: crate::source_map::SourceMap,
 }
@@ -99,9 +105,10 @@ pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
     let functions = source_functions(input)?;
     let lambdas = lambda::source_lambdas(input)?;
     let mut emitter = ProgramEmitter {
+        checked,
         report,
         callables: CallableIds::new(&functions, &lambdas),
-        externals: IdRegistry::new(),
+        externals: externals::ExternalDeclarations::default(),
         types: collect_types(input)?,
         sources: crate::source_map::SourceMap::default(),
     };
@@ -114,11 +121,18 @@ pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
     for (expression, lambda) in lambdas {
         emitted_functions.push(lambda::emit_lambda(&mut emitter, lambda, expression)?);
     }
+    let implementations = emit_implementations(report, &mut emitter.types)?;
+    let binders = emit_binders(report, &emitter.types);
+    let interfaces = emit_interfaces(report, &mut emitter.types)?;
     let program = hir::Program {
         types: emitter.types.finish(),
         sources: emitter.sources,
         classes,
         functions: emitted_functions,
+        externals: emitter.externals.finish(),
+        implementations,
+        binders,
+        interfaces,
     };
     crate::verify::verify_hir(&program).map_err(Error::Invalid)?;
     Ok(program)
@@ -162,6 +176,153 @@ fn emit_class_layouts(
         .collect()
 }
 
+/// Lowers witness contracts without selecting or solving implementation evidence.
+fn emit_bounds(
+    bounds: &[(
+        compose_types::DeclaredType,
+        compose_types::DeclaredType,
+        compose_typeinfo::EvidenceMode,
+    )],
+    types: &mut TypeLowerer,
+) -> Result<EcoVec<hir::EvidenceRequirement>, Error> {
+    bounds
+        .iter()
+        .map(|(target, interface, mode)| {
+            Ok(hir::EvidenceRequirement {
+                target: types.lower_declared(target)?,
+                interface: types.lower_declared(interface)?,
+                concrete: *mode == compose_typeinfo::EvidenceMode::Concrete,
+            })
+        })
+        .collect()
+}
+
+/// Retains implementation contracts in their checked identity order.
+fn emit_implementations(
+    report: &compose_types::FileCheckResult,
+    types: &mut TypeLowerer,
+) -> Result<EcoVec<hir::Implementation>, Error> {
+    report
+        .declarations()
+        .implementations()
+        .iter()
+        .map(|implementation| {
+            Ok(hir::Implementation {
+                type_parameters: {
+                    let mut parameters = std::collections::BTreeSet::new();
+                    compose_typeinfo::coherence::parameters(&implementation.target, &mut |id| {
+                        parameters.insert(id);
+                    });
+                    compose_typeinfo::coherence::parameters(&implementation.interface, &mut |id| {
+                        parameters.insert(id);
+                    });
+                    let mut parameters: Vec<_> = parameters.into_iter().collect();
+                    parameters.sort_by_key(|parameter| {
+                        let declaration = report.declarations().binders()[parameter];
+                        (declaration.owner, declaration.index)
+                    });
+                    parameters
+                        .into_iter()
+                        .map(|parameter| {
+                            types
+                                .parameter(parameter)
+                                .expect("registered implementation binder")
+                        })
+                        .collect()
+                },
+                provides: hir::EvidenceRequirement {
+                    target: types.lower_declared(&implementation.target)?,
+                    interface: types.lower_declared(&implementation.interface)?,
+                    concrete: true,
+                },
+                requirements: emit_bounds(&implementation.bounds, types)?,
+            })
+        })
+        .collect()
+}
+
+/// Retains declaring binder groups independently of callable inheritance.
+fn emit_binders(
+    report: &compose_types::FileCheckResult,
+    types: &TypeLowerer,
+) -> EcoVec<hir::BinderDeclaration> {
+    let mut groups: std::collections::BTreeMap<_, Vec<_>> = std::collections::BTreeMap::new();
+    for (parameter, declaration) in report.declarations().binders() {
+        groups.entry(declaration.owner).or_default().push((
+            declaration.index,
+            types
+                .parameter(*parameter)
+                .expect("registered generic binder"),
+        ));
+    }
+    groups
+        .into_values()
+        .map(|mut group| {
+            group.sort_by_key(|(index, _)| *index);
+            hir::BinderDeclaration {
+                parameters: group.into_iter().map(|(_, parameter)| parameter).collect(),
+            }
+        })
+        .collect()
+}
+
+/// Exports interface slots without performing member selection during emission.
+fn emit_interfaces(
+    report: &compose_types::FileCheckResult,
+    types: &mut TypeLowerer,
+) -> Result<EcoVec<hir::InterfaceDeclaration>, Error> {
+    let mut interfaces: EcoVec<_> = report
+        .declarations()
+        .interfaces()
+        .iter()
+        .map(|(name, layout)| {
+            let interface = compose_types::DeclaredType::App(
+                name.clone(),
+                layout
+                    .parameters
+                    .iter()
+                    .map(|parameter| compose_types::DeclaredType::Param(*parameter))
+                    .collect(),
+            );
+            let methods = layout
+                .dynamic_methods
+                .iter()
+                .map(|method| {
+                    let signature = report
+                        .function(*method)
+                        .expect("interface callable signature")
+                        .signature;
+                    let mut parameters = signature.parameters.clone();
+                    if let Some(receiver) = parameters.first_mut() {
+                        receiver.ty = interface.clone();
+                    }
+                    types
+                        .lower_declared(&compose_types::DeclaredType::Fn(
+                            parameters,
+                            Box::new(signature.result.clone()),
+                        ))
+                        .map_err(Error::from)
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(hir::InterfaceDeclaration {
+                ty: types.lower_declared(&interface)?,
+                type_parameters: layout
+                    .parameters
+                    .iter()
+                    .map(|parameter| {
+                        types
+                            .parameter(*parameter)
+                            .expect("registered interface binder")
+                    })
+                    .collect(),
+                methods,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+    interfaces.make_mut().sort_by_key(|interface| interface.ty);
+    Ok(interfaces)
+}
+
 fn source_functions<'a>(input: &'a Input<'_>) -> Result<Vec<(FnItem<'a>, FunctionId)>, Error> {
     let report = input.checked_program().report();
     let mut items = Vec::new();
@@ -175,14 +336,16 @@ fn source_functions<'a>(input: &'a Input<'_>) -> Result<Vec<(FnItem<'a>, Functio
                 span: item.span(),
                 fact: "function name",
             })?;
-            let expression = report.source()
+            let expression = report
+                .source()
                 .expression_ids()
                 .get_expr_id(name.span())
                 .ok_or(Error::MissingFact {
                     span: name.span(),
                     fact: "function name identity",
                 })?;
-            let symbol = report.source()
+            let symbol = report
+                .source()
                 .resolution()
                 .expr_to_symbol()
                 .get(&expression)
@@ -223,6 +386,7 @@ impl<'report> ProgramEmitter<'report> {
     /// Starts emission for one checked body while sharing program-wide identities.
     fn body_emitter<'a>(&'a mut self, typing: &'report TypingResult) -> BodyEmitter<'a, 'report> {
         BodyEmitter {
+            checked: self.checked,
             report: self.report,
             typing,
             function_ids: &self.callables.functions,
@@ -253,22 +417,24 @@ impl<'report> ProgramEmitter<'report> {
                 fact: "function signature",
             })?;
         let body_id = self
-            .report.source()
+            .report
+            .source()
             .expression_ids()
             .get_expr_id(item.span())
             .ok_or(Error::MissingFact {
                 span: item.span(),
                 fact: "function body identity",
             })?;
-        let typing = self
-            .report
-            .expressions()
-            .bodies()
-            .get(&body_id)
-            .ok_or(Error::MissingFact {
-                span: item.span(),
-                fact: "function body types",
-            })?;
+        let typing =
+            self.report
+                .expressions()
+                .bodies()
+                .get(&body_id)
+                .ok_or(Error::MissingFact {
+                    span: item.span(),
+                    fact: "function body types",
+                })?;
+        let evidence_parameters = emit_bounds(&signature.bounds, &mut self.types)?;
         let mut emitter = self.body_emitter(typing);
 
         let parameters = emitter.emit_function_parameters(item, &signature.parameters)?;
@@ -279,20 +445,23 @@ impl<'report> ProgramEmitter<'report> {
         let entry_region = emitter.emit_block(body.to_untyped(), RegionExit::Return)?;
         let entry = emitter.add_region(entry_region);
         let symbol = emitter
-            .report.source()
+            .report
+            .source()
             .resolution()
             .symbol_table()
             .get(function_id)
             .expect("checked function identity")
             .metadata();
         let module = emitter
-            .report.source()
+            .report
+            .source()
             .resolution()
             .modules()
             .iter()
             .find(|module| module.id == symbol.module_id)
             .map_or("root", |module| module.name.as_str());
         Ok(hir::Function {
+            evidence_parameters,
             name: eco_format!("{module}::{}", symbol.name),
             type_parameters: signature
                 .type_parameters
@@ -317,12 +486,15 @@ impl<'report> ProgramEmitter<'report> {
     }
 }
 
+/// One function's storage, values, and regions with access to immutable checked facts.
 struct BodyEmitter<'a, 'report> {
+    /// Complete immutable decisions for normalized checked calls.
+    checked: &'report compose_types::CheckedProgram,
     report: &'report compose_types::FileCheckResult,
     typing: &'report TypingResult,
     function_ids: &'a HashMap<FunctionId, HirFunctionId>,
     lambda_ids: &'a HashMap<ExprId, HirFunctionId>,
-    externals: &'a mut IdRegistry<FunctionId, ExternalDeclarationId>,
+    externals: &'a mut externals::ExternalDeclarations,
     types: &'a mut TypeLowerer,
     sources: &'a mut crate::source_map::SourceMap,
     locals: EcoVec<hir::Local>,
@@ -425,14 +597,14 @@ impl BodyEmitter<'_, '_> {
                             construct: "uninitialized local bindings",
                         })?)?;
                     let symbol = self.symbol(name.span())?;
-                    let ty = self
-                        .typing
-                        .binding_types()
-                        .get(&symbol)
-                        .ok_or(Error::MissingFact {
-                            span: name.span(),
-                            fact: "local binding type",
-                        })?;
+                    let ty =
+                        self.typing
+                            .binding_types()
+                            .get(&symbol)
+                            .ok_or(Error::MissingFact {
+                                span: name.span(),
+                                fact: "local binding type",
+                            })?;
                     let ty = self.types.lower(ty)?;
                     let local = self.add_local(
                         symbol,
@@ -536,9 +708,15 @@ impl BodyEmitter<'_, '_> {
                 if let Some(local) = self.local_ids.get(&symbol) {
                     hir::NodeKind::Load(hir::Place::Local(*local))
                 } else {
-                    let canonical = self.report.source().resolution().symbol_table().canonical(symbol);
+                    let canonical = self
+                        .report
+                        .source()
+                        .resolution()
+                        .symbol_table()
+                        .canonical(symbol);
                     let function = self
-                        .report.source()
+                        .report
+                        .source()
                         .resolution()
                         .symbol_table()
                         .function_id(canonical)
@@ -703,7 +881,8 @@ impl BodyEmitter<'_, '_> {
                 fact: "lambda HIR identity",
             })?;
         let captures = self
-            .typing.captures()
+            .typing
+            .captures()
             .get(&expression)
             .into_iter()
             .flatten()
@@ -1024,7 +1203,8 @@ impl BodyEmitter<'_, '_> {
             .get(&expression)
             .copied()
             .or_else(|| {
-                self.report.source()
+                self.report
+                    .source()
                     .resolution()
                     .expr_to_symbol()
                     .get(&expression)
@@ -1034,9 +1214,15 @@ impl BodyEmitter<'_, '_> {
                 span,
                 fact: "resolved field symbol",
             })?;
-        let canonical = self.report.source().resolution().symbol_table().canonical(symbol);
+        let canonical = self
+            .report
+            .source()
+            .resolution()
+            .symbol_table()
+            .canonical(symbol);
         let field = self
-            .report.source()
+            .report
+            .source()
             .resolution()
             .symbol_table()
             .field_id(canonical)
@@ -1053,13 +1239,48 @@ impl BodyEmitter<'_, '_> {
         call_id: ExprId,
         result: TypeId,
     ) -> Result<NodeId, Error> {
-        let callee = call.callee();
-        let callee_id = self.expression(callee.span())?;
-        let (selected, target) = self.emit_call_target(callee, callee_id)?;
+        let checked = self.checked.call(call_id).expect("normalized checked call");
+        let selected = checked.target();
+        let target = match selected {
+            compose_types::CheckedCallTarget::Declaration(function) => {
+                if let Some(source) = self.function_ids.get(&function) {
+                    hir::CallTarget::Function(*source)
+                } else {
+                    hir::CallTarget::External {
+                        declaration: self.externals.select(function, self.report, self.types)?,
+                    }
+                }
+            }
+            compose_types::CheckedCallTarget::Indirect => {
+                hir::CallTarget::Indirect(self.emit_expr(call.callee())?)
+            }
+        };
+        let receiver = if let Some(receiver_id) = checked.normalized().receiver {
+            let Expr::FieldAccess(access) = call.callee() else {
+                unreachable!("checked method syntax");
+            };
+            assert_eq!(self.expression(access.target().span())?, receiver_id);
+            Some(self.emit_expr(access.target())?)
+        } else {
+            None
+        };
         self.emit_authored_call_arguments(call)?;
-        let arguments = self.normalized_call_arguments(call_id, call.span())?;
-        let type_arguments = self.call_type_arguments(selected, callee_id, callee.span())?;
-        self.reject_call_evidence(callee_id, callee.span())?;
+        let mut arguments = self.normalized_call_arguments(call_id, call.span())?;
+        if let Some(receiver) = receiver {
+            arguments.insert(0, hir::CallArgument::Value(receiver));
+        }
+        let type_arguments = checked
+            .type_arguments()
+            .iter()
+            .map(|ty| self.types.lower(ty))
+            .collect::<Result<Vec<_>, _>>()?
+            .into();
+        if !checked.evidence().is_empty() {
+            return Err(Error::Unsupported {
+                span: call.span(),
+                construct: "call implementation evidence",
+            });
+        }
         let value = self.push(
             result,
             hir::NodeKind::Call {
@@ -1072,49 +1293,6 @@ impl BodyEmitter<'_, '_> {
         );
         self.values.insert(call_id, value);
         Ok(value)
-    }
-
-    /// Selects the statically resolved, external, or indirect target of one call.
-    fn emit_call_target(
-        &mut self,
-        callee: Expr<'_>,
-        callee_id: ExprId,
-    ) -> Result<(Option<FunctionId>, hir::CallTarget), Error> {
-        let selected = self
-            .report.source()
-            .resolution()
-            .expr_to_symbol()
-            .get(&callee_id)
-            .copied()
-            .map(|symbol| self.report.source().resolution().symbol_table().canonical(symbol))
-            .and_then(|symbol| {
-                self.report.source()
-                    .resolution()
-                    .symbol_table()
-                    .function_id(symbol)
-            });
-        let target = if let Some(function) = selected {
-            if let Some(source) = self.function_ids.get(&function) {
-                hir::CallTarget::Function(*source)
-            } else {
-                let declaration = self.externals.intern(function);
-                let signature =
-                    self.typing
-                        .expression_types()
-                        .get(&callee_id)
-                        .ok_or(Error::MissingFact {
-                            span: callee.span(),
-                            fact: "external function type",
-                        })?;
-                hir::CallTarget::External {
-                    declaration,
-                    signature: self.types.lower(signature)?,
-                }
-            }
-        } else {
-            hir::CallTarget::Indirect(self.emit_expr(callee)?)
-        };
-        Ok((selected, target))
     }
 
     /// Emits authored arguments in source evaluation order for later normalization.
@@ -1140,14 +1318,14 @@ impl BodyEmitter<'_, '_> {
         call_id: ExprId,
         span: Span,
     ) -> Result<EcoVec<hir::CallArgument>, Error> {
-        let normalized = self
-            .typing
-            .normalized_calls()
-            .get(&call_id)
-            .ok_or(Error::MissingFact {
-                span,
-                fact: "normalized call arguments",
-            })?;
+        let normalized =
+            self.typing
+                .normalized_calls()
+                .get(&call_id)
+                .ok_or(Error::MissingFact {
+                    span,
+                    fact: "normalized call arguments",
+                })?;
         let arguments = normalized
             .arguments
             .iter()
@@ -1180,53 +1358,6 @@ impl BodyEmitter<'_, '_> {
         Ok(arguments.into())
     }
 
-    /// Lowers the checked generic substitutions selected for one direct call.
-    fn call_type_arguments(
-        &mut self,
-        selected: Option<FunctionId>,
-        callee_id: ExprId,
-        span: Span,
-    ) -> Result<EcoVec<TypeId>, Error> {
-        let arguments = selected
-            .and_then(|function| self.report.declarations().signatures().get(&function))
-            .map(|signature| {
-                let substitutions = self.typing.instantiations().get(&callee_id);
-                signature
-                    .type_parameters
-                    .iter()
-                    .map(|parameter| {
-                        substitutions
-                            .and_then(|substitutions| substitutions.get(parameter))
-                            .ok_or(Error::MissingFact {
-                                span,
-                                fact: "generic call substitution",
-                            })
-                            .and_then(|ty| self.types.lower(ty).map_err(Error::from))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?
-            .unwrap_or_default();
-        Ok(arguments.into())
-    }
-
-    /// Rejects evidence-bearing calls until HIR has a lowering representation for them.
-    fn reject_call_evidence(&self, callee_id: ExprId, span: Span) -> Result<(), Error> {
-        if self
-            .typing
-            .evidence()
-            .get(&callee_id)
-            .is_some_and(|e| !e.is_empty())
-        {
-            Err(Error::Unsupported {
-                span,
-                construct: "call implementation evidence",
-            })
-        } else {
-            Ok(())
-        }
-    }
-
     fn add_local(
         &mut self,
         symbol: SymbolId,
@@ -1257,7 +1388,8 @@ impl BodyEmitter<'_, '_> {
     }
 
     fn expression(&self, span: Span) -> Result<ExprId, Error> {
-        self.report.source()
+        self.report
+            .source()
             .expression_ids()
             .get_expr_id(span)
             .ok_or(Error::MissingFact {
@@ -1268,7 +1400,8 @@ impl BodyEmitter<'_, '_> {
 
     fn symbol(&self, span: Span) -> Result<SymbolId, Error> {
         let expression = self.expression(span)?;
-        self.report.source()
+        self.report
+            .source()
             .resolution()
             .expr_to_symbol()
             .get(&expression)

@@ -1,9 +1,7 @@
 //! Adapter from valid static-analysis output into generic HIR.
 
 use crate::TypeTable;
-use compose_typeinfo::TypeParameterId;
-use compose_types::{CheckedEvidence, CheckedProgram, DeclaredType, EvidenceSource};
-use std::collections::HashSet;
+use compose_types::{CheckedEvidence, CheckedProgram, EvidenceSource};
 
 mod hir;
 mod types;
@@ -53,13 +51,14 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
     let symbols = report.source().resolution().symbol_table();
     let mut lowerer = TypeLowerer::new();
 
+    for (parameter, declaration) in report.declarations().binders() {
+        let name = symbols
+            .get(*parameter)
+            .map_or_else(|| "T".into(), |symbol| symbol.metadata().name.clone());
+        lowerer.register_binder(*parameter, *declaration, name);
+    }
+
     for signature in report.declarations().signatures().values() {
-        lowerer.register_parameters(signature.type_parameters.iter().map(|parameter| {
-            let name = symbols
-                .get(*parameter)
-                .map_or_else(|| "T".into(), |symbol| symbol.metadata().name.clone());
-            (*parameter, name)
-        }));
         for parameter in &signature.parameters {
             lowerer.lower_declared(&parameter.ty)?;
         }
@@ -76,7 +75,6 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
         .values()
         .chain(report.declarations().member_types().values())
     {
-        register_declared_parameters(&mut lowerer, symbols, ty);
         lowerer.lower_declared(ty)?;
     }
     for implementation in report.declarations().implementations() {
@@ -85,17 +83,6 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
             types.push(target);
             types.push(interface);
         }
-        let mut parameters = Vec::new();
-        let mut seen = HashSet::new();
-        for ty in &types {
-            collect_declared_parameters(ty, &mut seen, &mut parameters);
-        }
-        lowerer.register_parameters(parameters.into_iter().map(|parameter| {
-            let name = symbols
-                .get(parameter)
-                .map_or_else(|| "T".into(), |symbol| symbol.metadata().name.clone());
-            (parameter, name)
-        }));
         for ty in types {
             lowerer.lower_declared(ty)?;
         }
@@ -117,7 +104,12 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
             .expression_types()
             .values()
             .chain(body.binding_types().values())
-            .chain(body.captures().values().flatten().map(|capture| &capture.ty))
+            .chain(
+                body.captures()
+                    .values()
+                    .flatten()
+                    .map(|capture| &capture.ty),
+            )
         {
             lowerer.lower(ty)?;
         }
@@ -125,54 +117,18 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
     Ok(lowerer)
 }
 
-fn register_declared_parameters(
-    lowerer: &mut TypeLowerer,
-    symbols: &compose_resolve::symbol::SymbolTable,
-    ty: &DeclaredType,
-) {
-    let mut parameters = Vec::new();
-    collect_declared_parameters(ty, &mut HashSet::new(), &mut parameters);
-    lowerer.register_parameters(parameters.into_iter().map(|parameter| {
-        let name = symbols
-            .get(parameter)
-            .map_or_else(|| "T".into(), |symbol| symbol.metadata().name.clone());
-        (parameter, name)
-    }));
-}
-
-fn collect_declared_parameters(
-    ty: &DeclaredType,
-    seen: &mut HashSet<TypeParameterId>,
-    output: &mut Vec<TypeParameterId>,
-) {
-    match ty {
-        DeclaredType::Param(parameter) if seen.insert(*parameter) => output.push(*parameter),
-        DeclaredType::App(_, arguments) => {
-            for argument in arguments {
-                collect_declared_parameters(argument, seen, output);
-            }
-        }
-        DeclaredType::Fn(parameters, result) => {
-            for parameter in parameters {
-                collect_declared_parameters(&parameter.ty, seen, output);
-            }
-            collect_declared_parameters(result, seen, output);
-        }
-        DeclaredType::Int
-        | DeclaredType::Bool
-        | DeclaredType::Str
-        | DeclaredType::Unit
-        | DeclaredType::Never
-        | DeclaredType::Param(_)
-        | DeclaredType::Unknown(_)
-        | DeclaredType::Var(_) => {}
-    }
-}
-
 fn lower_evidence(lowerer: &mut TypeLowerer, evidence: &CheckedEvidence) -> Result<(), TypeError> {
     lowerer.lower(&evidence.target)?;
     lowerer.lower(&evidence.interface)?;
-    if let EvidenceSource::Implementation { arguments, .. } = &evidence.source {
+    if let EvidenceSource::Implementation {
+        arguments,
+        type_arguments,
+        ..
+    } = &evidence.source
+    {
+        for (_, argument) in type_arguments {
+            lowerer.lower(argument)?;
+        }
         for argument in arguments {
             lower_evidence(lowerer, argument)?;
         }

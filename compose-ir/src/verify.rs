@@ -1,5 +1,7 @@
 //! Structural and type-reference verification for persistent IR.
 
+mod evidence;
+
 use crate::{BlockId, NodeId, SourceId, TypeId, ValueId, hir, mir};
 use std::collections::HashSet;
 use std::fmt;
@@ -266,18 +268,75 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
     verify_types(&program.types)?;
     verify_sources(&program.sources)?;
     let mut generic_owners = HashSet::new();
-    verify_hir_classes(program, &mut generic_owners)?;
+    for (index, declaration) in program.binders.iter().enumerate() {
+        verify_generic_binders(
+            &program.types,
+            &declaration.parameters,
+            &format!("hir.binder[{index}]"),
+            "declaration",
+            &mut generic_owners,
+        )?;
+    }
+    for (parameter, kind) in program.types.iter() {
+        if matches!(kind, crate::TypeKind::Parameter { .. })
+            && !program
+                .binders
+                .iter()
+                .any(|declaration| declaration.parameters.contains(&parameter))
+        {
+            return Err(Error::new(
+                "hir.binders",
+                "parameter type has no declaring binder group",
+            ));
+        }
+    }
+    for (index, interface) in program.interfaces.iter().enumerate() {
+        let path = format!("hir.interface[{index}]");
+        if !matches!(program.types.get(interface.ty), Some(crate::TypeKind::Nominal { arguments, .. }) if arguments == &interface.type_parameters)
+        {
+            return Err(Error::new(
+                &path,
+                "interface application differs from its declaration binders",
+            ));
+        }
+        for method in &interface.methods {
+            if !matches!(
+                program.types.get(*method),
+                Some(crate::TypeKind::Function { .. })
+            ) {
+                return Err(Error::new(&path, "interface slot is not callable"));
+            }
+        }
+    }
+    for (index, external) in program.externals.iter().enumerate() {
+        let path = format!("hir.external[{index}]");
+        if !matches!(
+            program.types.get(external.signature),
+            Some(crate::TypeKind::Function { .. })
+        ) {
+            return Err(Error::new(&path, "external declaration is not callable"));
+        }
+        verify_binder_uses(&program.types, &external.type_parameters, &path)?;
+        for requirement in &external.evidence_parameters {
+            verify_requirement(&program.types, requirement, &path)?;
+        }
+    }
+    for (index, implementation) in program.implementations.iter().enumerate() {
+        let path = format!("hir.implementation[{index}]");
+        verify_requirement(&program.types, &implementation.provides, &path)?;
+        for requirement in &implementation.requirements {
+            verify_requirement(&program.types, requirement, &path)?;
+        }
+    }
+    verify_hir_classes(program)?;
     for (function_index, function) in program.functions.iter().enumerate() {
-        verify_hir_function(program, function, function_index, &mut generic_owners)?;
+        verify_hir_function(program, function, function_index)?;
     }
     Ok(())
 }
 
-/// Verifies class layouts and records their generic identity domains.
-fn verify_hir_classes(
-    program: &hir::Program,
-    generic_owners: &mut HashSet<crate::BinderOwnerId>,
-) -> Result<(), Error> {
+/// Verifies class layouts and their references to declared generic binders.
+fn verify_hir_classes(program: &hir::Program) -> Result<(), Error> {
     let mut declarations = HashSet::new();
     for (class_index, class) in program.classes.iter().enumerate() {
         let path = format!("hir.class[{class_index}]");
@@ -302,13 +361,7 @@ fn verify_hir_classes(
                 "class layout type arguments differ from its binders",
             ));
         }
-        verify_generic_binders(
-            &program.types,
-            &class.type_parameters,
-            &path,
-            "class",
-            generic_owners,
-        )?;
+        verify_binder_uses(&program.types, &class.type_parameters, &path)?;
         for (field_index, field) in class.fields.iter().enumerate() {
             let field_path = format!("{path}.field[{field_index}]");
             type_exists(&program.types, field.ty, &field_path)?;
@@ -323,7 +376,6 @@ fn verify_hir_function(
     program: &hir::Program,
     function: &hir::Function,
     function_index: usize,
-    generic_owners: &mut HashSet<crate::BinderOwnerId>,
 ) -> Result<(), Error> {
     let path = format!("hir.fn[{function_index}]");
     type_exists(&program.types, function.result, &path)?;
@@ -332,18 +384,15 @@ fn verify_hir_function(
         return Err(Error::new(&path, "entry region is out of range"));
     }
     verify_hir_parameters(program, function, &path)?;
+    for requirement in &function.evidence_parameters {
+        verify_requirement(&program.types, requirement, &path)?;
+    }
     for (local_index, local) in function.locals.iter().enumerate() {
         let local_path = format!("{path}.local[{local_index}]");
         type_exists(&program.types, local.ty, &local_path)?;
         source_exists(&program.sources, local.source, &local_path)?;
     }
-    verify_generic_binders(
-        &program.types,
-        &function.type_parameters,
-        &path,
-        "generic",
-        generic_owners,
-    )?;
+    verify_binder_uses(&program.types, &function.type_parameters, &path)?;
     verify_hir_regions(program, function, &path)
 }
 
@@ -865,9 +914,31 @@ fn verify_hir_node(
                 hir::CallTarget::Vtable {
                     interface,
                     signature,
-                    ..
+                    slot,
                 } => {
                     type_exists(&program.types, *interface, path)?;
+                    let Some(crate::TypeKind::Nominal {
+                        declaration,
+                        arguments: interface_arguments,
+                        ..
+                    }) = program.types.get(*interface)
+                    else {
+                        return Err(Error::new(path, "vtable interface is not nominal"));
+                    };
+                    let contract = program.interfaces.iter().find(|contract| matches!(program.types.get(contract.ty), Some(crate::TypeKind::Nominal { declaration: candidate, .. }) if candidate == declaration)).ok_or_else(|| Error::new(path, "vtable interface has no declaration"))?;
+                    let method = contract
+                        .methods
+                        .get(slot.index())
+                        .ok_or_else(|| Error::new(path, "vtable slot is out of range"))?;
+                    require_substituted_type(
+                        &program.types,
+                        *signature,
+                        *method,
+                        &contract.type_parameters,
+                        interface_arguments,
+                        path,
+                        "vtable slot signature",
+                    )?;
                     let Some(crate::TypeKind::Function { parameters, result }) =
                         program.types.get(*signature)
                     else {
@@ -875,17 +946,104 @@ fn verify_hir_node(
                     };
                     call.signature(arguments, parameters, *result, node.ty)?;
                 }
-                hir::CallTarget::External { signature, .. } => {
+                hir::CallTarget::External { declaration } => {
+                    let callee = program
+                        .externals
+                        .get(declaration.index())
+                        .ok_or_else(|| Error::new(path, "external declaration is out of range"))?;
+                    if type_arguments.len() != callee.type_parameters.len() {
+                        return Err(Error::new(
+                            path,
+                            "external call type argument count differs from its declaration",
+                        ));
+                    }
                     let Some(crate::TypeKind::Function { parameters, result }) =
-                        program.types.get(*signature)
+                        program.types.get(callee.signature)
                     else {
                         return Err(Error::new(path, "external call signature is not callable"));
                     };
-                    call.signature(arguments, parameters, *result, node.ty)?;
+                    if arguments.len() != parameters.len() {
+                        return Err(Error::new(
+                            path,
+                            "external call argument count differs from its declaration",
+                        ));
+                    }
+                    for (argument, parameter) in arguments.iter().zip(parameters) {
+                        let values: &[NodeId] = match (argument, parameter.mode) {
+                            (
+                                hir::CallArgument::Value(value),
+                                crate::ParameterMode::Positional
+                                | crate::ParameterMode::OptionalNamed,
+                            ) => std::slice::from_ref(value),
+                            (
+                                hir::CallArgument::Variadic(values),
+                                crate::ParameterMode::Variadic,
+                            ) => values,
+                            (hir::CallArgument::Default, crate::ParameterMode::OptionalNamed) => {
+                                &[]
+                            }
+                            _ => {
+                                return Err(Error::new(
+                                    path,
+                                    "external argument form differs from its parameter mode",
+                                ));
+                            }
+                        };
+                        for value in values {
+                            prior_node(*value, node_index, path)?;
+                            require_substituted_type(
+                                &program.types,
+                                region.nodes[value.index()].ty,
+                                parameter.ty,
+                                &callee.type_parameters,
+                                type_arguments,
+                                path,
+                                "external call argument",
+                            )?;
+                        }
+                    }
+                    require_substituted_type(
+                        &program.types,
+                        node.ty,
+                        *result,
+                        &callee.type_parameters,
+                        type_arguments,
+                        path,
+                        "external call result",
+                    )?;
                 }
             }
+            let (requirements, parameters): (&[hir::EvidenceRequirement], &[TypeId]) = match target
+            {
+                hir::CallTarget::Function(id) => (
+                    &program.functions[id.index()].evidence_parameters,
+                    &program.functions[id.index()].type_parameters,
+                ),
+                hir::CallTarget::External { declaration } => (
+                    &program.externals[declaration.index()].evidence_parameters,
+                    &program.externals[declaration.index()].type_parameters,
+                ),
+                hir::CallTarget::Indirect(_) | hir::CallTarget::Vtable { .. } => (&[], &[]),
+            };
+            if evidence.len() != requirements.len() {
+                return Err(Error::new(
+                    path,
+                    "call evidence count differs from its declaration",
+                ));
+            }
+            for (plan, requirement) in evidence.iter().zip(requirements) {
+                evidence::verify_goal(
+                    program,
+                    function,
+                    plan,
+                    requirement,
+                    parameters,
+                    type_arguments,
+                    path,
+                )?;
+            }
             for plan in evidence {
-                verify_evidence(&program.types, plan, node_index, path)?;
+                verify_evidence(program, function, region, plan, node_index, path)?;
             }
         }
         hir::NodeKind::If {
@@ -995,29 +1153,90 @@ fn verify_hir_node(
 }
 
 fn verify_evidence(
-    types: &crate::TypeTable,
+    program: &hir::Program,
+    function: &hir::Function,
+    region: &hir::Region,
     plan: &hir::EvidencePlan,
     node_index: usize,
     path: &str,
 ) -> Result<(), Error> {
     match plan {
-        hir::EvidencePlan::Static { arguments, .. } => {
-            for argument in arguments {
-                verify_evidence(types, argument, node_index, path)?;
+        hir::EvidencePlan::Static {
+            implementation,
+            type_arguments,
+            arguments,
+        } => {
+            for argument in type_arguments {
+                type_exists(&program.types, *argument, path)?;
+            }
+            let contract = program
+                .implementations
+                .get(implementation.index())
+                .ok_or_else(|| Error::new(path, "evidence implementation is out of range"))?;
+            if type_arguments.len() != contract.type_parameters.len() {
+                return Err(Error::new(
+                    path,
+                    "implementation evidence type argument count differs from its binders",
+                ));
+            }
+            if arguments.len() != contract.requirements.len() {
+                return Err(Error::new(
+                    path,
+                    "implementation evidence count differs from its requirements",
+                ));
+            }
+            for (argument, requirement) in arguments.iter().zip(&contract.requirements) {
+                verify_evidence(program, function, region, argument, node_index, path)?;
+                evidence::verify_goal(
+                    program,
+                    function,
+                    argument,
+                    requirement,
+                    &contract.type_parameters,
+                    type_arguments,
+                    path,
+                )?;
             }
         }
         hir::EvidencePlan::Dynamic { interface, value } => {
-            type_exists(types, *interface, path)?;
+            type_exists(&program.types, *interface, path)?;
             prior_node(*value, node_index, path)?;
+            require_type(
+                region.nodes[value.index()].ty,
+                *interface,
+                path,
+                "dynamic evidence value",
+            )?;
         }
         hir::EvidencePlan::Parameter {
-            target, interface, ..
+            index,
+            target,
+            interface,
         } => {
-            type_exists(types, *target, path)?;
-            type_exists(types, *interface, path)?;
+            let requirement = function
+                .evidence_parameters
+                .get(index.index())
+                .ok_or_else(|| Error::new(path, "evidence parameter is out of range"))?;
+            require_type(*target, requirement.target, path, "bound evidence target")?;
+            require_type(
+                *interface,
+                requirement.interface,
+                path,
+                "bound evidence interface",
+            )?;
         }
     }
     Ok(())
+}
+
+/// Verifies a portable witness contract's type references.
+fn verify_requirement(
+    types: &crate::TypeTable,
+    requirement: &hir::EvidenceRequirement,
+    path: &str,
+) -> Result<(), Error> {
+    type_exists(types, requirement.target, path)?;
+    type_exists(types, requirement.interface, path)
 }
 
 fn verify_hir_terminator(
@@ -1643,4 +1862,31 @@ fn verify_mir_terminator(
         ),
         mir::Terminator::Unreachable => Ok(()),
     }
+}
+
+/// Checks binder uses without assigning ownership to an inheriting callable.
+fn verify_binder_uses(
+    types: &crate::TypeTable,
+    parameters: &[TypeId],
+    path: &str,
+) -> Result<(), Error> {
+    let mut seen = HashSet::new();
+    for parameter in parameters {
+        if !matches!(
+            types.get(*parameter),
+            Some(crate::TypeKind::Parameter { .. })
+        ) {
+            return Err(Error::new(
+                path,
+                "generic argument binder is not a parameter type",
+            ));
+        }
+        if !seen.insert(*parameter) {
+            return Err(Error::new(
+                path,
+                "generic binder is repeated in one callable",
+            ));
+        }
+    }
+    Ok(())
 }

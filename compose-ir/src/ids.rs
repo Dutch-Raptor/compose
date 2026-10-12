@@ -58,7 +58,7 @@ dense_id!(
     ExternalInstanceId,
     "Identity of a linked injected function instance."
 );
-compose_utils::define_id! {
+compose_utils::define_dense_id! {
     /// Identity of a runtime-provided function declaration.
     #[derive(Serialize, Deserialize)]
     pub struct ExternalDeclarationId;
