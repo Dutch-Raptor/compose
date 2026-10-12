@@ -5,6 +5,7 @@ use crate::parser::Parser;
 use compose_error_codes::E0009_ARGS_MISSING_COMMAS;
 use compose_utils::trace_fn;
 
+/// Parses one type expression, including function and nominal applications.
 pub fn parse_type(p: &mut Parser) {
     let m = p.marker();
     if p.eat_if(SyntaxKind::Bang) {
@@ -80,6 +81,7 @@ pub fn parse_type(p: &mut Parser) {
     p.wrap(m, SyntaxKind::Type);
 }
 
+/// Parses comma-separated type arguments enclosed by angle brackets.
 pub fn parse_type_args(p: &mut Parser) {
     trace_fn!("parse_type_args");
     let m = p.marker();
@@ -100,6 +102,7 @@ pub fn parse_type_args(p: &mut Parser) {
     p.wrap(m, SyntaxKind::TypeArgs);
 }
 
+/// Parses an optional `where` clause and its per-interface evidence modes.
 pub fn where_bounds(p: &mut Parser) {
     if !p.at(SyntaxKind::WhereKW) {
         return;

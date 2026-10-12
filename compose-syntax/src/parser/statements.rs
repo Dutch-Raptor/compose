@@ -22,6 +22,7 @@ use compose_utils::trace_fn;
 use ecow::eco_format;
 use std::collections::HashSet;
 
+/// Parses one executable statement without consuming its terminator.
 pub(super) fn statement(p: &mut Parser) {
     trace_fn!("parse_statement");
 
@@ -122,7 +123,7 @@ pub fn let_binding(p: &mut Parser) {
                 "write `let name = ...` or `let mut name = ...`"
             ));
 
-        // eat tokens until we find an `=` or the end of this statement
+        // Preserve the initializer boundary so the rest of the statement remains useful.
         p.recover_until(syntax_set!(Eq, End, LineBreak, RightBrace));
     } else {
         pattern::pattern(p, false, false, &mut HashSet::new());
@@ -148,7 +149,7 @@ pub fn let_binding(p: &mut Parser) {
                 "if you meant to leave it uninitialized, add a semicolon: `let {pattern_text};`"
             ));
 
-        // Assume that the user meant to initialize the binding.
+        // Parsing the value retains more source structure for the suggested `=` fix.
         code_expression(p);
     }
 
@@ -175,7 +176,6 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
 
         statement(p);
 
-        // Verify the expression has clearly ended.
         let last_node = p.last_node();
         let is_self_terminating = last_node.is_some_and(|node| {
             syntax_set!(ForLoop, WhileLoop, CodeBlock, Conditional, MatchExpression)
@@ -202,9 +202,7 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
                 .with_label_message("help: insert a semicolon here");
         }
 
-        // If the parser is not progressing, then we have an error
         if pos == p.current_end() && !p.end() {
-            // Eat the token and continue trying to parse
             p.unexpected("Expected a statement", None);
         }
         pos = p.current_end();

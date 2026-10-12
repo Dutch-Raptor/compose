@@ -5,6 +5,7 @@ use crate::parser::Parser;
 use crate::parser::expressions::code_expression;
 use crate::parser::ty::{parse_type, parse_type_args};
 
+/// Parses a class declaration and its ordered field definitions.
 pub fn class_decl(p: &mut Parser) {
     let class = p.before_doc_comments();
     p.eat_if(SyntaxKind::PubKW);
@@ -33,6 +34,7 @@ pub fn class_decl(p: &mut Parser) {
     p.wrap(class, SyntaxKind::ClassDecl);
 }
 
+/// Parses one named, typed field inside a class body.
 fn class_field(p: &mut Parser) {
     let field = p.before_doc_comments();
     p.eat_if(SyntaxKind::PubKW);
@@ -42,6 +44,7 @@ fn class_field(p: &mut Parser) {
     p.wrap(field, SyntaxKind::ClassField);
 }
 
+/// Parses the field body following a class-literal type expression.
 pub fn class_literal(p: &mut Parser) {
     let body = p.marker();
     p.assert(SyntaxKind::LeftBrace);

@@ -11,6 +11,7 @@ use compose_error_codes::E0005_IF_EXPRESSION_BODIES_REQUIRE_BRACES;
 use compose_utils::trace_fn;
 use std::collections::HashSet;
 
+/// Parses an `if` expression and its ordered `else if`/`else` branches.
 pub(crate) fn conditional(p: &mut Parser) {
     trace_fn!("parse_conditional");
     let m = p.marker();
@@ -37,12 +38,10 @@ pub(crate) fn conditional(p: &mut Parser) {
             }
             p.wrap(else_marker, SyntaxKind::ConditionalAlternate);
             continue;
+        } else if !parse_control_flow_block(p, ControlFlow::Else) {
+            p.wrap(m, SyntaxKind::Conditional);
+            return;
         } else {
-            if !parse_control_flow_block(p, ControlFlow::Else) {
-                p.wrap(m, SyntaxKind::Conditional);
-                return;
-            }
-
             p.wrap(else_marker, SyntaxKind::ConditionalElse);
         }
     }
@@ -50,6 +49,7 @@ pub(crate) fn conditional(p: &mut Parser) {
     p.wrap(m, SyntaxKind::Conditional);
 }
 
+/// Parses a `while` loop with its condition and body.
 pub fn while_loop(p: &mut Parser) {
     trace_fn!("parse_while_loop");
     let m = p.marker();
@@ -61,6 +61,7 @@ pub fn while_loop(p: &mut Parser) {
     p.wrap(m, SyntaxKind::WhileLoop);
 }
 
+/// Parses a `for` loop with its binding pattern, iterable, and body.
 pub fn for_loop(p: &mut Parser) {
     trace_fn!("parse_for_loop");
     let m = p.marker();
@@ -77,7 +78,6 @@ pub fn for_loop(p: &mut Parser) {
 
     p.expect(SyntaxKind::InKW);
 
-    // parse the iterable
     code_expression(p);
 
     if wrapped {
@@ -89,6 +89,7 @@ pub fn for_loop(p: &mut Parser) {
     p.wrap(m, SyntaxKind::ForLoop);
 }
 
+/// Parses the parenthesized condition shared by `if` and `while`.
 fn condition(p: &mut Parser) {
     trace_fn!("parse_condition");
     let m = p.marker();
@@ -100,20 +101,20 @@ fn condition(p: &mut Parser) {
 
         p.recover_until(syntax_set!(LeftBrace));
 
-        // error is not recoverable within the condition, try to recover until after and abort
+        // Without the opening delimiter, continuing expression parsing can consume
+        // the body. Preserve that body for the control-flow parser instead.
         return;
     }
 
     code_expression(p);
 
-    if wrapped {
-        p.expect_closing_delimiter(m, SyntaxKind::RightParen);
-    }
+    p.expect_closing_delimiter(m, SyntaxKind::RightParen);
 
     p.wrap(m, SyntaxKind::Condition);
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Construct whose body is being parsed, used to tailor missing-brace diagnostics.
 enum ControlFlow {
     If,
     While,
@@ -121,6 +122,7 @@ enum ControlFlow {
     Else,
 }
 
+/// Parses one braced body, recovering a missing brace when a statement follows.
 fn parse_control_flow_block(p: &mut Parser, flow: ControlFlow) -> bool {
     trace_fn!("parse_control_flow_block");
     let open_delim = p.marker();
@@ -129,16 +131,7 @@ fn parse_control_flow_block(p: &mut Parser, flow: ControlFlow) -> bool {
         err_missing_braces(p, flow);
 
         if !p.at_set(set::STMT) {
-            // the left brace isnt missing, something very unexpected is happening
-            // recover until the end of the entire statement if possible
-            // then give up
-            p.recover_until(syntax_set!(RightBrace, End, ElseKW));
-            p.eat_if(SyntaxKind::RightBrace);
-            // eat elses as well
-            while p.eat_if(SyntaxKind::ElseKW) {
-                p.recover_until(syntax_set!(RightBrace, End));
-            }
-
+            recover_invalid_control_flow_block(p);
             p.wrap(open_delim, SyntaxKind::CodeBlock);
             return false;
         }
@@ -147,7 +140,7 @@ fn parse_control_flow_block(p: &mut Parser, flow: ControlFlow) -> bool {
     if had_open_brace {
         p.expect_closing_delimiter(open_delim, SyntaxKind::RightBrace);
     } else {
-        // No need to error again, we handled the missing braces above
+        // The earlier diagnostic owns the absent opening brace.
         p.eat_if(SyntaxKind::RightBrace);
     }
     p.wrap(open_delim, SyntaxKind::CodeBlock);
@@ -155,6 +148,16 @@ fn parse_control_flow_block(p: &mut Parser, flow: ControlFlow) -> bool {
     true
 }
 
+/// Skips a body that cannot be recovered as a statement without consuming its owner.
+fn recover_invalid_control_flow_block(p: &mut Parser<'_>) {
+    p.recover_until(syntax_set!(RightBrace, End, ElseKW));
+    p.eat_if(SyntaxKind::RightBrace);
+    while p.eat_if(SyntaxKind::ElseKW) {
+        p.recover_until(syntax_set!(RightBrace, End));
+    }
+}
+
+/// Emits the body-delimiter diagnostic appropriate to one control-flow construct.
 fn err_missing_braces(p: &mut Parser, flow: ControlFlow) {
     match flow {
         ControlFlow::If => {

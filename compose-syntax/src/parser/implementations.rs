@@ -5,6 +5,7 @@ use crate::parser::Parser;
 use crate::parser::funcs::fn_item_in_impl;
 use crate::parser::ty::{parse_type, parse_type_args};
 
+/// Parses an inherent or interface implementation and its methods.
 pub fn impl_block(p: &mut Parser) {
     let implementation = p.before_doc_comments();
     p.assert(SyntaxKind::ImplKW);
