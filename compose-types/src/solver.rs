@@ -15,7 +15,7 @@ use compose_typeinfo::{
     EvidenceParameterSlot, FunctionId, FunctionParameterSlot, ImplementationId, TypeArgumentSlot,
     TypeParameterId,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone)]
 pub(crate) struct InterfaceRequirement {
@@ -239,20 +239,39 @@ struct FinalizedInterfaces {
     coercions: BTreeMap<ExprId, (Type, compose_typeinfo::TypeName, Option<ImplementationId>)>,
 }
 
+/// Read-mostly declarations used to validate and construct interface evidence.
+#[derive(Default)]
+struct InterfaceEnvironment {
+    /// Per-interface requirements instantiated when an application is lowered.
+    requirements: HashMap<compose_typeinfo::TypeName, InterfaceRequirement>,
+    /// Applications currently being expanded, used to stop recursive requirements.
+    active_applications: HashSet<compose_typeinfo::TypeName>,
+    /// Names whose applications are existential interface values.
+    declarations: HashSet<compose_typeinfo::TypeName>,
+    /// Coherent implementations in their checked declaration order.
+    implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
+}
+
+/// Assumptions and deferred proof requests accumulated while checking one body.
+#[derive(Default)]
+struct EvidenceState {
+    /// Generic bounds already available to the body.
+    assumptions: Vec<EvidenceGoal>,
+    /// Proofs and conversions resolved after type inference has settled.
+    obligations: Vec<InterfaceObligation>,
+}
+
 /// One body, with requirements submitted in semantic source order.
 ///
 /// Types containing inference variables or error holes belong exclusively to
 /// the session that created them. Passing one to another session is API misuse
 /// and panics; ordinary source type errors produce structured diagnostics.
 pub struct TypeResolver {
-    pub(crate) interface_requirements:
-        std::collections::HashMap<compose_typeinfo::TypeName, InterfaceRequirement>,
-    application_guard: std::collections::HashSet<compose_typeinfo::TypeName>,
+    /// Declaration context used by interface application and evidence search.
+    interfaces: InterfaceEnvironment,
+    /// Body-local evidence assumptions and deferred obligations.
+    evidence: EvidenceState,
     instantiations: BTreeMap<ExprId, BTreeMap<TypeParameterId, Ty>>,
-    interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
-    implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
-    bounds: Vec<EvidenceGoal>,
-    interface_obligations: Vec<InterfaceObligation>,
     /// Transactional inference state, indexed only by body-owned variable IDs.
     variables: IdStore<TyVarId, Variable>,
     /// Types registered for later projection into the expression table.
@@ -282,13 +301,9 @@ pub struct TypeResolver {
 impl Default for TypeResolver {
     fn default() -> Self {
         Self {
-            interface_requirements: std::collections::HashMap::new(),
-            application_guard: std::collections::HashSet::new(),
+            interfaces: InterfaceEnvironment::default(),
+            evidence: EvidenceState::default(),
             instantiations: BTreeMap::new(),
-            interfaces: std::collections::HashSet::new(),
-            implementations: Vec::new(),
-            bounds: Vec::new(),
-            interface_obligations: Vec::new(),
             variables: IdStore::new(),
             origins: IdStore::new(),
             diagnostics: Diagnostics::new(),
@@ -306,6 +321,15 @@ impl Default for TypeResolver {
 }
 
 impl TypeResolver {
+    /// Replaces the interface requirements used when lowering applications.
+    pub(crate) fn set_interface_requirements(
+        &mut self,
+        requirements: &HashMap<compose_typeinfo::TypeName, InterfaceRequirement>,
+    ) {
+        self.interfaces.requirements.clone_from(requirements);
+    }
+
+    /// Expands the declaration-site requirements of one interface application.
     pub(crate) fn require_well_formed(
         &mut self,
         name: &compose_typeinfo::TypeName,
@@ -313,10 +337,10 @@ impl TypeResolver {
         origin: &Origin,
     ) {
         use crate::declared::LowerDeclared;
-        let Some(requirement) = self.interface_requirements.get(name).cloned() else {
+        let Some(requirement) = self.interfaces.requirements.get(name).cloned() else {
             return;
         };
-        if !self.application_guard.insert(name.clone()) {
+        if !self.interfaces.active_applications.insert(name.clone()) {
             return;
         }
         let substitutions = requirement
@@ -329,7 +353,7 @@ impl TypeResolver {
             let interface = interface.lower(self, origin, &substitutions);
             self.require_bound(subject, interface, mode, origin.clone());
         }
-        self.application_guard.remove(name);
+        self.interfaces.active_applications.remove(name);
     }
     pub(crate) fn record_instantiation(
         &mut self,
@@ -351,13 +375,14 @@ impl TypeResolver {
             other => other,
         }
     }
-    pub(crate) fn interfaces(
+    /// Replaces the interface declarations available to this body.
+    pub(crate) fn set_interfaces(
         &mut self,
         names: std::collections::HashSet<compose_typeinfo::TypeName>,
         implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
     ) {
-        self.interfaces = names;
-        self.implementations = implementations;
+        self.interfaces.declarations = names;
+        self.interfaces.implementations = implementations;
     }
 
     pub(crate) fn assume_bound(
@@ -366,7 +391,7 @@ impl TypeResolver {
         interface: Ty,
         mode: compose_typeinfo::EvidenceMode,
     ) {
-        self.bounds.push(EvidenceGoal {
+        self.evidence.assumptions.push(EvidenceGoal {
             target: ty,
             interface,
             mode,
@@ -380,7 +405,7 @@ impl TypeResolver {
         mode: compose_typeinfo::EvidenceMode,
         origin: Origin,
     ) {
-        self.interface_obligations.push(InterfaceObligation {
+        self.evidence.obligations.push(InterfaceObligation {
             goal: EvidenceGoal {
                 target: ty,
                 interface,
@@ -520,7 +545,7 @@ impl TypeResolver {
         interface: &Ty,
         mode: compose_typeinfo::EvidenceMode,
     ) -> Option<EvidenceParameterSlot> {
-        let index = self.bounds.iter().position(|bound| {
+        let index = self.evidence.assumptions.iter().position(|bound| {
             self.normalized(&bound.interface) == *interface
                 && self.normalized(&bound.target) == *actual
                 && (mode == compose_typeinfo::EvidenceMode::Dynamic || bound.mode == mode)
@@ -536,7 +561,8 @@ impl TypeResolver {
             &compose_typeinfo::InterfaceImplementation<crate::DeclaredType>,
         ),
     > {
-        self.implementations
+        self.interfaces
+            .implementations
             .iter()
             .enumerate()
             .map(|(index, implementation)| (ImplementationId::from_index(index), implementation))
@@ -571,11 +597,11 @@ impl TypeResolver {
         // The instantiated signature submits the complete applied obligation.
         let actual = self.head(actual);
         let is_interface_value = matches!(&actual, Ty::App(name, _) if name == interface);
-        let has_declared_bound = self.bounds.iter().any(|bound| {
+        let has_declared_bound = self.evidence.assumptions.iter().any(|bound| {
             self.head(&bound.target) == actual
                 && matches!(&bound.interface, Ty::App(name, _) if name == interface)
         });
-        let has_matching_implementation = self.implementations.iter().any(|implementation| {
+        let has_matching_implementation = self.interfaces.implementations.iter().any(|implementation| {
                 matches!(&implementation.interface, crate::DeclaredType::App(name, _) if name == interface)
                     && self.matches_template(&implementation.target, &actual, &mut BTreeMap::new())
             });
@@ -590,7 +616,7 @@ impl TypeResolver {
     ) -> bool {
         let actual = self.head(actual);
         let is_interface_value = matches!(&actual, Ty::App(name, _) if name == interface);
-        let has_declared_bound = self.bounds.iter().any(|bound| {
+        let has_declared_bound = self.evidence.assumptions.iter().any(|bound| {
             self.head(&bound.target) == actual
                 && matches!(&bound.interface, Ty::App(name, _) if name == interface)
         });
@@ -608,7 +634,8 @@ impl TypeResolver {
             return Some(actual);
         }
         let mut applications: Vec<_> = self
-            .bounds
+            .evidence
+            .assumptions
             .iter()
             .filter(|bound| {
                 self.normalized(&bound.target) == actual
@@ -618,7 +645,7 @@ impl TypeResolver {
             })
             .map(|bound| self.normalized(&bound.interface))
             .collect();
-        for implementation in &self.implementations {
+        for implementation in &self.interfaces.implementations {
             if !matches!(&implementation.interface,crate::DeclaredType::App(name,_) if name == identity)
             {
                 continue;
@@ -660,11 +687,11 @@ impl TypeResolver {
         let Ty::App(interface, args) = self.head(expected) else {
             return None;
         };
-        if !self.interfaces.contains(&interface) || self.head(actual) == Ty::Never {
+        if !self.interfaces.declarations.contains(&interface) || self.head(actual) == Ty::Never {
             return None;
         }
         if self.head(actual) != Ty::App(interface.clone(), args.clone()) {
-            self.interface_obligations.push(InterfaceObligation {
+            self.evidence.obligations.push(InterfaceObligation {
                 goal: EvidenceGoal {
                     target: actual.clone(),
                     interface: Ty::App(interface.clone(), args.clone()),
@@ -1736,7 +1763,7 @@ impl TypeResolver {
         let mut coercions = BTreeMap::new();
         let mut evidence: BTreeMap<ExprId, Vec<CheckedEvidence>> = BTreeMap::new();
         let mut failed = std::collections::HashSet::new();
-        for obligation in &self.interface_obligations {
+        for obligation in &self.evidence.obligations {
             let proof = self.witness(
                 &obligation.goal.target,
                 &obligation.goal.interface,

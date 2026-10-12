@@ -234,7 +234,7 @@ impl FileCheckResult {
             .cloned()
             .chain(self.declarations.prelude_interfaces.iter().cloned())
             .collect();
-        solver.interfaces(interfaces, self.declarations.implementations.clone());
+        solver.set_interfaces(interfaces, self.declarations.implementations.clone());
         for (subject, interface, mode) in bounds {
             let subject = subject.lower(&mut solver, &origin, &BTreeMap::new());
             let interface = interface.lower(&mut solver, &origin, &BTreeMap::new());
@@ -2396,10 +2396,8 @@ fn validate_declarations(
     let mut diagnostics = Vec::new();
     for (span, types, bounds, existential_uses) in declaration_sets {
         let mut solver = crate::TypeResolver::new();
-        solver.interfaces(checker.interfaces.clone(), checker.implementations.clone());
-        solver
-            .interface_requirements
-            .clone_from(&checker.interface_requirements);
+        solver.set_interfaces(checker.interfaces.clone(), checker.implementations.clone());
+        solver.set_interface_requirements(&checker.interface_requirements);
         let origin = checker.origin(span, OriginKind::Annotation);
         for (subject, interface, mode) in &bounds {
             let subject = subject.lower(&mut solver, &origin, &BTreeMap::new());

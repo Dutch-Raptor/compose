@@ -114,10 +114,8 @@ impl<'a, 'b> Body<'a, 'b> {
     /// Start an isolated module or function body with no enclosing locals.
     fn new(file: &'a mut Checker<'b>) -> Self {
         let mut solver = TypeResolver::new();
-        solver.interfaces(file.interfaces.clone(), file.implementations.clone());
-        solver
-            .interface_requirements
-            .clone_from(&file.interface_requirements);
+        solver.set_interfaces(file.interfaces.clone(), file.implementations.clone());
+        solver.set_interface_requirements(&file.interface_requirements);
         Self {
             file,
             solver,
