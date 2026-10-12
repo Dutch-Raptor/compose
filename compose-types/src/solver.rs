@@ -1446,14 +1446,7 @@ impl TypeResolver {
         current: OriginId,
     ) -> Outcome {
         if let Ty::Var(target) = ty {
-            self.inference.variables[*target].parameter = self.inference.variables[*target]
-                .parameter
-                .into_iter()
-                .chain(self.inference.variables[id].parameter)
-                .min_by_key(|(origin, _)| *origin);
-            self.inference.variables[*target].owner = self.inference.variables[*target]
-                .owner
-                .min(self.inference.variables[id].owner);
+            self.inference.merge_identity(id, *target);
         }
         let provenance = self.establish(ty, inherited, current);
         let dependencies = self.inference.variables[id].dependencies.clone();

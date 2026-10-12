@@ -3,6 +3,7 @@
 use super::Variable;
 use crate::storage::{IdStore, OriginId};
 use crate::{Origin, TyVarId, Unknown};
+use compose_typeinfo::TypeParameterId;
 use std::collections::BTreeMap;
 
 /// Mutable inference graph together with the output state derived from it.
@@ -49,6 +50,19 @@ impl InferenceState {
             .truncate(checkpoint.committed_bindings);
     }
 
+    /// Merges identity metadata from an alias into its surviving representative.
+    ///
+    /// Annotation ownership and generic-parameter provenance both retain the
+    /// earliest source origin in the equivalence class.
+    pub(super) fn merge_identity(&mut self, alias: TyVarId, representative: TyVarId) {
+        let alias_parameter = self.variables[alias].parameter;
+        let alias_owner = self.variables[alias].owner;
+        let representative = &mut self.variables[representative];
+
+        representative.parameter = earliest_parameter(representative.parameter, alias_parameter);
+        representative.owner = representative.owner.min(alias_owner);
+    }
+
     /// Records a binding that may wake deferred member obligations.
     pub(super) fn record_binding(&mut self, variable: TyVarId) {
         self.committed_bindings.push(variable);
@@ -60,5 +74,21 @@ impl InferenceState {
         bindings.sort_unstable();
         bindings.dedup();
         bindings
+    }
+}
+
+/// Chooses the generic parameter introduced at the earlier source origin.
+fn earliest_parameter(
+    current: Option<(OriginId, TypeParameterId)>,
+    incoming: Option<(OriginId, TypeParameterId)>,
+) -> Option<(OriginId, TypeParameterId)> {
+    match (current, incoming) {
+        (Some(current), Some(incoming)) => Some(if current.0 <= incoming.0 {
+            current
+        } else {
+            incoming
+        }),
+        (Some(parameter), None) | (None, Some(parameter)) => Some(parameter),
+        (None, None) => None,
     }
 }
