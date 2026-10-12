@@ -10,7 +10,7 @@ pub mod registry;
 pub mod semantic;
 pub use ids::{
     EvidenceParameterSlot, FieldId, FieldSlot, FunctionId, FunctionParameterSlot, ImplementationId,
-    SymbolId, TypeArgumentSlot, TypeParameterId, TypeParameterSlot,
+    InterfaceMethodSlot, SymbolId, TypeArgumentSlot, TypeParameterId, TypeParameterSlot,
 };
 pub use intern::{InterfaceName, Name, TypeName};
 pub use registry::{

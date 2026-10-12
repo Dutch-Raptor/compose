@@ -95,6 +95,8 @@ impl<T: Eq> Eq for FunctionParameter<T> {}
 pub struct ParameterPair<'a, 'b, T, U> {
     /// Position used to explain a mismatch in the expected callable.
     pub slot: FunctionParameterSlot,
+    /// Position of the matching parameter in the actual callable.
+    pub actual_slot: FunctionParameterSlot,
     /// Parameter in the expected callable's declaration order.
     pub expected: &'a FunctionParameter<T>,
     /// Matching parameter, which may occupy a different optional-named slot.
@@ -135,6 +137,7 @@ pub fn align_parameters<'a, 'b, T, U>(
             used[actual_index] = true;
             Some(ParameterPair {
                 slot: FunctionParameterSlot::from_index(index),
+                actual_slot: FunctionParameterSlot::from_index(actual_index),
                 expected: parameter,
                 actual: candidate,
             })

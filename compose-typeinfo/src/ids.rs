@@ -22,6 +22,12 @@ compose_utils::define_dense_id! {
 }
 
 compose_utils::define_dense_id! {
+    /// Position of a callable within an interface's complete declaration surface.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub struct InterfaceMethodSlot;
+}
+
+compose_utils::define_dense_id! {
     /// Position of an evidence parameter within its generic declaration.
     #[derive(serde::Serialize, serde::Deserialize)]
     pub struct EvidenceParameterSlot;
@@ -29,6 +35,7 @@ compose_utils::define_dense_id! {
 
 compose_utils::define_dense_id! {
     /// Position of a callable parameter within its signature.
+    #[derive(serde::Serialize, serde::Deserialize)]
     pub struct FunctionParameterSlot;
 }
 

@@ -39,6 +39,10 @@ fn optional_named_alignment_is_order_independent_but_label_sensitive() {
         Parameter::optional("y".into(), Type::Bool),
     ];
     let b = vec![a[1].clone(), a[0].clone()];
+    let pairs =
+        compose_typeinfo::semantic::align_parameters(&a, &b).expect("compatible named slots");
+    assert_eq!(pairs[0].actual_slot.index(), 1);
+    assert_eq!(pairs[1].actual_slot.index(), 0);
     assert_eq!(
         Type::Fn(a.clone(), Box::new(Type::Unit)),
         Type::Fn(b, Box::new(Type::Unit))
