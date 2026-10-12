@@ -6,15 +6,18 @@ fn main() {
 }
 ```
 
-Compose is a functionally flavoured interpreted programming language with Rust-like syntax.
+Compose is a functional-flavoured programming language with Rust-like syntax. The
+compiler currently provides parsing, name resolution, static checking, formatting,
+and language-server support. Execution is temporarily unavailable while the old
+syntax evaluator is replaced by a typed-IR runtime.
 
 Features:
 - Expression focused: blocks and control flow (`if`, `match`, loops) are expressions and produce values.
 - Functions as first-class citizens
 - High quality diagnostics
 - Variables are immutable by default
-- Garbage collection
-- Portable: runs on any platform that supports rust
+- Nominal classes, generics, and coherent interfaces
+- Cross-platform Rust implementation
 
 <div class="warning">
 
@@ -36,7 +39,8 @@ Whole-document formatting uses the same engine as `compose fmt`; see the
 
 If you want to try out Compose, the easiest way is to use the CLI.
 
-The `compose` CLI lets you run Compose programs, explore them interactively, and inspect errors.
+The `compose` CLI formats and statically inspects Compose programs. Runtime execution
+and the REPL will return after the typed-IR interpreter is available.
 
 
 ## Installation
@@ -63,44 +67,37 @@ fn main() {
 }
 ```
 
-and run it:
+and check it:
 
 ```bash
-compose file hello.cmps
+compose check hello.cmps
 ```
 
-This should print `Hello, from Compose!` to the console.
-
-Normal `file`, `check`, and `infer` commands check the complete declared module
-tree before startup. Module top levels contain items only; execution begins in a
-root-level `fn main()` with no parameters and result `()` (which may be omitted)
-or `!`. REPL and embedding evaluation remain separate expression/statement APIs.
+`check` validates the complete declared module tree. `infer` performs the same
+validation and also prints inferred expression types. Module top levels contain
+items only, and an executable root declares `fn main()` with no parameters and
+result `()` (which may be omitted) or `!`.
 
 Declare modules with `mod name;` or `mod name { ... }`, and import declarations
 with `use name::item;`. A minimal `compose.toml` marks a package boundary; direct
-files without one use their parent directory as the boundary. See the runnable
+files without one use their parent directory as the boundary. See the checked
 [module example](examples/modules/README.md).
 
 Generic interfaces, `concrete fn`, `From`/`Into`, and cross-type equality are
-described in the [interface guide](docs/interfaces.md). Run the complete example
-with `compose file examples/general_interfaces.cmps`.
+described in the [interface guide](docs/interfaces.md). Check the complete example
+with `compose check examples/general_interfaces.cmps`.
 
-### Run a file
+### Check and inspect a program
 
 ```bash
-compose file hello.cmps
+compose check hello.cmps
+compose infer hello.cmps
 ```
 
-### Start a REPL
+### Format source
 
 ```bash
-compose repl
-```
-
-Load a file in the REPL:
-
-```bash
-compose repl --from prelude.cmps
+compose fmt hello.cmps
 ```
 
 ### Explain an error

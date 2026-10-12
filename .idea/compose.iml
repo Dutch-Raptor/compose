@@ -2,7 +2,8 @@
 <module type="EMPTY_MODULE" version="4">
   <component name="NewModuleRootManager">
     <content url="file://$MODULE_DIR$">
-      <sourceFolder url="file://$MODULE_DIR$/compose-eval/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/compose-format/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/compose-ir/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/compose-library/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/compose-syntax/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/compose-cli/src" isTestSource="false" />
@@ -12,8 +13,9 @@
       <sourceFolder url="file://$MODULE_DIR$/compose-utils/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/compose/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/compose-error-codes/src" isTestSource="false" />
-      <sourceFolder url="file://$MODULE_DIR$/compose-explain/src" isTestSource="false" />
-      <sourceFolder url="file://$MODULE_DIR$/compose-reporting/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/compose-lsp/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/compose-project/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/compose-test-support/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/compose-doc-macros/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/compose-doc/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/compose-codespan-reporting/examples" isTestSource="false" />
