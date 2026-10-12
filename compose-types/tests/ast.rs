@@ -20,9 +20,13 @@ impl TestWorld {
         Self {
             source: world.entrypoint_src(),
             library: world.library.clone(),
-            policy: Default::default(),
+            policy: compose_library::diag::DiagnosticPolicy::default(),
             world,
         }
+    }
+
+    fn check_file(&self) -> compose_types::FileCheckResult {
+        check_file(self).expect("fixture source")
     }
 }
 impl World for TestWorld {
@@ -56,7 +60,7 @@ impl World for TestWorld {
 #[test]
 fn applied_interfaces_and_concrete_evidence_are_checked_symbolically() {
     assert_valid(
-        r#"
+        r"
         interface From<T> { concrete fn from(value: T) -> Self; }
         interface Into<T> { fn into(self) -> T; }
         class Label { number: Int }
@@ -64,7 +68,7 @@ fn applied_interfaces_and_concrete_evidence_are_checked_symbolically() {
         impl<T, U> Into<U> for T where U: concrete From<T> { fn into(self) -> U { U::from(self) } }
         let label: Label = 42.into();
         let another = Label::from(1);
-    "#,
+    ",
     );
     assert_valid(
         r#"
@@ -78,10 +82,10 @@ fn applied_interfaces_and_concrete_evidence_are_checked_symbolically() {
     "#,
     );
     let report = check(
-        r#"
+        r"
         interface Named { fn name(self) -> String; concrete fn same(self, other: Self) -> Bool; }
         fn same<T>(a: T, b: T) -> Bool where T: Named { a.same(b) }
-    "#,
+    ",
     );
     assert!(!report.is_valid());
     assert!(
@@ -95,22 +99,22 @@ fn applied_interfaces_and_concrete_evidence_are_checked_symbolically() {
         report.source_diagnostics()
     );
     assert_valid(
-        r#"
+        r"
         interface Named { concrete fn same(self, other: Self) -> Bool; }
         fn same<T>(a: T, b: T) -> Bool where T: concrete Named { a.same(b) }
-    "#,
+    ",
     );
 }
 
 #[test]
 fn reserved_forwarding_checks_the_combined_conversion_graph() {
-    let base = r#"
+    let base = r"
         interface From<T> { concrete fn from(value: T) -> Self; }
         interface Into<T> { fn into(self) -> T; }
         impl<T, U> Into<U> for T where U: concrete From<T> { fn into(self) -> U { U::from(self) } }
         impl<T> From<T> for T { concrete fn from(value: T) -> Self { value } }
         class Label {}
-    "#;
+    ";
     assert_valid(base);
     let illegal = format!(
         "{base} impl From<Into<Label>> for Label {{ concrete fn from(value: Into<Label>) -> Self {{ Label {{}} }} }}"
@@ -139,14 +143,14 @@ fn reserved_forwarding_checks_the_combined_conversion_graph() {
 #[test]
 fn concrete_signatures_defaults_and_overrides_preserve_declared_requirements() {
     assert_valid(
-        r#"
+        r"
         interface Named {
             concrete fn same(self, other: Self) -> Bool;
             fn ready(self) -> Bool { self.same(self) }
         }
         class Label {}
         impl Named for Label { concrete fn same(self, other: Self) -> Bool { true } }
-    "#,
+    ",
     );
     assert_valid(
         "class Selfish {} interface Named { fn accept(self, value: Vec<Selfish>) -> (); }",
@@ -161,12 +165,12 @@ fn concrete_signatures_defaults_and_overrides_preserve_declared_requirements() {
     ] {
         assert!(!check(source).is_valid(), "accepted {source}");
     }
-    let source = r#"
+    let source = r"
         interface Named {}
         interface Apply { concrete fn apply<T>(self, x:T) -> () where T: Named; }
         class Label {}
         impl Apply for Label { concrete fn apply<T>(self,x:T) -> () where T: concrete Named {} }
-    "#;
+    ";
     assert!(
         check(source)
             .source_diagnostics()
@@ -362,7 +366,7 @@ fn callable_modes_and_dead_code_preserve_type_identity() {
             &world,
             &compose_test_support::AnalysisContract::ordinary(stage),
         )
-        .unwrap();
+        .expect("fixture source");
         assert_eq!(
             result.reached(),
             stage,
@@ -567,7 +571,7 @@ impl CheckedReport {
 fn check(text: &str) -> CheckedReport {
     check_with_contract(
         text,
-        compose_test_support::AnalysisContract::ordinary(compose_test_support::Stage::Check),
+        &compose_test_support::AnalysisContract::ordinary(compose_test_support::Stage::Check),
     )
 }
 fn check_recovering(
@@ -577,17 +581,17 @@ fn check_recovering(
 ) -> CheckedReport {
     check_with_contract(
         text,
-        compose_test_support::AnalysisContract::ordinary(compose_test_support::Stage::Check)
+        &compose_test_support::AnalysisContract::ordinary(compose_test_support::Stage::Check)
             .recovering(stage, codes.iter().copied()),
     )
 }
 fn check_with_contract(
     text: &str,
-    contract: compose_test_support::AnalysisContract,
+    contract: &compose_test_support::AnalysisContract,
 ) -> CheckedReport {
     let world = TestWorld::new(text);
     let checked =
-        compose_types::fixture::check_fixture(&world.world, &contract).expect("source exists");
+        compose_types::fixture::check_fixture(&world.world, contract).expect("source exists");
     assert_eq!(
         checked.reached(),
         compose_test_support::Stage::Check,
@@ -819,7 +823,7 @@ fn checks_generic_class_literals_fields_and_identity_preserving_mutation() {
 #[test]
 fn checks_generic_inherent_associated_and_receiver_methods() {
     assert_valid(
-        r#"
+        r"
         class Box<T> { value: T }
         impl<T> Box<T> {
             pub fn make(value: T) -> Self { Self { value } }
@@ -828,7 +832,7 @@ fn checks_generic_inherent_associated_and_receiver_methods() {
         let boxed: Box<Int> = Box::make(4);
         let value: Int = boxed.get();
         let unbound: Fn(Box<Int>) -> Int = Box::get;
-        "#,
+        ",
     );
 
     for invalid in [
@@ -1188,10 +1192,7 @@ fn equality_requires_directional_core_partial_eq_evidence() {
         "let x = 1 == true;",
         "interface PartialEq<T> { fn eq(self,other:T) -> Bool; } class Label {} impl PartialEq<Int> for Label { fn eq(self,other:Int) -> Bool { true } } let x = Label{} == 1;",
     ] {
-        assert!(
-            !check_file(&TestWorld::new(source)).unwrap().is_valid(),
-            "{source}"
-        );
+        assert!(!TestWorld::new(source).check_file().is_valid(), "{source}");
     }
 }
 
@@ -1209,7 +1210,7 @@ fn interface_parameter_bounds_are_required_without_calling_members() {
         "interface Builder<T> where T: concrete From<Int> {} class Container { builder:Builder<String> }",
         "interface Builder<T> where T: concrete From<Int> {} fn accept<T>(x:Builder<T>) {}",
     ] {
-        let report = check_file(&TestWorld::new(source)).unwrap();
+        let report = TestWorld::new(source).check_file();
         assert!(!report.is_valid(), "{source}");
     }
 }
@@ -1218,7 +1219,7 @@ fn interface_parameter_bounds_are_required_without_calling_members() {
 fn empty_existential_advisory_is_suppressible_and_concrete_bounds_are_quiet() {
     let source = "interface Factory { concrete fn make() -> Self; } fn accept(x:Factory) {}";
     let mut world = TestWorld::new(source);
-    let report = check_file(&world).unwrap();
+    let report = world.check_file();
     assert!(report.is_valid(), "{:?}", report.source_diagnostics());
     assert!(
         report
@@ -1228,7 +1229,7 @@ fn empty_existential_advisory_is_suppressible_and_concrete_bounds_are_quiet() {
             .any(|warning| warning.code.is_some_and(|code| code.code == "W0002"))
     );
     world.policy.suppressed_warnings.push("W0002".into());
-    assert!(check_file(&world).unwrap().messages.warnings.is_empty());
+    assert!(world.check_file().messages.warnings.is_empty());
     let report = check(
         "interface Named { fn name(self) -> String; } fn accept<T>(x:T) where T: concrete Named {}",
     );
@@ -1241,9 +1242,9 @@ fn language_core_survives_a_replacement_standard_library() {
         "let equal = 1 == 1; interface HasName { fn name(self) -> String; } fn accept<T>(x:T) where T: Display {}",
     );
     world.library = Library::empty();
-    assert!(check_file(&world).unwrap().is_valid());
+    assert!(world.check_file().is_valid());
     world.source = TestWorld::new("let equal = 1.into();").source;
-    assert!(!check_file(&world).unwrap().is_valid());
+    assert!(!world.check_file().is_valid());
 }
 
 #[test]
@@ -1300,8 +1301,11 @@ fn missing_concrete_marker_has_a_precise_self_location_and_working_fix() {
         .source_diagnostics()
         .into_iter()
         .find(|diagnostic| diagnostic.message.contains("concrete fn"))
-        .unwrap();
-    assert_eq!(&source[diagnostic.span.range().unwrap()], "Self");
+        .expect("missing concrete diagnostic");
+    assert_eq!(
+        &source[diagnostic.span.range().expect("diagnostic source range")],
+        "Self"
+    );
     let mut repaired = source.to_owned();
     for patch in &diagnostic.fixes[0].patches {
         patch.apply(&mut repaired);
@@ -1321,7 +1325,7 @@ fn concrete_bound_fix_strengthens_only_the_matching_applied_interface() {
         let diagnostic = diagnostics
             .iter()
             .find(|d| d.code == Some(&compose_error_codes::E0401_CONCRETE_BOUND_REQUIRED))
-            .unwrap_or_else(|| panic!("ordinary-bound error for {source}: {diagnostics:?}"));
+            .expect("ordinary bound error");
         assert_eq!(diagnostic.fixes.len(), 1, "{diagnostics:?}");
         assert!(
             diagnostic
@@ -1331,7 +1335,7 @@ fn concrete_bound_fix_strengthens_only_the_matching_applied_interface() {
         );
         assert!(
             compose_error_codes::lookup("E0401")
-                .unwrap()
+                .expect("registered error code")
                 .description
                 .contains("static dispatch")
         );
@@ -1366,7 +1370,9 @@ fn absent_or_erased_concrete_evidence_does_not_offer_a_bound_fix() {
 #[test]
 fn concrete_bound_error_explanation_examples_match_the_static_checker() {
     // Static documentation contracts check generic bodies without execution.
-    let explanation = compose_error_codes::lookup("E0401").unwrap().description;
+    let explanation = compose_error_codes::lookup("E0401")
+        .expect("registered error code")
+        .description;
     let mut examples = 0;
     for block in explanation.split("```") {
         if let Some(source) = block
