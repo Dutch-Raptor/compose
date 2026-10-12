@@ -18,8 +18,8 @@ use std::ops::Range;
 fn main() -> anyhow::Result<()> {
     let mut files = files::Files::new();
 
-    let file_id0 = files.add("0.greeting", "hello world!").unwrap();
-    let file_id1 = files.add("1.greeting", "bye world").unwrap();
+    let file_id0 = files.add("0.greeting", "hello world!");
+    let file_id1 = files.add("1.greeting", "bye world");
 
     let messages = vec![
         Message::UnwantedGreetings {
@@ -75,9 +75,10 @@ mod files {
         }
     }
 
-    /// An opaque file identifier.
-    #[derive(Copy, Clone, PartialEq, Eq)]
-    pub struct FileId(u32);
+    compose_utils::define_dense_id! {
+        /// Identity of one file in this example database.
+        pub struct FileId;
+    }
 
     #[derive(Debug, Clone)]
     pub struct Files {
@@ -92,14 +93,8 @@ mod files {
 
         /// Add a file to the database, returning the handle that can be used to
         /// refer to it again.
-        pub fn add(
-            &mut self,
-            name: impl Into<String>,
-            source: impl Into<String>,
-        ) -> Option<FileId> {
-            use std::convert::TryFrom;
-
-            let file_id = FileId(u32::try_from(self.files.len()).ok()?);
+        pub fn add(&mut self, name: impl Into<String>, source: impl Into<String>) -> FileId {
+            let file_id = FileId::from_index(self.files.len());
             let name = name.into();
             let source = source.into();
             let line_starts = files::line_starts(&source).collect();
@@ -110,13 +105,13 @@ mod files {
                 source,
             });
 
-            Some(file_id)
+            file_id
         }
 
         /// Get the file corresponding to the given id.
         fn get(&self, file_id: FileId) -> Result<&File, files::Error> {
             self.files
-                .get(file_id.0 as usize)
+                .get(file_id.index())
                 .ok_or(files::Error::FileMissing)
         }
     }
