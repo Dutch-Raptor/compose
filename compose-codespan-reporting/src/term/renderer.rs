@@ -24,6 +24,15 @@ pub struct Locus {
 /// ```
 pub type SingleLabel<'diagnostic> = (LabelStyle, Range<usize>, &'diagnostic str);
 
+compose_utils::define_dense_id! {
+    /// Horizontal gutter column reserved for one multi-line label.
+    pub(super) struct MultiLabelColumn;
+}
+
+/// One multi-line label segment assigned to its gutter column.
+pub type PositionedMultiLabel<'diagnostic> =
+    (MultiLabelColumn, LabelStyle, MultiLabel<'diagnostic>);
+
 /// Source and label layout for one rendered snippet line.
 #[derive(Clone, Copy)]
 pub struct SourceLine<'diagnostic> {
@@ -36,7 +45,7 @@ pub struct SourceLine<'diagnostic> {
     /// Number of columns reserved for multi-line labels.
     pub num_multi_labels: usize,
     /// Multi-line label segments present on this line.
-    pub multi_labels: &'diagnostic [(usize, LabelStyle, MultiLabel<'diagnostic>)],
+    pub multi_labels: &'diagnostic [PositionedMultiLabel<'diagnostic>],
 }
 
 /// A multi-line label to render.
@@ -650,7 +659,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         self.border_left()?;
 
         let mut multi_labels = line.multi_labels.iter().peekable();
-        for label_column in 0..line.num_multi_labels {
+        for label_column in (0..line.num_multi_labels).map(MultiLabelColumn::from_index) {
             match multi_labels.peek() {
                 Some((label_index, label_style, label)) if *label_index == label_column => {
                     match label {
@@ -709,7 +718,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         &mut self,
         severity: Severity,
         num_multi_labels: usize,
-        multi_labels: &[(usize, LabelStyle, MultiLabel)],
+        multi_labels: &[PositionedMultiLabel<'_>],
         multi_label_index: usize,
         label_style: LabelStyle,
         newline_continuation: bool,
@@ -721,7 +730,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         // ```
         let mut underline = None;
         let mut multi_labels_iter = multi_labels.iter().enumerate().peekable();
-        for label_column in 0..num_multi_labels {
+        for label_column in (0..num_multi_labels).map(MultiLabelColumn::from_index) {
             match multi_labels_iter.peek() {
                 Some((i, (label_index, ls, label))) if *label_index == label_column => {
                     match label {
@@ -766,7 +775,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         outer_padding: usize,
         severity: Severity,
         num_multi_labels: usize,
-        multi_labels: &[(usize, LabelStyle, MultiLabel<'_>)],
+        multi_labels: &[PositionedMultiLabel<'_>],
     ) -> Result<(), Error> {
         self.outer_gutter(outer_padding)?;
         self.border_left()?;
@@ -785,7 +794,7 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         outer_padding: usize,
         severity: Severity,
         num_multi_labels: usize,
-        multi_labels: &[(usize, LabelStyle, MultiLabel<'_>)],
+        multi_labels: &[PositionedMultiLabel<'_>],
     ) -> Result<(), Error> {
         self.outer_gutter(outer_padding)?;
         self.border_left_break()?;
@@ -1337,10 +1346,10 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         &mut self,
         severity: Severity,
         num_multi_labels: usize,
-        multi_labels: &[(usize, LabelStyle, MultiLabel<'_>)],
+        multi_labels: &[PositionedMultiLabel<'_>],
     ) -> Result<(), Error> {
         let mut multi_labels_iter = multi_labels.iter().peekable();
-        for label_column in 0..num_multi_labels {
+        for label_column in (0..num_multi_labels).map(MultiLabelColumn::from_index) {
             match multi_labels_iter.peek() {
                 Some((label_index, ls, label)) if *label_index == label_column => match label {
                     MultiLabel::Left | MultiLabel::Bottom(..) => {

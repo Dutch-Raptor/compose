@@ -11,6 +11,8 @@ use crate::diagnostic::{
 use crate::files::{Error, Files, Location};
 use crate::term::Config;
 use crate::term::renderer::{Locus, MultiLabel, Renderer, SingleLabel, SourceLine};
+use crate::term::renderer::{MultiLabelColumn, PositionedMultiLabel};
+use compose_utils::id::DenseIdAllocator;
 
 /// Calculate the number of decimal digits in `n`.
 // This floating-point form remains compatible with toolchains affected by
@@ -28,7 +30,7 @@ struct LabeledFile<'diagnostic, FileId> {
     start: usize,
     name: String,
     location: Location,
-    num_multi_labels: usize,
+    multi_label_columns: DenseIdAllocator<MultiLabelColumn>,
     lines: BTreeMap<usize, Line<'diagnostic>>,
     max_label_style: LabelStyle,
 }
@@ -56,7 +58,7 @@ struct Line<'diagnostic> {
     range: std::ops::Range<usize>,
     // Each diagnostic owns its label layout; the renderer exposes no reusable scratch storage.
     single_labels: Vec<SingleLabel<'diagnostic>>,
-    multi_labels: Vec<(usize, LabelStyle, MultiLabel<'diagnostic>)>,
+    multi_labels: Vec<PositionedMultiLabel<'diagnostic>>,
     must_render: bool,
 }
 
@@ -127,7 +129,7 @@ where
                         start: label.range.start,
                         name: files.name(label.file_id)?.to_string(),
                         location: files.location(label.file_id, label.range.start)?,
-                        num_multi_labels: 0,
+                        multi_label_columns: DenseIdAllocator::new(),
                         lines: BTreeMap::new(),
                         max_label_style: label.style,
                     });
@@ -225,8 +227,7 @@ where
                 //   │ ╰──────────────^ `case` clauses have incompatible types
                 // ```
 
-                let label_index = labeled_file.num_multi_labels;
-                labeled_file.num_multi_labels += 1;
+                let label_column = labeled_file.multi_label_columns.allocate();
 
                 // First labeled line
                 let label_start = label.range.start - start_line_range.start;
@@ -238,7 +239,7 @@ where
                 );
 
                 start_line.multi_labels.push((
-                    label_index,
+                    label_column,
                     label.style,
                     MultiLabel::Top(label_start),
                 ));
@@ -262,7 +263,7 @@ where
                     let line = labeled_file.get_or_insert_line(line_index, line_range, line_number);
 
                     line.multi_labels
-                        .push((label_index, label.style, MultiLabel::Left));
+                        .push((label_column, label.style, MultiLabel::Left));
 
                     // The line should be rendered to match the configuration of how much context to show.
                     line.must_render |=
@@ -288,7 +289,7 @@ where
                 );
 
                 end_line.multi_labels.push((
-                    label_index,
+                    label_column,
                     label.style,
                     MultiLabel::Bottom(label_end, &label.message),
                 ));
@@ -337,7 +338,7 @@ where
                 renderer.render_snippet_empty(
                     outer_padding,
                     self.diagnostic.severity,
-                    labeled_file.num_multi_labels,
+                    labeled_file.multi_label_columns.len(),
                     &[],
                 )?;
             }
@@ -356,7 +357,7 @@ where
                         number: line.number,
                         source: &source[line.range.clone()],
                         single_labels: &line.single_labels,
-                        num_multi_labels: labeled_file.num_multi_labels,
+                        num_multi_labels: labeled_file.multi_label_columns.len(),
                         multi_labels: &line.multi_labels,
                     },
                 )?;
@@ -386,7 +387,7 @@ where
                                     number: files.line_number(file_id, line_index + 1)?,
                                     source: &source[files.line_range(file_id, line_index + 1)?],
                                     single_labels: &[],
-                                    num_multi_labels: labeled_file.num_multi_labels,
+                                    num_multi_labels: labeled_file.multi_label_columns.len(),
                                     multi_labels: labels,
                                 },
                             )?;
@@ -401,7 +402,7 @@ where
                             renderer.render_snippet_break(
                                 outer_padding,
                                 self.diagnostic.severity,
-                                labeled_file.num_multi_labels,
+                                labeled_file.multi_label_columns.len(),
                                 &next_line.multi_labels,
                             )?;
                         }
@@ -423,7 +424,7 @@ where
                 renderer.render_snippet_empty(
                     outer_padding,
                     self.diagnostic.severity,
-                    labeled_file.num_multi_labels,
+                    labeled_file.multi_label_columns.len(),
                     &[],
                 )?;
             }
