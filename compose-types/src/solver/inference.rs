@@ -83,11 +83,11 @@ fn earliest_parameter(
     incoming: Option<(OriginId, TypeParameterId)>,
 ) -> Option<(OriginId, TypeParameterId)> {
     match (current, incoming) {
-        (Some(current), Some(incoming)) => Some(if current.0 <= incoming.0 {
-            current
-        } else {
-            incoming
-        }),
+        (Some(current), Some(incoming)) => {
+            Some(std::cmp::min_by_key(current, incoming, |parameter| {
+                parameter.0
+            }))
+        }
         (Some(parameter), None) | (None, Some(parameter)) => Some(parameter),
         (None, None) => None,
     }
