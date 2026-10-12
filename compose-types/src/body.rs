@@ -64,11 +64,17 @@ struct AssociatedOwner {
     qualifier: Option<crate::DeclaredType>,
 }
 
+/// Control-flow and result expectations that change at nested body boundaries.
 struct EnclosingBodyContext {
+    /// Expected result type, absent for an executable module body.
     result: Option<Ty>,
+    /// Whether the expected result originated as an inference variable.
     inferred_result: bool,
+    /// Whether the current source position has no normal predecessor.
     unreachable: bool,
+    /// Declaration requirement used to explain result constraints.
     result_requirement: Option<TypeRequirement>,
+    /// Number of loops enclosing the current source position.
     loop_depth: usize,
 }
 
@@ -163,16 +169,10 @@ struct Body<'a, 'b> {
     /// Own rigid generic binders, also used to validate local annotations.
     generics: BTreeSet<TypeParameterId>,
     self_type: Option<crate::DeclaredType>,
-    /// Expected function result; None denotes the executable module body.
-    result: Option<Ty>,
-    /// Enclosing loops in this body only; function boundaries reset legality.
-    loop_depth: usize,
-    /// The declaration which supplies the expected result, retained for explanations.
-    result_requirement: Option<TypeRequirement>,
+    /// Result and control-flow state scoped to the current nested body.
+    context: EnclosingBodyContext,
     /// Deferred member lookups and their inference-variable wake-up state.
     member_obligations: MemberObligations,
-    unreachable: bool,
-    inferred_result: bool,
     /// Syntax-derived call facts that do not belong to equality solving.
     normalized_calls: BTreeMap<ExprId, crate::NormalizedCall>,
     /// Addressable expressions and their checked write capability.
@@ -191,12 +191,14 @@ impl<'a, 'b> Body<'a, 'b> {
             bindings: BTreeMap::new(),
             generics: BTreeSet::new(),
             self_type: None,
-            result: None,
-            loop_depth: 0,
-            result_requirement: None,
+            context: EnclosingBodyContext {
+                result: None,
+                inferred_result: false,
+                unreachable: false,
+                result_requirement: None,
+                loop_depth: 0,
+            },
             member_obligations: MemberObligations::new(),
-            unreachable: false,
-            inferred_result: false,
             normalized_calls: BTreeMap::new(),
             place_capabilities: BTreeMap::new(),
         }
@@ -366,18 +368,18 @@ impl<'a, 'b> Body<'a, 'b> {
         let mut result = Completion::Value(Ty::Unit);
         let entries: Vec<_> = code_statements(node).into_iter().collect();
         let last = entries.len().saturating_sub(1);
-        let inherited_unreachable = self.unreachable;
+        let inherited_unreachable = self.context.unreachable;
         let mut warned = inherited_unreachable;
         for (index, entry) in entries.into_iter().enumerate() {
-            self.unreachable = inherited_unreachable || !result.completes_normally();
-            if self.unreachable && !warned {
+            self.context.unreachable = inherited_unreachable || !result.completes_normally();
+            if self.context.unreachable && !warned {
                 self.file.warnings.push(SourceDiagnostic::warning(
                     entry.statement.span(),
                     "unreachable code",
                 ));
                 warned = true;
             }
-            let expectation = (index == last && !entry.discarded && !self.unreachable)
+            let expectation = (index == last && !entry.discarded && !self.context.unreachable)
                 .then_some(expected)
                 .flatten();
             let value = self.statement_with_expected(entry.statement, expectation);
@@ -397,7 +399,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 };
             }
         }
-        self.unreachable = inherited_unreachable;
+        self.context.unreachable = inherited_unreachable;
         self.solver
             .record_completion(self.file.id(node.span()), result.clone());
         result
@@ -580,7 +582,9 @@ impl<'a, 'b> Body<'a, 'b> {
             expression.map_or(fallback, |expr| expr.span()),
             OriginKind::Return,
         );
-        origin.requirement.clone_from(&self.result_requirement);
+        origin
+            .requirement
+            .clone_from(&self.context.result_requirement);
         if let Some(Expr::Ident(name)) = expression
             && let Some(symbol) = self.file.symbol(name.span())
         {
@@ -631,17 +635,17 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
             Statement::Return(ret) => {
-                let expected = if self.unreachable && self.inferred_result {
+                let expected = if self.context.unreachable && self.context.inferred_result {
                     None
                 } else {
-                    self.result.clone()
+                    self.context.result.clone()
                 };
                 let value = ret.value().map_or(Completion::Value(Ty::Unit), |expr| {
                     self.expr_expected(expr, expected.as_ref())
                 });
-                if self.unreachable && self.inferred_result {
+                if self.context.unreachable && self.context.inferred_result {
                     // Still check the operand, but dead returns do not infer the result.
-                } else if let Some(expected) = &self.result {
+                } else if let Some(expected) = &self.context.result {
                     if let Some(actual) = value.type_for_check() {
                         self.solver.compatible(
                             expected,
@@ -661,14 +665,14 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.file
                         .error(stop.span(), "while and for do not support break values");
                 }
-                if self.loop_depth == 0 {
+                if self.context.loop_depth == 0 {
                     self.file
                         .error(stop.span(), "break is only valid inside a loop");
                 }
                 Completion::NoNormalValue
             }
             Statement::Continue(next) => {
-                if self.loop_depth == 0 {
+                if self.context.loop_depth == 0 {
                     self.file
                         .error(next.span(), "continue is only valid inside a loop");
                 }
@@ -1547,26 +1551,27 @@ impl<'a, 'b> Body<'a, 'b> {
         self.restore_enclosing_body(enclosing);
     }
 
+    /// Enters a nested callable body and returns its enclosing context.
     const fn enter_nested_body(
         &mut self,
         result: Ty,
         inferred_result: bool,
     ) -> EnclosingBodyContext {
-        EnclosingBodyContext {
-            result: self.result.replace(result),
-            inferred_result: std::mem::replace(&mut self.inferred_result, inferred_result),
-            unreachable: std::mem::replace(&mut self.unreachable, false),
-            result_requirement: self.result_requirement.take(),
-            loop_depth: std::mem::replace(&mut self.loop_depth, 0),
-        }
+        std::mem::replace(
+            &mut self.context,
+            EnclosingBodyContext {
+                result: Some(result),
+                inferred_result,
+                unreachable: false,
+                result_requirement: None,
+                loop_depth: 0,
+            },
+        )
     }
 
+    /// Restores the control-flow and result context after a nested callable body.
     fn restore_enclosing_body(&mut self, enclosing: EnclosingBodyContext) {
-        self.result = enclosing.result;
-        self.inferred_result = enclosing.inferred_result;
-        self.unreachable = enclosing.unreachable;
-        self.result_requirement = enclosing.result_requirement;
-        self.loop_depth = enclosing.loop_depth;
+        self.context = enclosing;
     }
 
     /// Check an expression and record its completion under its syntax identity.
@@ -2020,9 +2025,9 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn loop_body(&mut self, body: CodeBlock<'_>) {
-        self.loop_depth += 1;
+        self.context.loop_depth += 1;
         self.block(body.to_untyped());
-        self.loop_depth -= 1;
+        self.context.loop_depth -= 1;
     }
 
     fn class_literal(&mut self, literal: compose_syntax::ast::ClassLiteral<'_>) -> Completion {
@@ -2254,8 +2259,8 @@ impl<'a, 'b> Body<'a, 'b> {
         let result = signature
             .result
             .lower(&mut self.solver, origin, &BTreeMap::new());
-        self.result = Some(result.clone());
-        self.result_requirement = item.return_type().map(|annotation| TypeRequirement {
+        self.context.result = Some(result.clone());
+        self.context.result_requirement = item.return_type().map(|annotation| TypeRequirement {
             span: annotation.annotation_span(),
             ty: signature.result.clone(),
         });
