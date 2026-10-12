@@ -2,7 +2,7 @@
 
 Only a valid checked program can be lowered to executable intermediate
 representations. Static analysis may recover partial facts for diagnostics and
-editor features, but the lowering Interface accepts a `CheckedProgram` whose
+editor features, but the lowering interface accepts a `CheckedProgram` whose
 construction proves that the complete module graph passed parsing, resolution,
 and type checking.
 

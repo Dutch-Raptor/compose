@@ -2,6 +2,10 @@
 
 Status: implemented. Shared fixtures and owning stage adapters are in use; workspace validation is recorded below.
 
+The evaluator adapters recorded later in this document were removed under
+[ADR 0028](adr/0028-retire-the-syntax-evaluator.md). Parse, resolve, check, and
+pending-execution documentation fixtures remain current.
+
 Compose module source contains static items. Convenient tests and documentation
 use explicit body snippets without relaxing module parsing or creating a second
 set of language semantics. [ADR 0025](adr/0025-snippets-have-explicit-language-context.md)

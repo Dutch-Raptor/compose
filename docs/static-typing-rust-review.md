@@ -13,7 +13,7 @@ helper. This is a maintainability and interface review, not a workspace-wide aud
 | Finalized Unknown map keyed by integers | `BTreeMap<TyVarId, Unknown>` | Prevents mixing variable keys with other identities. |
 | `DiagnosticId` exposes an integer index | Opaque body-owned ID plus `Diagnostics` collection | `result.diagnostics[id]` follows causes directly and rejects IDs from other bodies. |
 | Finalization groups are unnamed tuples | `IncompleteDefinition` with named fields | Makes annotation ownership and independent holes explicit. |
-| Undocumented public fields and variants | Rustdoc on the model, output, and important internal state | Explains meaning, ordering, ownership, and why Unknown differs from an inference variable. |
+| Undocumented fields, variants, and helpers | Rustdoc on public and private model, output, and solver state | Explains meaning, ordering, ownership, and why Unknown differs from an inference variable. |
 | Diagnostics fixtures calculate ranges and allocate expression IDs | Named source markers and resolver `ExprIdTable` | Source edits no longer require updating numeric offsets or IDs. |
 | Unused dependencies left from the predecessor | Remove five direct dependencies | The manifest now describes what this implementation actually uses. |
 

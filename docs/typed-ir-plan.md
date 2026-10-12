@@ -19,7 +19,7 @@ documentation, and legibility passes.
 - Generic HIR preserves reusable structure and explicit evidence. MIR is fully
   monomorphic, concrete, control-flow based, and independent of backend layout.
 - Every persistent IR has a verifier and a stable human-readable printer. Invalid
-  IR is rejected at the Seam where it is introduced.
+  IR is rejected at the seam where it is introduced.
 - Compose owns runtime data. Host integration adapts statically declared Compose
   types and functions through checked reflection.
 - Edge cases amend these principles. They must not introduce alternate semantic
@@ -75,12 +75,12 @@ control. Begin with normalization only; layout remains a backend decision.
 
 ## Milestone 4: MIR interpreter
 
-Create a separate interpreter crate. Its public Interface owns an `Execution` and
+Create a separate interpreter crate. Its public interface owns an `Execution` and
 supports budgets, yielding, and suspended external calls. It exposes neither heap
 objects nor frames. Runtime diagnostics use IR source provenance and structured
 call traces.
 
-The runtime embedding Interface provides checked `ValueRef`, `ValueMut`,
+The runtime embedding interface provides checked `ValueRef`, `ValueMut`,
 `ValueHandle`, and `CallContext` views. Compile-time declarations and runtime
 bindings are registered separately and validated when linked. Host-selected compile
 roots allow Rust to invoke concrete Compose functions.

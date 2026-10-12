@@ -20,7 +20,7 @@ never smuggled into a Compose value.
 
 Manual `EncodeCompose` and `DecodeCompose` adapters may provide convenient mappings
 for frequently used host types. They are opt-in adapters over the reflective
-Interface, not requirements imposed on the Compose type system. Injected calls
-return structured runtime failures, catch Rust panics at the adapter Seam where
+interface, not requirements imposed on the Compose type system. Injected calls
+return structured runtime failures, catch Rust panics at the adapter seam where
 possible, and have a suspension-capable result contract even when the initial
 adapters complete synchronously.

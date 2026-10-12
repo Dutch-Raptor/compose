@@ -1,6 +1,9 @@
 # Output callables, assertions, and Never
 
-Status: implemented and covered by checker, evaluator, and editor tests.
+Status: implemented and covered by checker and editor tests. The evaluator tests
+that originally covered runtime behavior were retired under
+[ADR 0028](adr/0028-retire-the-syntax-evaluator.md); their requirements now await
+the typed-IR interpreter.
 This is the milestone's design contract. The complete interface design remains
 open beyond the deliberately limited interface slice below.
 

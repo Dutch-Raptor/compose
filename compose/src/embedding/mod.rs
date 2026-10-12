@@ -12,6 +12,6 @@
 //! this pipeline; it will not evaluate syntax directly.
 //!
 //! Native declarations remain available through [`crate::library::Library`], but
-//! runtime bindings will move to a separate reflective Interface. Compose will
+//! runtime bindings will move to a separate reflective interface. Compose will
 //! own every runtime value, and Rust adapters will access declared fields through
 //! checked handles instead of exposing heap objects.

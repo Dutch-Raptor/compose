@@ -137,4 +137,4 @@ or discovery of arbitrary Rust trait implementations.
 
 Enums, Result, TryFrom/TryInto, returned-Self dynamic adapters, and specialization
 remain outside this milestone. See the [approved design](interfaces-design.md)
-for the full semantics and the [runnable example](../examples/general_interfaces.cmps).
+for the full semantics and the [statically checked example](../examples/general_interfaces.cmps).

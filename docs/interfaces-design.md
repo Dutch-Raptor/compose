@@ -2,11 +2,13 @@
 
 Status: implemented in logical, independently checked commits. The user guide is
 [Interfaces, concrete members, and conversions](interfaces.md); the complete
-[example](../examples/general_interfaces.cmps) runs through the CLI.
+[example](../examples/general_interfaces.cmps) passes the CLI's static checker.
 
 Validation on 2026-10-02: workspace tests (including CLI, editor protocol, and
 error-code documentation tests), all-targets workspace checking, and formatting
-checks passed. The example prints `label true`, `true false`, `7`, and `12`.
+checks passed. Before the syntax evaluator was retired, the example printed
+`label true`, `true false`, `7`, and `12`; that result is historical until typed-IR
+execution is restored.
 Strict Clippy was also attempted and reports workspace lint violations; this
 milestone does not claim a lint-clean workspace. A file-ID allocation race found
 during parallel module tests was fixed and committed independently.

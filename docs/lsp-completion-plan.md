@@ -1,5 +1,10 @@
 # LSP completion plan
 
+> Historical implementation record. Runtime startup, `compose file`, REPL, and
+> evaluator claims below describe the retired syntax evaluator and are superseded
+> by [ADR 0028](adr/0028-retire-the-syntax-evaluator.md). The project, compiler,
+> and LSP decisions remain applicable unless a later ADR replaces them.
+
 Status: design decisions settled through Q42; implementation authorized by the user
 and in progress. The full milestone is not implemented yet.
 
