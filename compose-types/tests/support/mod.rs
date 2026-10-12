@@ -70,16 +70,16 @@ impl Fixture {
     }
 
     pub(crate) fn check(&self) -> CheckedFixture {
-        self.check_with_contract(compose_test_support::AnalysisContract::ordinary(
+        self.check_with_contract(&compose_test_support::AnalysisContract::ordinary(
             compose_test_support::Stage::Check,
         ))
     }
     pub(crate) fn check_with_contract(
         &self,
-        contract: compose_test_support::AnalysisContract,
+        contract: &compose_test_support::AnalysisContract,
     ) -> CheckedFixture {
         let checked =
-            compose_types::fixture::check_fixture(&self.world, &contract).expect("fixture source");
+            compose_types::fixture::check_fixture(&self.world, contract).expect("fixture source");
         assert_eq!(
             checked.reached(),
             compose_test_support::Stage::Check,

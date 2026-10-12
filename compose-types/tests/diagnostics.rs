@@ -10,8 +10,8 @@ fn single_file_checking_does_not_silently_ignore_unlinked_module_items() {
         let world = compose_test_support::TestWorld::builder()
             .entrypoint("main.cmps", compose_test_support::module(text))
             .build()
-            .unwrap();
-        let report = compose_types::check_file(&world).unwrap();
+            .expect("single-file fixture");
+        let report = compose_types::check_file(&world).expect("single-file check");
         assert!(!report.is_valid());
         assert!(
             report
@@ -35,7 +35,7 @@ fn missing_type_has_a_fix_at_the_original_local_binding() {
     let fix = &errors[0].fixes[0];
     assert_eq!(fix.message, "give `factory` an explicit type");
     let compose_syntax::Patch::Insert { at, text } = &fix.patches[0] else {
-        panic!("annotation should be inserted without rewriting the initializer");
+        unreachable!("annotation should be inserted without rewriting the initializer");
     };
     assert_eq!(
         *at,
@@ -56,7 +56,7 @@ fn missing_type_has_a_fix_at_the_original_local_binding() {
     assert_eq!(snippet.patch, 0);
     assert_eq!(
         snippet.snippet.to_lsp_snippet(),
-        r": Fn() -> Vec<${1:Item}>$0"
+        concat!(": Fn() -> Vec<$", "{1:Item}>$0")
     );
     assert_eq!(
         &snippet.snippet.text()[snippet.snippet.placeholders()[0].range.clone()],
@@ -132,7 +132,7 @@ fn annotation_fix_uses_the_binding_type_and_links_equal_holes() {
             filled_annotation.replace_range(placeholder.range.clone(), "Int");
         }
         let compose_syntax::Patch::Insert { text, .. } = &mut patches[0] else {
-            panic!("expected insertion");
+            unreachable!("expected insertion");
         };
         *text = filled_annotation.into();
         engine.add_patches(patches);
@@ -156,7 +156,7 @@ fn already_annotated_bindings_and_missing_function_annotations_get_no_insert_fix
         let fixture = Fixture::new(source);
         let report = if source.starts_with("fn broken(value)") {
             fixture.check_with_contract(
-                compose_test_support::AnalysisContract::ordinary(
+                &compose_test_support::AnalysisContract::ordinary(
                     compose_test_support::Stage::Check,
                 )
                 .recovering(compose_test_support::Stage::Parse, ["<uncoded>"]),
