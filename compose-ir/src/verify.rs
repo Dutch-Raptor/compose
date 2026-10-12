@@ -509,78 +509,78 @@ fn hir_class_application(
     Some((layout, arguments))
 }
 
-fn verify_hir_call_argument(
-    types: &crate::TypeTable,
-    region: &hir::Region,
-    argument: &hir::CallArgument,
-    parameter: &crate::FunctionParameter,
-    default_available: bool,
+/// HIR facts shared while validating every argument at one call node.
+struct HirCallVerifier<'a> {
+    types: &'a crate::TypeTable,
+    region: &'a hir::Region,
     node_index: usize,
-    path: &str,
-) -> Result<(), Error> {
-    let verify_value = |value: NodeId| {
-        prior_node(value, node_index, path)?;
-        require_type(
-            region.nodes[value.index()].ty,
-            parameter.ty,
-            path,
-            "call argument",
-        )
-    };
-    match (parameter.mode, argument) {
-        (
-            crate::ParameterMode::Positional | crate::ParameterMode::OptionalNamed,
-            hir::CallArgument::Value(value),
-        ) => verify_value(*value),
-        (crate::ParameterMode::Variadic, hir::CallArgument::Variadic(values)) => {
-            for value in values {
-                verify_value(*value)?;
-            }
-            Ok(())
-        }
-        (crate::ParameterMode::OptionalNamed, hir::CallArgument::Default) if default_available => {
-            Ok(())
-        }
-        _ => Err(Error::new(
-            path,
-            "call argument form differs from its parameter mode",
-        )),
-    }?;
-    type_exists(types, parameter.ty, path)
+    path: &'a str,
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the arguments describe one call site and introducing a one-use record would obscure that relationship"
-)]
-fn verify_hir_signature_call(
-    types: &crate::TypeTable,
-    region: &hir::Region,
-    arguments: &[hir::CallArgument],
-    parameters: &[crate::FunctionParameter],
-    result: TypeId,
-    call_result: TypeId,
-    node_index: usize,
-    path: &str,
-) -> Result<(), Error> {
-    if arguments.len() != parameters.len() {
-        return Err(Error::new(
-            path,
-            "call argument count differs from its signature",
-        ));
+impl HirCallVerifier<'_> {
+    /// Verifies one normalized argument against its parameter contract.
+    fn argument(
+        &self,
+        argument: &hir::CallArgument,
+        parameter: &crate::FunctionParameter,
+        default_available: bool,
+    ) -> Result<(), Error> {
+        let verify_value = |value: NodeId| {
+            prior_node(value, self.node_index, self.path)?;
+            require_type(
+                self.region.nodes[value.index()].ty,
+                parameter.ty,
+                self.path,
+                "call argument",
+            )
+        };
+        match (parameter.mode, argument) {
+            (
+                crate::ParameterMode::Positional | crate::ParameterMode::OptionalNamed,
+                hir::CallArgument::Value(value),
+            ) => verify_value(*value),
+            (crate::ParameterMode::Variadic, hir::CallArgument::Variadic(values)) => {
+                for value in values {
+                    verify_value(*value)?;
+                }
+                Ok(())
+            }
+            (crate::ParameterMode::OptionalNamed, hir::CallArgument::Default)
+                if default_available =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::new(
+                self.path,
+                "call argument form differs from its parameter mode",
+            )),
+        }?;
+        type_exists(self.types, parameter.ty, self.path)
     }
-    for (argument, parameter) in arguments.iter().zip(parameters) {
-        verify_hir_call_argument(
-            types,
-            region,
-            argument,
-            parameter,
-            parameter.mode == crate::ParameterMode::OptionalNamed,
-            node_index,
-            path,
-        )?;
+
+    /// Verifies normalized arguments and result against one callable signature.
+    fn signature(
+        &self,
+        arguments: &[hir::CallArgument],
+        parameters: &[crate::FunctionParameter],
+        result: TypeId,
+        call_result: TypeId,
+    ) -> Result<(), Error> {
+        if arguments.len() != parameters.len() {
+            return Err(Error::new(
+                self.path,
+                "call argument count differs from its signature",
+            ));
+        }
+        for (argument, parameter) in arguments.iter().zip(parameters) {
+            self.argument(
+                argument,
+                parameter,
+                parameter.mode == crate::ParameterMode::OptionalNamed,
+            )?;
+        }
+        require_type(call_result, result, self.path, "call result")
     }
-    require_type(call_result, result, path, "call result")
 }
 
 #[allow(
@@ -596,6 +596,12 @@ fn verify_hir_node(
     path: &str,
 ) -> Result<(), Error> {
     let node_type = |id: NodeId| region.nodes.get(id.index()).map(|node| node.ty);
+    let call = HirCallVerifier {
+        types: &program.types,
+        region,
+        node_index,
+        path,
+    };
     let verify_place = |place: &hir::Place| -> Result<(), Error> {
         match place {
             hir::Place::Local(local) if local.index() >= function.locals.len() => {
@@ -848,14 +854,10 @@ fn verify_hir_node(
                         ));
                     }
                     for (argument, parameter) in arguments.iter().zip(parameters) {
-                        verify_hir_call_argument(
-                            &program.types,
-                            region,
+                        call.argument(
                             argument,
                             parameter,
                             parameter.mode == crate::ParameterMode::OptionalNamed,
-                            node_index,
-                            path,
                         )?;
                     }
                     require_type(node.ty, *result, path, "call result")?;
@@ -871,16 +873,7 @@ fn verify_hir_node(
                     else {
                         return Err(Error::new(path, "vtable call signature is not callable"));
                     };
-                    verify_hir_signature_call(
-                        &program.types,
-                        region,
-                        arguments,
-                        parameters,
-                        *result,
-                        node.ty,
-                        node_index,
-                        path,
-                    )?;
+                    call.signature(arguments, parameters, *result, node.ty)?;
                 }
                 hir::CallTarget::External { signature, .. } => {
                     let Some(crate::TypeKind::Function { parameters, result }) =
@@ -888,16 +881,7 @@ fn verify_hir_node(
                     else {
                         return Err(Error::new(path, "external call signature is not callable"));
                     };
-                    verify_hir_signature_call(
-                        &program.types,
-                        region,
-                        arguments,
-                        parameters,
-                        *result,
-                        node.ty,
-                        node_index,
-                        path,
-                    )?;
+                    call.signature(arguments, parameters, *result, node.ty)?;
                 }
             }
             for plan in evidence {
@@ -1267,42 +1251,80 @@ fn prior_value(
     }
 }
 
-fn verify_mir_call_argument(
-    value_types: &[TypeId],
-    argument: &mir::CallArgument,
-    parameter: &crate::FunctionParameter,
-    default_available: bool,
+/// MIR facts shared while validating every argument at one call operation.
+struct MirCallVerifier<'a> {
+    types: &'a crate::TypeTable,
+    value_types: &'a [TypeId],
     block_start: usize,
     current: usize,
-    path: &str,
-) -> Result<(), Error> {
-    let verify_value = |value: ValueId| {
-        prior_value(value, block_start, current, path)?;
-        require_type(
-            value_types[value.index()],
-            parameter.ty,
-            path,
-            "call argument",
-        )
-    };
-    match (parameter.mode, argument) {
-        (
-            crate::ParameterMode::Positional | crate::ParameterMode::OptionalNamed,
-            mir::CallArgument::Value(value),
-        ) => verify_value(*value),
-        (crate::ParameterMode::Variadic, mir::CallArgument::Variadic(values)) => {
-            for value in values {
-                verify_value(*value)?;
+    path: &'a str,
+}
+
+impl MirCallVerifier<'_> {
+    /// Verifies one normalized argument against its parameter contract.
+    fn argument(
+        &self,
+        argument: &mir::CallArgument,
+        parameter: &crate::FunctionParameter,
+        default_available: bool,
+    ) -> Result<(), Error> {
+        let verify_value = |value: ValueId| {
+            prior_value(value, self.block_start, self.current, self.path)?;
+            require_type(
+                self.value_types[value.index()],
+                parameter.ty,
+                self.path,
+                "call argument",
+            )
+        };
+        match (parameter.mode, argument) {
+            (
+                crate::ParameterMode::Positional | crate::ParameterMode::OptionalNamed,
+                mir::CallArgument::Value(value),
+            ) => verify_value(*value),
+            (crate::ParameterMode::Variadic, mir::CallArgument::Variadic(values)) => {
+                for value in values {
+                    verify_value(*value)?;
+                }
+                Ok(())
             }
-            Ok(())
+            (crate::ParameterMode::OptionalNamed, mir::CallArgument::Default)
+                if default_available =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::new(
+                self.path,
+                "call argument form differs from its parameter mode",
+            )),
         }
-        (crate::ParameterMode::OptionalNamed, mir::CallArgument::Default) if default_available => {
-            Ok(())
+    }
+
+    /// Verifies normalized arguments and result against an interned signature.
+    fn signature(
+        &self,
+        arguments: &[mir::CallArgument],
+        signature: TypeId,
+        call_result: TypeId,
+    ) -> Result<(), Error> {
+        let Some(crate::TypeKind::Function { parameters, result }) = self.types.get(signature)
+        else {
+            return Err(Error::new(self.path, "call signature is not callable"));
+        };
+        if arguments.len() != parameters.len() {
+            return Err(Error::new(
+                self.path,
+                "call argument count differs from its signature",
+            ));
         }
-        _ => Err(Error::new(
-            path,
-            "call argument form differs from its parameter mode",
-        )),
+        for (argument, parameter) in arguments.iter().zip(parameters) {
+            self.argument(
+                argument,
+                parameter,
+                parameter.mode == crate::ParameterMode::OptionalNamed,
+            )?;
+        }
+        require_type(call_result, *result, self.path, "call result")
     }
 }
 
@@ -1325,43 +1347,6 @@ fn verify_untyped_mir_argument(
 }
 
 #[allow(
-    clippy::too_many_arguments,
-    reason = "the arguments describe one call site and introducing a one-use record would obscure that relationship"
-)]
-fn verify_mir_signature_call(
-    types: &crate::TypeTable,
-    value_types: &[TypeId],
-    arguments: &[mir::CallArgument],
-    signature: TypeId,
-    call_result: TypeId,
-    block_start: usize,
-    current: usize,
-    path: &str,
-) -> Result<(), Error> {
-    let Some(crate::TypeKind::Function { parameters, result }) = types.get(signature) else {
-        return Err(Error::new(path, "call signature is not callable"));
-    };
-    if arguments.len() != parameters.len() {
-        return Err(Error::new(
-            path,
-            "call argument count differs from its signature",
-        ));
-    }
-    for (argument, parameter) in arguments.iter().zip(parameters) {
-        verify_mir_call_argument(
-            value_types,
-            argument,
-            parameter,
-            parameter.mode == crate::ParameterMode::OptionalNamed,
-            block_start,
-            current,
-            path,
-        )?;
-    }
-    require_type(call_result, *result, path, "call result")
-}
-
-#[allow(
     clippy::too_many_lines,
     reason = "keeping the exhaustive operation-kind invariant table together makes coverage auditable"
 )]
@@ -1374,6 +1359,13 @@ fn verify_mir_operation(
     current: usize,
     path: &str,
 ) -> Result<(), Error> {
+    let call = MirCallVerifier {
+        types: &program.types,
+        value_types,
+        block_start,
+        current,
+        path,
+    };
     let required_impact = match &operation.kind {
         mir::OperationKind::Intrinsic { operation, .. } if operation.may_fail() => {
             mir::Impact::Failing
@@ -1526,8 +1518,7 @@ fn verify_mir_operation(
                     ));
                 }
                 for (argument, parameter) in arguments.iter().zip(&callee.parameters) {
-                    verify_mir_call_argument(
-                        value_types,
+                    call.argument(
                         argument,
                         &crate::FunctionParameter {
                             name: None,
@@ -1535,9 +1526,6 @@ fn verify_mir_operation(
                             mode: parameter.mode,
                         },
                         parameter.default.is_some(),
-                        block_start,
-                        current,
-                        path,
                     )?;
                 }
                 require_type(operation.ty, callee.result, path, "call result")
@@ -1555,14 +1543,10 @@ fn verify_mir_operation(
                     ));
                 }
                 for (argument, parameter) in arguments.iter().zip(parameters) {
-                    verify_mir_call_argument(
-                        value_types,
+                    call.argument(
                         argument,
                         parameter,
                         parameter.mode == crate::ParameterMode::OptionalNamed,
-                        block_start,
-                        current,
-                        path,
                     )?;
                 }
                 require_type(operation.ty, *result, path, "call result")
@@ -1573,27 +1557,11 @@ fn verify_mir_operation(
                 if table.index() >= program.vtables.len() {
                     return Err(Error::new(path, "vtable call target is out of range"));
                 }
-                verify_mir_signature_call(
-                    &program.types,
-                    value_types,
-                    arguments,
-                    *signature,
-                    operation.ty,
-                    block_start,
-                    current,
-                    path,
-                )
+                call.signature(arguments, *signature, operation.ty)
             }
-            mir::CallTarget::External { signature, .. } => verify_mir_signature_call(
-                &program.types,
-                value_types,
-                arguments,
-                *signature,
-                operation.ty,
-                block_start,
-                current,
-                path,
-            ),
+            mir::CallTarget::External { signature, .. } => {
+                call.signature(arguments, *signature, operation.ty)
+            }
         },
         mir::OperationKind::Closure { function, .. } => {
             let Some(callee) = program.functions.get(function.index()) else {
