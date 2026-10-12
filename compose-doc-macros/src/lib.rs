@@ -12,6 +12,7 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Item, parse_macro_input};
 use unindent::unindent;
 
+/// Transforms Compose fences in an item's documentation and emits generated tests.
 #[proc_macro]
 pub fn compose_doc(input: BoundaryStream) -> BoundaryStream {
     let ComposeDocInput { attrs, item } = parse_macro_input!(input as ComposeDocInput);
@@ -20,7 +21,6 @@ pub fn compose_doc(input: BoundaryStream) -> BoundaryStream {
 
     let markdown = unindent(&lines.join("\n"));
 
-    // Transform markdown
     let transformed = match compose_doc::transform_markdown(
         &markdown,
         &compose_doc::Config::new()
@@ -38,7 +38,6 @@ pub fn compose_doc(input: BoundaryStream) -> BoundaryStream {
 
     let doc_lines = transformed.lines().map(|line| quote! { #[doc = #line] });
 
-    // Attach transformed doc attributes to the item
     let output = quote! {
         #(#doc_lines)*
         #[allow(
@@ -52,8 +51,11 @@ pub fn compose_doc(input: BoundaryStream) -> BoundaryStream {
     output.into()
 }
 
+/// Macro input split into documentation attributes and the item they describe.
 struct ComposeDocInput {
+    /// Attributes removed from the item before transformed documentation is attached.
     attrs: Vec<Attribute>,
+    /// Item that receives the transformed documentation.
     item: Item,
 }
 
@@ -78,6 +80,7 @@ impl syn::parse::Parse for ComposeDocInput {
     }
 }
 
+/// Returns the text stored in a `#[doc = "..."]` attribute.
 fn extract_doc_line(attr: &Attribute) -> Option<String> {
     let syn::Meta::NameValue(meta) = &attr.meta else {
         return None;
@@ -92,6 +95,5 @@ fn extract_doc_line(attr: &Attribute) -> Option<String> {
         return None;
     };
 
-    let full = string.value();
-    Some(full)
+    Some(string.value())
 }
