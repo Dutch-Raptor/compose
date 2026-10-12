@@ -7,26 +7,23 @@ use compose_syntax::{FileId, Source};
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use tap::Pipe;
 
 pub struct SystemWorld {
     sources: Mutex<HashMap<FileId, Source>>,
     entrypoint: FileId,
-    root: PathBuf,
     library: Library,
-    project: Option<Project>,
+    project: Project,
     disk_sources: Mutex<SourceStore>,
 }
 
 impl Debug for SystemWorld {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // try to get the mutex lock
-
         f.debug_struct("SystemWorld")
             .field("entrypoint", &self.entrypoint)
-            .field("root", &self.root)
+            .field("root", &self.project.boundary)
             .pipe(|d| {
                 if let Ok(sources) = self.sources.try_lock() {
                     d.field("sources", &sources)
@@ -46,9 +43,6 @@ impl SystemWorld {
             .canonicalize()
             .map_err(|e| FileError::from_io(e, path))?;
         let project = Project::for_entry(path).map_err(|e| FileError::from_io(e, path))?;
-        let root = project.boundary.clone();
-
-        // create a source from the file
         let mut disk_sources = SourceStore::default();
         let source = disk_sources
             .load(&canonical)
@@ -62,9 +56,8 @@ impl SystemWorld {
         Ok(Self {
             sources: Mutex::new(sources),
             entrypoint,
-            root,
             library: Library::default(),
-            project: Some(project),
+            project,
             disk_sources: Mutex::new(disk_sources),
         })
     }
@@ -76,10 +69,7 @@ impl SystemWorld {
     pub fn module_graph(&self) -> FileResult<ModuleGraph> {
         let entry = self.entrypoint.path();
         let path = entry.as_path();
-        let project = self.project.as_ref().ok_or_else(|| {
-            FileError::Other(Some("program startup requires a file entry point".into()))
-        })?;
-        ModuleGraph::build(project, &mut self.disk_sources.lock().unwrap(), path)
+        ModuleGraph::build(&self.project, &mut self.disk_sources.lock().unwrap(), path)
             .map_err(|error| FileError::from_io(error, path))
     }
 
@@ -89,14 +79,11 @@ impl SystemWorld {
             return Ok(source.clone());
         }
 
-        // try to read from disk
         let path = file_id.path().as_path();
-        let checked = match &self.project {
-            Some(project) => project
-                .checked_path(path)
-                .map_err(|e| FileError::from_io(e, path))?,
-            None => return Err(FileError::NotFound(path.clone())),
-        };
+        let checked = self
+            .project
+            .checked_path(path)
+            .map_err(|e| FileError::from_io(e, path))?;
         let source = self
             .disk_sources
             .lock()
@@ -136,7 +123,7 @@ impl World for SystemWorld {
     fn name(&self, id: FileId) -> String {
         id.path()
             .0
-            .strip_prefix(&self.root)
+            .strip_prefix(&self.project.boundary)
             .unwrap_or(&id.path().0)
             .display()
             .to_string()
