@@ -257,6 +257,14 @@ fn verify_sources(sources: &crate::source_map::SourceMap) -> Result<(), Error> {
 }
 
 /// Verifies every HIR identity, operand ordering, type reference, and source map.
+///
+/// # Errors
+///
+/// Returns the first structural invariant violation in stable traversal order.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the top-level traversal keeps invariant checks in their stable diagnostic order"
+)]
 pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
     verify_types(&program.types)?;
     verify_sources(&program.sources)?;
@@ -439,10 +447,10 @@ fn prior_node(id: NodeId, node_index: usize, path: &str) -> Result<(), Error> {
     }
 }
 
-fn hir_class_application<'a>(
-    program: &'a hir::Program,
+fn hir_class_application(
+    program: &hir::Program,
     ty: TypeId,
-) -> Option<(&'a hir::ClassLayout, &'a [TypeId])> {
+) -> Option<(&hir::ClassLayout, &[TypeId])> {
     let crate::TypeKind::Nominal {
         declaration,
         arguments,
@@ -482,10 +490,10 @@ fn verify_hir_call_argument(
         )
     };
     match (parameter.mode, argument) {
-        (crate::ParameterMode::Positional, hir::CallArgument::Value(value))
-        | (crate::ParameterMode::OptionalNamed, hir::CallArgument::Value(value)) => {
-            verify_value(*value)
-        }
+        (
+            crate::ParameterMode::Positional | crate::ParameterMode::OptionalNamed,
+            hir::CallArgument::Value(value),
+        ) => verify_value(*value),
         (crate::ParameterMode::Variadic, hir::CallArgument::Variadic(values)) => {
             for value in values {
                 verify_value(*value)?;
@@ -503,6 +511,10 @@ fn verify_hir_call_argument(
     type_exists(types, parameter.ty, path)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments describe one call site and introducing a one-use record would obscure that relationship"
+)]
 fn verify_hir_signature_call(
     types: &crate::TypeTable,
     region: &hir::Region,
@@ -533,6 +545,10 @@ fn verify_hir_signature_call(
     require_type(call_result, result, path, "call result")
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "keeping the exhaustive node-kind invariant table together makes coverage auditable"
+)]
 fn verify_hir_node(
     program: &hir::Program,
     function: &hir::Function,
@@ -733,10 +749,8 @@ fn verify_hir_node(
                         let form_matches = matches!(
                             (parameter.mode, argument),
                             (
-                                crate::ParameterMode::Positional,
-                                hir::CallArgument::Value(_)
-                            ) | (
-                                crate::ParameterMode::OptionalNamed,
+                                crate::ParameterMode::Positional
+                                    | crate::ParameterMode::OptionalNamed,
                                 hir::CallArgument::Value(_)
                             ) | (
                                 crate::ParameterMode::OptionalNamed,
@@ -1000,7 +1014,7 @@ fn verify_hir_terminator(
         }
     };
     match terminator {
-        hir::Terminator::Yield(value) => verify(*value),
+        hir::Terminator::Yield(value) | hir::Terminator::Break(Some(value)) => verify(*value),
         hir::Terminator::Return(Some(value)) => {
             verify(*value)?;
             require_type(
@@ -1017,7 +1031,6 @@ fn verify_hir_terminator(
             path,
             "empty return",
         ),
-        hir::Terminator::Break(Some(value)) => verify(*value),
         hir::Terminator::Break(None) | hir::Terminator::Continue | hir::Terminator::Unreachable => {
             Ok(())
         }
@@ -1025,6 +1038,14 @@ fn verify_hir_terminator(
 }
 
 /// Verifies every MIR identity, operand ordering, type reference, and source map.
+///
+/// # Errors
+///
+/// Returns the first structural invariant violation in stable traversal order.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the top-level traversal keeps invariant checks in their stable diagnostic order"
+)]
 pub fn verify_mir(program: &mir::Program) -> Result<(), Error> {
     verify_types(&program.types)?;
     verify_sources(&program.sources)?;
@@ -1180,10 +1201,10 @@ fn verify_mir_call_argument(
         )
     };
     match (parameter.mode, argument) {
-        (crate::ParameterMode::Positional, mir::CallArgument::Value(value))
-        | (crate::ParameterMode::OptionalNamed, mir::CallArgument::Value(value)) => {
-            verify_value(*value)
-        }
+        (
+            crate::ParameterMode::Positional | crate::ParameterMode::OptionalNamed,
+            mir::CallArgument::Value(value),
+        ) => verify_value(*value),
         (crate::ParameterMode::Variadic, mir::CallArgument::Variadic(values)) => {
             for value in values {
                 verify_value(*value)?;
@@ -1218,6 +1239,10 @@ fn verify_untyped_mir_argument(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments describe one call site and introducing a one-use record would obscure that relationship"
+)]
 fn verify_mir_signature_call(
     types: &crate::TypeTable,
     value_types: &[TypeId],
@@ -1251,6 +1276,10 @@ fn verify_mir_signature_call(
     require_type(call_result, *result, path, "call result")
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "keeping the exhaustive operation-kind invariant table together makes coverage auditable"
+)]
 fn verify_mir_operation(
     program: &mir::Program,
     function: &mir::Function,
@@ -1261,14 +1290,14 @@ fn verify_mir_operation(
     path: &str,
 ) -> Result<(), Error> {
     let required_impact = match &operation.kind {
-        mir::OperationKind::Unit
-        | mir::OperationKind::Bool(_)
-        | mir::OperationKind::Int(_)
-        | mir::OperationKind::String(_) => mir::Impact::Pure,
         mir::OperationKind::Intrinsic { operation, .. } if operation.may_fail() => {
             mir::Impact::Failing
         }
-        mir::OperationKind::Intrinsic { .. } => mir::Impact::Pure,
+        mir::OperationKind::Unit
+        | mir::OperationKind::Bool(_)
+        | mir::OperationKind::Int(_)
+        | mir::OperationKind::String(_)
+        | mir::OperationKind::Intrinsic { .. } => mir::Impact::Pure,
         mir::OperationKind::Load(_) => mir::Impact::Read,
         mir::OperationKind::Initialize { .. } | mir::OperationKind::Store { .. } => {
             mir::Impact::Write
