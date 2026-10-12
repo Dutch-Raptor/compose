@@ -51,11 +51,34 @@ pub(crate) fn diagnostics_to_string(
 
     let mut output = String::new();
 
-    write_diagnostics(world, warnings, errors, color_writer, &config)
+    write_diagnostics(world, errors, warnings, color_writer, &config)
         .expect("failed to write diagnostics");
 
     output.push_str(
         &String::from_utf8(diags_buffer).expect("failed to convert diagnostics to string"),
     );
     output.trim_end().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::diagnostics_to_string;
+    use crate::Config;
+    use compose_library::diag::SourceDiagnostic;
+    use compose_syntax::Span;
+    use compose_test_support::TestWorld;
+
+    #[test]
+    fn warnings_render_before_errors() {
+        let world = TestWorld::default();
+        let error = SourceDiagnostic::error(Span::detached(), "error marker");
+        let warning = SourceDiagnostic::warning(Span::detached(), "warning marker");
+
+        let rendered = diagnostics_to_string(&world, &[error], &[warning], &Config::new());
+
+        assert!(
+            rendered.find("warning marker").expect("warning")
+                < rendered.find("error marker").expect("error")
+        );
+    }
 }
