@@ -824,7 +824,7 @@ fn nominal_arguments_share_inference_without_equating_distinct_declarations() {
     let mut body = TypeResolver::new();
     let a = body.fresh(origin(1));
     let b = body.fresh(origin(2));
-    let actual = Ty::App(pair.clone(), vec![a.clone(), b.clone()]);
+    let actual = Ty::App(pair.clone(), vec![a, b]);
     assert_eq!(
         body.equal(&Ty::App(other, vec![Ty::Int, Ty::Bool]), &actual, origin(3)),
         Outcome::Conflicting
