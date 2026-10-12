@@ -11,7 +11,7 @@ use unscanny::Scanner;
 #[derive(Debug, Clone)]
 /// Stateful lossless lexer for one source file.
 pub struct Lexer<'s> {
-    /// Scanner: Contains the source text and a cursor in the source text
+    /// Source text and current UTF-8 byte cursor.
     s: Scanner<'s>,
     newline: bool,
     error: Option<SyntaxError>,
@@ -56,7 +56,6 @@ impl<'s> Lexer<'s> {
     }
 }
 
-/// Whether a character is interpreted as a newline
 #[inline]
 /// Returns whether Compose treats `character` as a line separator.
 pub fn is_newline(character: char) -> bool {
@@ -124,8 +123,6 @@ impl Lexer<'_> {
             '-' | '\u{2212}' if self.s.eat_if('=') => SyntaxKind::MinusEq,
             '*' if self.s.eat_if('=') => SyntaxKind::StarEq,
             '/' if self.s.eat_if('=') => SyntaxKind::SlashEq,
-            '!' if self.s.eat_if('=') => SyntaxKind::BangEq,
-
             '.' if self.s.at('.') && self.s.scout(1) == Some('.') => {
                 self.s.eat();
                 self.s.eat();

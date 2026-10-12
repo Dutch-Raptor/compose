@@ -153,12 +153,14 @@ pub enum SyntaxKind {
 }
 
 impl SyntaxKind {
+    /// Returns whether this node is trivia retained outside the grammar.
     pub(crate) fn is_trivia(&self) -> bool {
         matches!(self, Self::WhiteSpace | Self::Comment | Self::DocComment)
     }
 }
 
 impl SyntaxKind {
+    /// Returns whether this token ends the parser's current delimited production.
     pub(crate) fn is_terminator(&self) -> bool {
         matches!(
             self,
@@ -171,6 +173,7 @@ impl SyntaxKind {
         )
     }
 
+    /// Returns a user-facing description for parser diagnostics.
     pub(crate) fn descriptive_name(&self) -> &'static str {
         match self {
             SyntaxKind::Amp => "&",
@@ -320,6 +323,7 @@ impl SyntaxKind {
         }
     }
 
+    /// Returns the matching opening or closing delimiter.
     pub(crate) fn matching_delimiter(&self) -> Option<SyntaxKind> {
         match self {
             Self::LeftBrace => Some(Self::RightBrace),
@@ -335,6 +339,7 @@ impl SyntaxKind {
         }
     }
 
+    /// Returns whether this token closes a delimited grammar production.
     pub(crate) fn is_closing_delimiter(&self) -> bool {
         matches!(
             self,
@@ -342,6 +347,7 @@ impl SyntaxKind {
         )
     }
 
+    /// Returns whether an absent expected token changes delimiter balancing.
     pub(crate) fn is_grouping(&self) -> bool {
         matches!(
             self,
@@ -356,6 +362,7 @@ impl SyntaxKind {
                 | Self::Lt
         )
     }
+    /// Returns whether this lexer token is reserved and cannot be an identifier.
     pub(crate) fn is_keyword(&self) -> bool {
         matches!(
             self,
@@ -368,23 +375,36 @@ impl SyntaxKind {
                 | Self::IfKW
                 | Self::ImportKW
                 | Self::InKW
+                | Self::IsKW
                 | Self::LetKW
-                | Self::LetBinding
                 | Self::LoopKW
                 | Self::MutKW
                 | Self::RefKW
                 | Self::ReturnKW
-                | Self::Unit
                 | Self::WhileKW
                 | Self::PubKW
                 | Self::MatchKW
                 | Self::FnKW
                 | Self::ClassKW
+                | Self::ConcreteKW
                 | Self::ImplKW
                 | Self::WhereKW
                 | Self::InterfaceKW
                 | Self::ModKW
                 | Self::UseKW
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SyntaxKind;
+
+    #[test]
+    fn keyword_classification_contains_only_reserved_tokens() {
+        assert!(SyntaxKind::IsKW.is_keyword());
+        assert!(SyntaxKind::ConcreteKW.is_keyword());
+        assert!(!SyntaxKind::LetBinding.is_keyword());
+        assert!(!SyntaxKind::Unit.is_keyword());
     }
 }

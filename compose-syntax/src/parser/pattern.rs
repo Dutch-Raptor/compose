@@ -14,6 +14,7 @@ use itertools::Itertools;
 use std::collections::HashSet;
 use std::mem;
 
+/// Parses a match expression, including alternatives that share one arm body.
 pub fn match_expr(p: &mut Parser) {
     trace_fn!("parse_match");
     let m = p.marker();
@@ -26,23 +27,19 @@ pub fn match_expr(p: &mut Parser) {
 
         p.recover_until(syntax_set!(LeftBrace));
 
-        // error is not recoverable within the parens, try to recover until after and abort
+        // Preserve the arm block instead of consuming it as part of the subject.
         return;
     }
 
-    if wrapped {
-        code_expression(p);
-        p.expect_closing_delimiter(m, SyntaxKind::RightParen);
-    }
+    code_expression(p);
+    p.expect_closing_delimiter(m, SyntaxKind::RightParen);
 
     let open_marker = p.marker();
     p.expect(SyntaxKind::LeftBrace);
 
     while !p.current().is_terminator() {
-        // match arm
         let arm_m = p.marker();
 
-        // patterns
         let mut first_bindings = HashSet::new();
         pattern(p, false, false, &mut first_bindings);
         while p.eat_if(SyntaxKind::Pipe) {
@@ -58,7 +55,6 @@ pub fn match_expr(p: &mut Parser) {
             }
         }
 
-        // guard
         if p.eat_if(SyntaxKind::IfKW) {
             code_expression(p);
         }
@@ -68,7 +64,7 @@ pub fn match_expr(p: &mut Parser) {
                 .with_label_message("expected `=>` here");
 
             if !p.at_set(set::EXPR) {
-                // If the `=>` is not missing, just eat a token to make progress
+                // No expression can own this token, so consume it to guarantee progress.
                 p.eat();
             }
             continue;
@@ -79,7 +75,7 @@ pub fn match_expr(p: &mut Parser) {
         p.wrap(arm_m, SyntaxKind::MatchArm);
 
         if !p.current().is_terminator() {
-            p.expect_or_recover(SyntaxKind::Comma, syntax_set!(RightBracket));
+            p.expect_or_recover(SyntaxKind::Comma, syntax_set!(RightBrace));
         }
     }
 
@@ -88,6 +84,7 @@ pub fn match_expr(p: &mut Parser) {
     p.wrap(m, SyntaxKind::MatchExpression)
 }
 
+/// Reports how one alternative's bindings differ from the first alternative.
 fn insert_pattern_bindings_mismatch_error(
     p: &mut Parser,
     first_bindings: &mut HashSet<&str>,
@@ -144,6 +141,7 @@ pub fn pattern<'s>(
     }
 }
 
+/// Parses a brace-delimited named destructuring pattern.
 fn destructure_map<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
     trace_fn!("parse_destructure_map");
     let m = p.marker();
@@ -168,6 +166,7 @@ fn destructure_map<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
     p.wrap(m, SyntaxKind::Destructuring);
 }
 
+/// Parses a bracket-delimited positional destructuring pattern.
 fn destructure_array<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
     trace_fn!("parse_destructure_array");
 
@@ -193,11 +192,11 @@ fn destructure_array<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
     p.wrap(m, SyntaxKind::Destructuring);
 }
 
+/// Parses one destructuring item and enforces the single-spread invariant.
 fn destructuring_item<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>, sink: &mut bool) {
     let m = p.marker();
 
     if p.eat_if(SyntaxKind::Dots) {
-        // sink
         if p.at_set(set::PATTERN_LEAF) {
             pattern_leaf(p, seen, false, false);
         }
@@ -208,7 +207,6 @@ fn destructuring_item<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>, sink:
         return;
     }
 
-    // parse normal array element or map key
     pattern(p, false, false, seen);
 
     if p.eat_if(SyntaxKind::Colon) {
@@ -222,6 +220,7 @@ fn destructuring_item<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>, sink:
     }
 }
 
+/// Parses one identifier-like pattern leaf and records duplicate bindings.
 fn pattern_leaf<'s>(
     p: &mut Parser<'s>,
     seen: &mut HashSet<&'s str>,
@@ -279,7 +278,7 @@ fn pattern_leaf<'s>(
 
 #[cfg(test)]
 mod tests {
-    use crate::assert_parse_tree;
+    use crate::{SyntaxKind, assert_parse_tree};
     use compose_error_codes::E0311_MATCH_ARM_PATTERNS_BIND_DIFFERENT_VARIABLES;
 
     #[test]
@@ -408,5 +407,23 @@ mod tests {
                 RightBrace("}")
             ]
         )
+    }
+
+    #[test]
+    fn missing_match_arm_comma_preserves_the_following_arm() {
+        let tree = crate::test_utils::test_parse("match (1) { 1 => 1 2 => 2 }");
+        let expression = tree
+            .children()
+            .find(|node| node.kind() == SyntaxKind::MatchExpression)
+            .expect("match expression");
+
+        assert_eq!(
+            expression
+                .children()
+                .filter(|node| node.kind() == SyntaxKind::MatchArm)
+                .count(),
+            2
+        );
+        assert!(!tree.errors().is_empty());
     }
 }
