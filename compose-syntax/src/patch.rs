@@ -10,19 +10,21 @@ use std::sync::Arc;
 pub enum Patch {
     /// Inserts text at a UTF-8 byte boundary.
     Insert {
-        // byte index to insert at within the source
+        /// Byte index within the source.
         at: usize,
+        /// Text inserted before the byte at `at`.
         text: EcoString,
     },
     /// Replaces a half-open byte range.
     Replace {
-        // byte range to replace within the source
+        /// Byte range removed from the source.
         range: Range<usize>,
+        /// Text inserted in place of `range`.
         text: EcoString,
     },
     /// Deletes a half-open byte range.
     Delete {
-        // byte range to delete within the source
+        /// Byte range removed from the source.
         range: Range<usize>,
     },
 }
@@ -41,16 +43,11 @@ impl Patch {
         }
     }
 
-    /// Return a new Patch shifted by `delta` bytes (positive or negative),
-    /// or `None` if the shift would result in invalid (negative) positions.
+    /// Returns a new patch shifted by `delta` bytes (positive or negative).
+    /// An out-of-bounds shift is rejected.
     pub fn shifted(self, delta: isize) -> Result<Patch, PatchError> {
         fn shift_pos(pos: usize, delta: isize) -> Result<usize, PatchError> {
-            let new = pos as isize + delta;
-            if new < 0 {
-                Err(PatchError::OutOfBounds)
-            } else {
-                Ok(new as usize)
-            }
+            pos.checked_add_signed(delta).ok_or(PatchError::OutOfBounds)
         }
 
         Ok(match self {
@@ -63,7 +60,7 @@ impl Patch {
                 text,
             },
             Patch::Delete { range } => Patch::Delete {
-                range: shift_pos(range.start, delta)?..range.end,
+                range: shift_pos(range.start, delta)?..shift_pos(range.end, delta)?,
             },
         })
     }
@@ -113,8 +110,6 @@ impl Patch {
 pub struct PatchEngine {
     patches: Vec<Patch>,
 }
-
-impl PatchEngine {}
 
 #[derive(Debug, Clone)]
 /// Reason a patch collection cannot be constructed or applied.
@@ -254,5 +249,26 @@ impl PatchEngine {
 impl Default for PatchEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shifting_a_delete_moves_both_bounds() {
+        assert_eq!(
+            Patch::Delete { range: 8..12 }.shifted(-3).unwrap(),
+            Patch::Delete { range: 5..9 }
+        );
+    }
+
+    #[test]
+    fn shifting_rejects_positions_before_the_source_start() {
+        assert!(matches!(
+            Patch::Delete { range: 2..4 }.shifted(-3),
+            Err(PatchError::OutOfBounds)
+        ));
     }
 }
