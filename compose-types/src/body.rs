@@ -1410,7 +1410,7 @@ impl<'a, 'b> Body<'a, 'b> {
             };
             let name = param.name().map(|name| name.as_str().to_owned());
             parameters.push(match param.kind() {
-                ParamKind::Named(_) => compose_typeinfo::FunctionParameter::optional(
+                ParamKind::Defaulted(_) => compose_typeinfo::FunctionParameter::optional(
                     name.expect("named"),
                     parameter_ty,
                 ),
@@ -1433,7 +1433,7 @@ impl<'a, 'b> Body<'a, 'b> {
     ) {
         // Defaults are checked before introducing any parameter bindings.
         for (param, parameter) in lambda.params().children().zip(parameters) {
-            if let ParamKind::Named(named) = param.kind() {
+            if let ParamKind::Defaulted(named) = param.kind() {
                 let value = self.expr_expected(named.expr(), Some(&parameter.ty));
                 if let Some(actual) = value.type_for_check() {
                     self.solver.compatible(
@@ -2222,7 +2222,7 @@ impl<'a, 'b> Body<'a, 'b> {
     ) {
         // No callable parameter is in scope while checking a default expression.
         for (parameter, declared) in item.params().children().zip(&signature.parameters) {
-            if let ParamKind::Named(named) = parameter.kind() {
+            if let ParamKind::Defaulted(named) = parameter.kind() {
                 let expected = declared
                     .ty
                     .lower(&mut self.solver, origin, &BTreeMap::new());
@@ -2264,7 +2264,7 @@ impl<'a, 'b> Body<'a, 'b> {
             };
             let names = match parameter.kind() {
                 ParamKind::Pos(pattern) => pattern.bindings(),
-                ParamKind::Named(named) => vec![named.name()],
+                ParamKind::Defaulted(named) => vec![named.name()],
             };
             for name in names {
                 let binding_ty = if parameter.is_variadic() {

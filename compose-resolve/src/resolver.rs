@@ -916,7 +916,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             if let Some(annotation) = param.type_annotation() {
                 self.resolve_type_annotation(annotation);
             }
-            if let ParamKind::Named(named) = param.kind() {
+            if let ParamKind::Defaulted(named) = param.kind() {
                 self.resolve_expression(named.expr());
             }
         }
@@ -928,7 +928,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                         this.bind_ident_lexical(ident, SymbolOrigin::Param(expr_id));
                     });
                 }
-                ParamKind::Named(named) => {
+                ParamKind::Defaulted(named) => {
                     let origin = SymbolOrigin::Param(self.expr_id(named.name().span()));
                     self.bind_ident_lexical(named.name(), origin);
                 }
@@ -1162,7 +1162,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 self_.resolve_type_annotation(annotation);
             }
 
-            if let ParamKind::Named(named) = param.kind() {
+            if let ParamKind::Defaulted(named) = param.kind() {
                 self_.resolve_expression(named.expr());
             }
         }
@@ -1179,7 +1179,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                         this.bind_ident_lexical(ident, SymbolOrigin::Param(expr_id));
                     });
                 }
-                ParamKind::Named(named) => {
+                ParamKind::Defaulted(named) => {
                     let origin = SymbolOrigin::Param(self_.expr_id(named.name().span()));
                     self_.bind_ident_lexical(named.name(), origin);
                 }

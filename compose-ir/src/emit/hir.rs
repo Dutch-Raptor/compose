@@ -267,7 +267,7 @@ impl ProgramEmitter<'_> {
         let mut parameters = EcoVec::new();
         for (syntax, declared) in item.params().children().zip(&signature.parameters) {
             let default = match syntax.kind() {
-                ParamKind::Named(named) => {
+                ParamKind::Defaulted(named) => {
                     emitter.values.clear();
                     let value = emitter.emit_expr(named.expr())?;
                     let region = hir::Region {

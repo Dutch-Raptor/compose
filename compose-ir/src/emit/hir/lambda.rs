@@ -103,7 +103,7 @@ pub(super) fn emit_lambda(
     let mut parameters = EcoVec::new();
     for (syntax, declared) in lambda.params().children().zip(parameter_types) {
         let default = match syntax.kind() {
-            ParamKind::Named(named) => {
+            ParamKind::Defaulted(named) => {
                 emitter.values.clear();
                 let value = emitter.emit_expr(named.expr())?;
                 let region = hir::Region {

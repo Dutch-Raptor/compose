@@ -1375,7 +1375,7 @@ impl Checker<'_> {
                     None => self.missing(&param, "parameter requires a type annotation"),
                 };
                 match param.kind() {
-                    ParamKind::Named(_) => {
+                    ParamKind::Defaulted(_) => {
                         compose_typeinfo::FunctionParameter::optional(name.expect("named"), ty)
                     }
                     ParamKind::Pos(_) if param.is_variadic() => {
@@ -1927,7 +1927,7 @@ impl Checker<'_> {
                 };
                 let name = param.name().map(|n| n.as_str().to_owned());
                 match param.kind() {
-                    ParamKind::Named(_) => {
+                    ParamKind::Defaulted(_) => {
                         compose_typeinfo::FunctionParameter::optional(name.expect("named"), ty)
                     }
                     ParamKind::Pos(_) if param.is_variadic() => {

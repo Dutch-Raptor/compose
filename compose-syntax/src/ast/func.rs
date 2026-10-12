@@ -144,7 +144,7 @@ impl<'a> Param<'a> {
 
     pub fn name(self) -> Option<Ident<'a>> {
         match self.kind() {
-            ParamKind::Named(named) => Some(named.name()),
+            ParamKind::Defaulted(named) => Some(named.name()),
             ParamKind::Pos(Pattern::Single(Expr::Ident(name))) => Some(name),
             _ => None,
         }
@@ -188,8 +188,8 @@ impl<'a> Param<'a> {
 pub enum ParamKind<'a> {
     // A positional parameter `x`
     Pos(Pattern<'a>),
-    // A named parameter `help = "try it like this"`
-    Named(Named<'a>),
+    /// A parameter with a default expression, such as `help = "try it like this"`.
+    Defaulted(Named<'a>),
 }
 
 impl<'a> Default for ParamKind<'a> {
@@ -201,14 +201,14 @@ impl<'a> Default for ParamKind<'a> {
 impl<'a> AstNode<'a> for ParamKind<'a> {
     fn from_untyped(node: &'a SyntaxNode) -> Option<Self> {
         match node.kind() {
-            SyntaxKind::Named => Some(Self::Named(Named::from_untyped(node)?)),
+            SyntaxKind::Named => Some(Self::Defaulted(Named::from_untyped(node)?)),
             _ => node.cast().map(Self::Pos),
         }
     }
 
     fn to_untyped(&self) -> &'a SyntaxNode {
         match self {
-            Self::Named(n) => n.to_untyped(),
+            Self::Defaulted(n) => n.to_untyped(),
             Self::Pos(p) => p.to_untyped(),
         }
     }
