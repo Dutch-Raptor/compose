@@ -1,4 +1,5 @@
 use compose_library::World;
+use compose_resolve::{ProgramResolution, Symbol, SymbolId};
 use compose_test_support::TestWorld;
 use compose_types::{FileCheckResult, check_checked_program, check_program};
 struct Fixture(TestWorld);
@@ -30,6 +31,45 @@ impl Fixture {
         assert!(report.is_valid(), "{:?}", report.source_diagnostics());
         report
     }
+
+    const fn program(report: &FileCheckResult) -> &ProgramResolution {
+        report
+            .source
+            .resolution
+            .program
+            .as_ref()
+            .expect("program fixture was linked")
+    }
+
+    fn symbol_at_marker(
+        &self,
+        report: &FileCheckResult,
+        source: &str,
+        marker: &str,
+        within_marker: usize,
+    ) -> SymbolId {
+        let offset = source.find(marker).expect("fixture marker") + within_marker;
+        report
+            .source
+            .resolution
+            .expr_to_symbol
+            .iter()
+            .find_map(|(expression, symbol)| {
+                let span = report.source.expression_ids.get_span(*expression)?;
+                (span.id() == Some(self.entry_point()) && span.range()?.start == offset)
+                    .then_some(*symbol)
+            })
+            .expect("resolved symbol at fixture marker")
+    }
+
+    fn symbol(report: &FileCheckResult, id: SymbolId) -> &Symbol {
+        report
+            .source
+            .resolution
+            .symbol_table
+            .get(id)
+            .expect("fixture symbol")
+    }
 }
 
 #[test]
@@ -52,33 +92,27 @@ fn aliases_have_binding_identity_and_modules_have_source_destinations() {
         ("folder/mod.cmps", ""),
     ]);
     let report = fixture.valid();
-    let root_id = fixture.entry_point();
-    let symbol_at = |offset: usize| {
-        report
-            .source
-            .resolution
-            .expr_to_symbol
-            .iter()
-            .find_map(|(expr, symbol)| {
-                let span = report.source.expression_ids.get_span(*expr)?;
-                (span.id() == Some(root_id) && span.range()?.start == offset).then_some(*symbol)
-            })
-            .unwrap()
-    };
-    let count = symbol_at(root.find("as Count").unwrap() + 3);
-    let again = symbol_at(root.find("as Again").unwrap() + 3);
-    let local = symbol_at(root.find("as Local").unwrap() + 3);
-    let counter = symbol_at(root.find("::Counter").unwrap() + 2);
+    let count = fixture.symbol_at_marker(&report, root, "as Count", 3);
+    let again = fixture.symbol_at_marker(&report, root, "as Again", 3);
+    let local = fixture.symbol_at_marker(&report, root, "as Local", 3);
+    let counter = fixture.symbol_at_marker(&report, root, "::Counter", 2);
     let symbols = &report.source.resolution.symbol_table;
     assert_ne!(count, counter);
-    assert_eq!(symbols.get(count).unwrap().alias_of, Some(counter));
-    assert_eq!(symbols.get(again).unwrap().alias_of, Some(count));
-    assert_eq!(symbols.get(local).unwrap().alias_of, Some(count));
-    assert_eq!(symbol_at(root.find("first: Count").unwrap() + 7), count);
+    assert_eq!(Fixture::symbol(&report, count).alias_of, Some(counter));
+    assert_eq!(Fixture::symbol(&report, again).alias_of, Some(count));
+    assert_eq!(Fixture::symbol(&report, local).alias_of, Some(count));
+    assert_eq!(
+        fixture.symbol_at_marker(&report, root, "first: Count", 7),
+        count
+    );
     assert_eq!(symbols.canonical(again), counter);
     for (name, suffix) in [("counter", "counter.cmps"), ("folder", "folder/mod.cmps")] {
-        let symbol = symbols.get(symbol_at(root.find(name).unwrap())).unwrap();
-        let (file, range) = symbol.definition_location.as_ref().unwrap();
+        let id = fixture.symbol_at_marker(&report, root, name, 0);
+        let symbol = Fixture::symbol(&report, id);
+        let (file, range) = symbol
+            .definition_location
+            .as_ref()
+            .expect("external module destination");
         assert!(
             file.path().as_path().ends_with(suffix),
             "module {name} points to {:?}, expected {suffix}",
@@ -87,11 +121,12 @@ fn aliases_have_binding_identity_and_modules_have_source_destinations() {
         assert_eq!(*range, 0..0);
     }
     assert!(
-        symbols
-            .get(symbol_at(root.find("inline").unwrap()))
-            .unwrap()
-            .definition_location
-            .is_none()
+        Fixture::symbol(
+            &report,
+            fixture.symbol_at_marker(&report, root, "inline", 0)
+        )
+        .definition_location
+        .is_none()
     );
 }
 
@@ -107,7 +142,7 @@ fn reexport_aliases_and_module_aliases_retain_target_links() {
     ]);
     let report = fixture.valid();
     let symbols = &report.source.resolution.symbol_table;
-    let program = report.source.resolution.program.as_ref().unwrap();
+    let program = Fixture::program(&report);
     let find = |name: &str| {
         symbols
             .iter()
@@ -119,7 +154,7 @@ fn reexport_aliases_and_module_aliases_retain_target_links() {
                             .values()
                             .any(|id| *id == symbol.symbol_id))
             })
-            .unwrap()
+            .expect("named fixture symbol")
             .1
     };
     let final_alias = find("Final");
@@ -145,15 +180,15 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
         ("helpers.cmps", "pub fn value() -> Int { 4 }"),
     ]);
     let report = fixture.valid();
-    let program = report.source.resolution.program.as_ref().unwrap();
+    let program = Fixture::program(&report);
     let actual = program
         .index
         .resolve_path(fixture.graph.root_id(), &["helpers", "value"])
-        .unwrap();
+        .expect("helper declaration");
     let alias = program
         .index
         .resolve_path(fixture.graph.root_id(), &["read"])
-        .unwrap();
+        .expect("helper alias");
     assert_eq!(actual, alias);
     let function = report
         .source
@@ -182,7 +217,7 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
     assert_eq!(declaration.symbol.id(), function);
     assert!(std::ptr::eq(
         declaration.signature,
-        &report.declarations.signatures[&function]
+        std::ptr::from_ref(&report.declarations.signatures[&function])
     ));
 }
 
@@ -411,7 +446,7 @@ fn conflicting_imports_have_no_order_dependent_export_winner() {
     ]);
     let report = fixture.check();
     assert!(!report.is_valid());
-    let program = report.source.resolution.program.as_ref().unwrap();
+    let program = Fixture::program(&report);
     assert!(matches!(
         program
             .index
@@ -430,18 +465,18 @@ fn source_docs_and_relative_paths_survive_program_resolution() {
         ),
     ]);
     let report = fixture.valid();
-    let program = report.source.resolution.program.as_ref().unwrap();
+    let program = Fixture::program(&report);
     let declaration = program
         .index
         .resolve_path(fixture.graph.root_id(), &["a", "read"])
-        .unwrap();
+        .expect("documented declaration");
     assert_eq!(
         report
             .source
             .resolution
             .symbol_table
             .get(program.symbol(declaration))
-            .unwrap()
+            .expect("documented symbol")
             .documentation
             .as_deref(),
         Some("Reader docs.")
@@ -452,17 +487,20 @@ fn source_docs_and_relative_paths_survive_program_resolution() {
 fn checked_program_is_available_only_for_a_valid_owned_snapshot() {
     let valid = Fixture::new(&[("main.cmps", "fn main() {}")]);
     let source_revision = valid.graph.source_revision;
-    let checked = check_checked_program(&*valid, valid.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|_| panic!("valid fixture must cross the lowering seam"));
+    let checked =
+        check_checked_program(&*valid, valid.graph.clone()).expect("valid fixture source");
+    let Ok(checked) = checked else {
+        unreachable!("valid fixture must cross the lowering seam");
+    };
     assert_eq!(checked.graph().source_revision, source_revision);
     assert!(checked.report().is_valid());
 
     let invalid = Fixture::new(&[("main.cmps", "fn main() { let value: Bool = 1; }")]);
-    let rejected = check_checked_program(&*invalid, invalid.graph.clone())
-        .unwrap()
-        .err()
-        .expect("invalid fixture must remain recovering analysis output");
+    let rejected =
+        check_checked_program(&*invalid, invalid.graph.clone()).expect("invalid fixture source");
+    let Err(rejected) = rejected else {
+        unreachable!("invalid fixture must remain recovering analysis output");
+    };
     assert!(!rejected.report().is_valid());
     assert_eq!(
         rejected.graph().source_revision,
