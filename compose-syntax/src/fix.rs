@@ -3,8 +3,17 @@
 use crate::span::HasSpan;
 use crate::{Patch, PatchEngine, Span};
 use ecow::{EcoString, EcoVec};
-use std::num::NonZeroU32;
 use std::ops::Range;
+
+compose_utils::define_id! {
+    /// Identity of a linked editable position within one snippet.
+    pub struct SnippetTabStop;
+}
+
+compose_utils::define_dense_id! {
+    /// Position of the plain patch decorated by an interactive snippet.
+    pub struct FixPatchIndex;
+}
 
 /// Editable text with byte ranges identifying selected, linked placeholders.
 /// Plain text is used for previews; snippet syntax is only sent to capable clients.
@@ -17,8 +26,8 @@ pub struct Snippet {
 #[derive(Debug, Clone, PartialEq, Hash, Eq)]
 /// One editable region in a [`Snippet`].
 pub struct SnippetPlaceholder {
-    /// Positive tab order. Repeated values are linked editing positions.
-    pub tab_stop: NonZeroU32,
+    /// Tab order. Repeated identities are linked editing positions.
+    pub tab_stop: SnippetTabStop,
     /// UTF-8 byte range in the snippet's plain text, not in the source file.
     pub range: Range<usize>,
 }
@@ -30,7 +39,7 @@ impl Snippet {
     }
 
     /// Reusing a tab stop reuses its first placeholder's default text.
-    pub fn push_placeholder(&mut self, tab_stop: NonZeroU32, default: &str) {
+    pub fn push_placeholder(&mut self, tab_stop: SnippetTabStop, default: &str) {
         let default = self
             .placeholders
             .iter()
@@ -91,7 +100,7 @@ impl Snippet {
 /// Associates an interactive snippet with its equivalent plain patch.
 pub struct FixSnippet {
     /// Index of the plain patch replaced by this interactive snippet.
-    pub patch: usize,
+    pub patch: FixPatchIndex,
     /// Interactive snippet sent only to clients that support snippet edits.
     pub snippet: Snippet,
 }
@@ -188,7 +197,7 @@ impl FixBuilder {
             .range()
             .ok_or(SnippetFixError::SpanWithoutRange)?
             .end;
-        let patch = self.engine.get_patches().len();
+        let patch = FixPatchIndex::from_index(self.engine.get_patches().len());
         self.engine.add_patch(Patch::Insert {
             at,
             text: snippet.text().into(),
@@ -231,12 +240,13 @@ impl FixBuilder {
 mod tests {
     use super::*;
     use crate::FileId;
+    use compose_utils::id::IdAllocator;
 
     #[test]
     fn snippet_preserves_plain_text_unicode_and_linked_selections() {
         let mut snippet = Snippet::default();
         snippet.push_text("é $ \\ : Fn(");
-        let first = NonZeroU32::new(1).expect("positive");
+        let first = IdAllocator::new().allocate();
         snippet.push_placeholder(first, "{unknown}");
         snippet.push_text(") -> ");
         snippet.push_placeholder(first, "ignored for mirrors");
@@ -256,7 +266,7 @@ mod tests {
         let declaration = Span::fake(name.id().expect("file"), 0..18);
         let mut snippet = Snippet::default();
         snippet.push_text(": Vec<");
-        snippet.push_placeholder(NonZeroU32::new(1).expect("positive"), "{unknown}");
+        snippet.push_placeholder(IdAllocator::new().allocate(), "{unknown}");
         snippet.push_text(">");
         let mut builder = FixBuilder::new("annotate", declaration);
         builder.insert_before(&name, "mut ");
@@ -268,7 +278,7 @@ mod tests {
             Err(SnippetFixError::AlreadyPresent)
         ));
         let fix = builder.build();
-        assert_eq!(fix.snippet.as_ref().expect("snippet").patch, 1);
+        assert_eq!(fix.snippet.as_ref().expect("snippet").patch.index(), 1);
         let mut engine = PatchEngine::new();
         engine.add_patches(fix.patches.iter().cloned());
         assert_eq!(

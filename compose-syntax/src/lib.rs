@@ -34,7 +34,8 @@ pub mod test_utils;
 
 pub use file::FileId;
 pub use fix::{
-    Fix, FixBuilder, FixDisplay, FixSnippet, Snippet, SnippetFixError, SnippetPlaceholder,
+    Fix, FixBuilder, FixDisplay, FixPatchIndex, FixSnippet, Snippet, SnippetFixError,
+    SnippetPlaceholder, SnippetTabStop,
 };
 pub use kind::*;
 pub use lexer::Lexer;

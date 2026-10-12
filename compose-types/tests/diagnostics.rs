@@ -53,7 +53,7 @@ fn missing_type_has_a_fix_at_the_original_local_binding() {
         "{rendered}"
     );
     let snippet = fix.snippet.as_ref().expect("interactive annotation edit");
-    assert_eq!(snippet.patch, 0);
+    assert_eq!(snippet.patch.index(), 0);
     assert_eq!(
         snippet.snippet.to_lsp_snippet(),
         concat!(": Fn() -> Vec<$", "{1:Item}>$0")
@@ -117,14 +117,16 @@ fn annotation_fix_uses_the_binding_type_and_links_equal_holes() {
         let fix = &errors[0].fixes[0];
         let snippet = &fix.snippet.as_ref().expect("snippet").snippet;
         assert_eq!(snippet.text(), replacement);
-        assert_eq!(
-            snippet
-                .placeholders()
-                .iter()
-                .map(|p| p.tab_stop.get())
-                .collect::<Vec<_>>(),
-            stops
-        );
+        let actual_stops = snippet
+            .placeholders()
+            .iter()
+            .map(|placeholder| placeholder.tab_stop.to_string())
+            .collect::<Vec<_>>();
+        let expected_stops = stops
+            .into_iter()
+            .map(|stop| stop.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(actual_stops, expected_stops);
         let mut engine = compose_syntax::PatchEngine::new();
         let mut patches = fix.patches.to_vec();
         let mut filled_annotation = snippet.text().to_string();

@@ -1006,7 +1006,6 @@ mod tests {
     #[test]
     fn unicode_markers_eof_fixes_and_placeholders_round_trip() {
         use compose_syntax::{FixBuilder, Label, Snippet};
-        use std::num::NonZeroU32;
         let world = TestWorld::builder()
             .entrypoint(
                 "main.comp",
@@ -1036,7 +1035,7 @@ mod tests {
         );
         let mut snippet = Snippet::default();
         snippet.push_text(": ");
-        snippet.push_placeholder(NonZeroU32::MIN, "Int");
+        snippet.push_placeholder(compose_utils::id::IdAllocator::new().allocate(), "Int");
         let mut builder = FixBuilder::new("annotate", marker);
         builder
             .insert_snippet_after(&marker, snippet)

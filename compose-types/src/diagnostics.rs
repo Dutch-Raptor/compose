@@ -366,21 +366,19 @@ fn annotation_snippet(
     cause: DiagnosticId,
     symbols: Option<&SymbolTable>,
 ) -> Option<compose_syntax::Snippet> {
-    use std::{collections::BTreeMap, num::NonZeroU32};
     fn write(
         ty: &Type,
         cause: DiagnosticId,
         symbols: Option<&SymbolTable>,
         snippet: &mut compose_syntax::Snippet,
-        holes: &mut BTreeMap<crate::TyVarId, NonZeroU32>,
+        holes: &mut compose_utils::id::IdRegistry<crate::TyVarId, compose_syntax::SnippetTabStop>,
     ) -> Option<()> {
         match ty {
             Type::Unknown(unknown) => {
                 if unknown.causes() != [cause] {
                     return None;
                 }
-                let next = NonZeroU32::new(u32::try_from(holes.len() + 1).ok()?)?;
-                let tab_stop = *holes.entry(unknown.variable).or_insert(next);
+                let tab_stop = holes.intern(unknown.variable);
                 let declared_name = unknown
                     .parameter
                     .and_then(|id| symbols?.get(id))
@@ -432,7 +430,13 @@ fn annotation_snippet(
     }
     let mut snippet = compose_syntax::Snippet::default();
     snippet.push_text(": ");
-    write(ty, cause, symbols, &mut snippet, &mut BTreeMap::new())?;
+    write(
+        ty,
+        cause,
+        symbols,
+        &mut snippet,
+        &mut compose_utils::id::IdRegistry::new(),
+    )?;
     Some(snippet)
 }
 
