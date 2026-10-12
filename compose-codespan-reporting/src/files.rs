@@ -1,7 +1,7 @@
 //! Source file support for diagnostic reporting.
 //!
 //! The main trait defined in this module is the [`Files`] trait, which provides
-//! provides the minimum amount of functionality required for printing [`Diagnostics`]
+//! the minimum amount of functionality required for printing [`Diagnostics`]
 //! with the [`term::emit`] function.
 //!
 //! Simple implementations of this trait are implemented:
@@ -42,7 +42,7 @@ pub enum Error {
     /// The given slice is contained in the file, but is not a valid UTF-8 string due to its
     /// boundaries.
     InvalidSlice { given: (Bound<usize>, Bound<usize>) },
-    /// There was a error while doing IO.
+    /// There was an error while doing I/O.
     Io(std::io::Error),
 }
 
@@ -139,7 +139,7 @@ pub trait Files<'a> {
     ///
     /// # Note for trait implementors
     ///
-    /// This is usually 1-indexed from the the start of the line.
+    /// This is usually 1-indexed from the start of the line.
     /// A default implementation is provided, based on the [`column_index`]
     /// function that is exported from the [`files`] module.
     ///
@@ -363,6 +363,11 @@ pub struct SimpleFiles<Name, Source> {
     files: Vec<SimpleFile<Name, Source>>,
 }
 
+compose_utils::define_dense_id! {
+    /// Identity of one file stored in [`SimpleFiles`].
+    pub struct SimpleFileId;
+}
+
 impl<Name, Source> SimpleFiles<Name, Source>
 where
     Name: std::fmt::Display,
@@ -375,15 +380,15 @@ where
 
     /// Add a file to the database, returning the handle that can be used to
     /// refer to it again.
-    pub fn add(&mut self, name: Name, source: Source) -> usize {
-        let file_id = self.files.len();
+    pub fn add(&mut self, name: Name, source: Source) -> SimpleFileId {
+        let file_id = SimpleFileId::from_index(self.files.len());
         self.files.push(SimpleFile::new(name, source));
         file_id
     }
 
     /// Get the file corresponding to the given id.
-    pub fn get(&self, file_id: usize) -> Result<&SimpleFile<Name, Source>, Error> {
-        self.files.get(file_id).ok_or(Error::FileMissing)
+    pub fn get(&self, file_id: SimpleFileId) -> Result<&SimpleFile<Name, Source>, Error> {
+        self.files.get(file_id.index()).ok_or(Error::FileMissing)
     }
 }
 
@@ -392,23 +397,23 @@ where
     Name: 'a + std::fmt::Display + Clone,
     Source: 'a + AsRef<str>,
 {
-    type FileId = usize;
+    type FileId = SimpleFileId;
     type Name = Name;
     type Source = &'a str;
 
-    fn name(&self, file_id: usize) -> Result<Name, Error> {
+    fn name(&self, file_id: SimpleFileId) -> Result<Name, Error> {
         Ok(self.get(file_id)?.name().clone())
     }
 
-    fn source(&self, file_id: usize) -> Result<&str, Error> {
+    fn source(&self, file_id: SimpleFileId) -> Result<&str, Error> {
         Ok(self.get(file_id)?.source().as_ref())
     }
 
-    fn line_index(&self, file_id: usize, byte_index: usize) -> Result<usize, Error> {
+    fn line_index(&self, file_id: SimpleFileId, byte_index: usize) -> Result<usize, Error> {
         self.get(file_id)?.line_index((), byte_index)
     }
 
-    fn line_range(&self, file_id: usize, line_index: usize) -> Result<Range<usize>, Error> {
+    fn line_range(&self, file_id: SimpleFileId, line_index: usize) -> Result<Range<usize>, Error> {
         self.get(file_id)?.line_range((), line_index)
     }
 }
