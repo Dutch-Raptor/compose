@@ -34,6 +34,7 @@ pub enum Severity {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd)]
 #[cfg_attr(feature = "serialization", derive(Serialize, Deserialize))]
+/// Visual importance of one source label within a diagnostic.
 pub enum LabelStyle {
     /// Labels that describe the primary cause of a diagnostic.
     Primary,
@@ -94,31 +95,45 @@ impl<FileId> Label<FileId> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serialization", derive(Serialize, Deserialize))]
+/// Source edits presented together as one suggested change.
 pub struct Suggestion<FileId> {
+    /// File whose source the edit ranges address.
     pub file_id: FileId,
+    /// Explanation shown with the suggested change.
     pub message: String,
+    /// Non-overlapping edits that form the suggestion.
     pub parts: Vec<SuggestionPart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serialization", derive(Serialize, Deserialize))]
+/// Additional diagnostic message anchored to source labels.
 pub struct SpannedNote<FileId> {
+    /// Severity used to render the note.
     pub severity: Severity,
+    /// Note text shown to the user.
     pub message: String,
+    /// Source regions that support the note.
     pub labels: Vec<Label<FileId>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serialization", derive(Serialize, Deserialize))]
+/// Structured diagnostic content rendered below a primary diagnostic.
 pub enum Subdiagnostic<FileId> {
+    /// A proposed source edit.
     Suggestion(Suggestion<FileId>),
+    /// A note with its own source evidence.
     SpannedNote(SpannedNote<FileId>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serialization", derive(Serialize, Deserialize))]
+/// One replacement within a source suggestion.
 pub struct SuggestionPart {
+    /// UTF-8 byte range replaced in the suggestion's file.
     pub range: Range<usize>,
+    /// Text inserted in place of `range`.
     pub replacement: String,
 }
 
@@ -136,7 +151,7 @@ pub struct Diagnostic<FileId> {
     /// The main message associated with this diagnostic.
     ///
     /// These should not include line breaks, and in order support the 'short'
-    /// diagnostic display mod, the message should be specific enough to make
+    /// diagnostic display mode, the message should be specific enough to make
     /// sense on its own, without additional context provided by labels and notes.
     pub message: String,
     /// Source labels that describe the cause of the diagnostic.
