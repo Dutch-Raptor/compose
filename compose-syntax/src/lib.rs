@@ -39,11 +39,10 @@ pub use fix::{
 };
 pub use kind::*;
 pub use lexer::Lexer;
-pub use node::Label;
-pub use node::LabelType;
-pub use node::SyntaxError;
-pub use node::SyntaxErrorSeverity;
-pub use node::SyntaxNode;
+pub use node::{
+    Label, LabelType, LinkedChildren, LinkedNode, SyntaxChildIndex, SyntaxError,
+    SyntaxErrorSeverity, SyntaxNode,
+};
 pub use parser::{parse, parse_body};
 pub use patch::{Patch, PatchEngine};
 pub use source::Source;

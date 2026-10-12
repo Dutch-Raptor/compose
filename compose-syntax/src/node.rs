@@ -220,10 +220,11 @@ impl SyntaxNode {
         }
     }
 
-    pub(crate) fn descendents(&self) -> usize {
+    /// Counts this node and every node in its subtree.
+    pub(crate) fn descendants(&self) -> usize {
         match &self.0 {
             Repr::Leaf(_) | Repr::Error(_) => 1,
-            Repr::Inner(i) => i.descendents,
+            Repr::Inner(i) => i.descendants,
         }
     }
 
@@ -261,11 +262,11 @@ impl Debug for SyntaxNode {
 
 #[derive(Clone, Eq, PartialEq, Hash)]
 struct LeafNode {
-    /// The kind of the node
+    /// Syntactic role of this token.
     kind: SyntaxKind,
-    /// The span of the node
+    /// Source location occupied by this token.
     span: Span,
-    /// The source text of the node
+    /// Losslessly retained source text.
     text: EcoString,
 }
 
@@ -314,8 +315,8 @@ struct InnerNode {
     erroneous: bool,
     /// This node's children, losslessly make up this node.
     children: Vec<SyntaxNode>,
-    /// The number of descendents in this node (including itself).
-    descendents: usize,
+    /// Number of nodes in this subtree, including this node.
+    descendants: usize,
 }
 
 impl InnerNode {
@@ -323,12 +324,12 @@ impl InnerNode {
         debug_assert!(kind != SyntaxKind::Error);
 
         let mut len = 0;
-        let mut descendents = 1;
+        let mut descendants = 1;
         let mut erroneous = false;
 
         for child in &children {
             len += child.len();
-            descendents += child.descendents();
+            descendants += child.descendants();
             erroneous |= child.erroneous();
         }
 
@@ -351,7 +352,7 @@ impl InnerNode {
             span,
             erroneous,
             children,
-            descendents,
+            descendants,
         }
     }
 }
@@ -555,6 +556,11 @@ impl SyntaxError {
     }
 }
 
+compose_utils::define_dense_id! {
+    /// Position of a syntax node among its parent's children.
+    pub struct SyntaxChildIndex;
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 /// Syntax node paired with parent and byte-offset navigation context.
 ///
@@ -562,8 +568,8 @@ impl SyntaxError {
 pub struct LinkedNode<'a> {
     node: &'a SyntaxNode,
     parent: Option<Arc<LinkedNode<'a>>>,
-    /// The index of the node in the parent's children.
-    index: usize,
+    /// Position among the parent's children, absent at the traversal root.
+    index: Option<SyntaxChildIndex>,
     /// The byte offset of the node in the source.
     byte_offset: usize,
 }
@@ -574,7 +580,7 @@ impl<'a> LinkedNode<'a> {
         Self {
             node,
             parent: None,
-            index: 0,
+            index: None,
             byte_offset: node.span().range().map(|r| r.start).unwrap_or(0),
         }
     }
@@ -584,8 +590,10 @@ impl<'a> LinkedNode<'a> {
         self.node
     }
 
-    /// The index of the node in the parent's children.
-    pub fn index(&self) -> usize {
+    /// Returns the node's position among its parent's children.
+    ///
+    /// The traversal root has no parent and therefore no child position.
+    pub fn index(&self) -> Option<SyntaxChildIndex> {
         self.index
     }
 
@@ -614,13 +622,11 @@ impl<'a> LinkedNode<'a> {
         let span_range = span.range()?;
 
         if let Some(self_range) = self_span.range() {
-            // If this node's span is entirely after the span, it won't be in its children.
-            if self_range.start > span_range.end {
+            if self_range.start >= span_range.end {
                 return None;
             }
 
-            // if this node's span is entirely before the span, it won't be in its children.
-            if self_range.end < span_range.start {
+            if self_range.end <= span_range.start {
                 return None;
             }
         }
@@ -719,7 +725,7 @@ impl<'a> Iterator for LinkedChildren<'a> {
             LinkedNode {
                 node,
                 parent: Some(self.parent.clone()),
-                index,
+                index: Some(SyntaxChildIndex::from_index(index)),
                 byte_offset: offset,
             }
         })
@@ -737,7 +743,7 @@ impl DoubleEndedIterator for LinkedChildren<'_> {
             LinkedNode {
                 node,
                 parent: Some(self.parent.clone()),
-                index,
+                index: Some(SyntaxChildIndex::from_index(index)),
                 byte_offset: self.back,
             }
         })

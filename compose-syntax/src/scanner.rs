@@ -97,7 +97,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// jump to a specific offset in the containing lexer
+    /// Positions the scanner at a UTF-8 byte offset in the lexer's source.
     pub fn with_offset(mut self, byte_index: usize) -> Self {
         self.lexer.jump(byte_index);
         self
@@ -134,8 +134,9 @@ impl<'a> Scanner<'a> {
         kind == syntax_kind
     }
 
-    /// Iterates through the current level of delimiters (does not check within delims) and checks if
-    /// the given `kind` is contained within
+    /// Reports whether `expected_kind` occurs at the current delimiter depth.
+    ///
+    /// Tokens nested inside another delimiter pair are ignored.
     pub fn level_contains_kind(&mut self, expected_kind: SyntaxKind) -> Result<bool, EcoString> {
         self.find_in_matching_delims(expected_kind)
             .map(|opt| opt.is_some())
@@ -220,7 +221,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Enters a delimeter and consume that delimiter.
+    /// Consumes `delim` and records it as the scanner's current delimiter.
     ///
     /// Panics if the current token is not that delimiter.
     pub(crate) fn with_assert_consumed_delimiter(mut self, delim: Delimiter) -> Self {
