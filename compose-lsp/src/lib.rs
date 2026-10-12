@@ -86,27 +86,7 @@ pub fn run(connection: &Connection) -> Result<()> {
         documents: HashMap::new(),
         workspace: workspace::Workspace::default(),
         library: Library::default(),
-        versioned_edits: params
-            .capabilities
-            .workspace
-            .as_ref()
-            .and_then(|w| w.workspace_edit.as_ref())
-            .and_then(|w| w.document_changes)
-            .unwrap_or(false),
-        resource_renames: params
-            .capabilities
-            .workspace
-            .as_ref()
-            .and_then(|workspace| workspace.workspace_edit.as_ref())
-            .and_then(|edit| edit.resource_operations.as_ref())
-            .is_some_and(|operations| operations.contains(&ResourceOperationKind::Rename)),
-        related_information: params
-            .capabilities
-            .text_document
-            .as_ref()
-            .and_then(|t| t.publish_diagnostics.as_ref())
-            .and_then(|d| d.related_information)
-            .unwrap_or(false),
+        client: ClientSupport::from_initialize(&params),
     };
     let mut shutdown = false;
     for message in &connection.receiver {
@@ -153,6 +133,47 @@ pub fn run(connection: &Connection) -> Result<()> {
     }
 }
 
+/// Client features that affect the shape of server responses.
+struct ClientSupport {
+    /// Whether workspace edits may carry document versions.
+    versioned_edits: bool,
+    /// Whether workspace edits may rename resources.
+    resource_renames: bool,
+    /// Whether published diagnostics may include related locations.
+    related_information: bool,
+}
+
+impl ClientSupport {
+    /// Derives response constraints from the client's initialization capabilities.
+    fn from_initialize(params: &InitializeParams) -> Self {
+        let workspace_edit = params
+            .capabilities
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.workspace_edit.as_ref());
+        Self {
+            versioned_edits: workspace_edit
+                .and_then(|edit| edit.document_changes)
+                .unwrap_or(false),
+            resource_renames: workspace_edit
+                .and_then(|edit| edit.resource_operations.as_ref())
+                .is_some_and(|operations| operations.contains(&ResourceOperationKind::Rename)),
+            related_information: params
+                .capabilities
+                .text_document
+                .as_ref()
+                .and_then(|document| document.publish_diagnostics.as_ref())
+                .and_then(|diagnostics| diagnostics.related_information)
+                .unwrap_or(false),
+        }
+    }
+
+    /// Reports whether a workspace edit may include resource renames.
+    const fn supports_resource_renames(&self) -> bool {
+        self.versioned_edits && self.resource_renames
+    }
+}
+
 /// Mutable state for one initialized language-server session.
 struct Server {
     /// Currently open documents keyed by their opaque client URI.
@@ -161,12 +182,8 @@ struct Server {
     workspace: workspace::Workspace,
     /// Language definitions supplied to every compiler analysis.
     library: Library,
-    /// Whether the client accepts versioned text document edits.
-    versioned_edits: bool,
-    /// Whether the client accepts rename resource operations.
-    resource_renames: bool,
-    /// Whether published diagnostics may include related locations.
-    related_information: bool,
+    /// Negotiated client features that constrain response encoding.
+    client: ClientSupport,
 }
 
 impl Server {
@@ -270,8 +287,8 @@ impl Server {
                     Vec::new,
                     |document| document.code_actions(
                         params.range,
-                        self.versioned_edits,
-                        self.related_information
+                        self.client.versioned_edits,
+                        self.client.related_information
                     )
                 ))
             }),
@@ -338,7 +355,7 @@ impl Server {
         let renames = document
             .module_renames(position.position, &params.new_name)
             .map_err(<serde_json::Error as serde::de::Error>::custom)?;
-        if !(renames.is_empty() || self.versioned_edits && self.resource_renames) {
+        if !(renames.is_empty() || self.client.supports_resource_renames()) {
             return Err(<serde_json::Error as serde::de::Error>::custom(
                 "module rename requires workspaceEdit.documentChanges and the rename resource operation",
             ));
@@ -353,7 +370,7 @@ impl Server {
                 .1
                 .push(edit);
         }
-        let edit = if self.versioned_edits {
+        let edit = if self.client.versioned_edits {
             let edits: Vec<_> = changes
                 .into_values()
                 .map(|(uri, edits)| TextDocumentEdit {
@@ -513,7 +530,7 @@ impl Server {
             connection,
             PublishDiagnosticsParams::new(
                 document.uri.clone(),
-                document.diagnostics(self.related_information),
+                document.diagnostics(self.client.related_information),
                 Some(document.version),
             ),
         )
