@@ -81,6 +81,76 @@ struct BindingAnnotation {
 compose_utils::define_scoped_id! {
     struct MemberObligationId;
 }
+
+/// Owns identity, readiness, and variable-wakeup mechanics for member obligations.
+struct MemberObligations {
+    entries: ScopedIdStore<MemberObligationId, MemberObligation>,
+    ready: VecDeque<MemberObligationId>,
+    watchers: BTreeMap<TyVarId, Vec<MemberObligationId>>,
+}
+
+impl MemberObligations {
+    /// Creates an empty scheduler for one body.
+    fn new() -> Self {
+        Self {
+            entries: ScopedIdStore::new(),
+            ready: VecDeque::new(),
+            watchers: BTreeMap::new(),
+        }
+    }
+
+    /// Stores a newly ready obligation and returns its body-local identity.
+    fn push(&mut self, obligation: MemberObligation) -> MemberObligationId {
+        let id = self.entries.push(obligation);
+        self.ready.push_back(id);
+        id
+    }
+
+    /// Suspends an obligation until the named inference variable is bound.
+    fn wait_for(&mut self, id: MemberObligationId, variable: TyVarId) {
+        self.entries[id].waiting_on = Some(variable);
+        self.watchers.entry(variable).or_default().push(id);
+    }
+
+    /// Requeues incomplete obligations awakened by committed variable bindings.
+    fn wake(&mut self, variables: impl IntoIterator<Item = TyVarId>) {
+        for variable in variables {
+            if let Some(waiting) = self.watchers.remove(&variable) {
+                for id in waiting {
+                    if !self.entries[id].complete && self.entries[id].waiting_on == Some(variable) {
+                        self.entries[id].waiting_on = None;
+                        self.ready.push_back(id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns the next incomplete obligation whose dependencies are ready.
+    fn pop_ready(&mut self) -> Option<MemberObligationId> {
+        while let Some(id) = self.ready.pop_front() {
+            if !self.entries[id].complete && self.entries[id].waiting_on.is_none() {
+                return Some(id);
+            }
+        }
+        None
+    }
+}
+
+impl std::ops::Index<MemberObligationId> for MemberObligations {
+    type Output = MemberObligation;
+
+    fn index(&self, id: MemberObligationId) -> &Self::Output {
+        &self.entries[id]
+    }
+}
+
+impl std::ops::IndexMut<MemberObligationId> for MemberObligations {
+    fn index_mut(&mut self, id: MemberObligationId) -> &mut Self::Output {
+        &mut self.entries[id]
+    }
+}
+
 /// One module/function body. Resolved symbols provide scope identity; this map
 /// intentionally contains no enclosing function's locals.
 struct Body<'a, 'b> {
@@ -99,9 +169,8 @@ struct Body<'a, 'b> {
     loop_depth: usize,
     /// The declaration which supplies the expected result, retained for explanations.
     result_requirement: Option<TypeRequirement>,
-    obligations: ScopedIdStore<MemberObligationId, MemberObligation>,
-    ready_obligations: VecDeque<MemberObligationId>,
-    obligation_watchers: BTreeMap<TyVarId, Vec<MemberObligationId>>,
+    /// Deferred member lookups and their inference-variable wake-up state.
+    member_obligations: MemberObligations,
     unreachable: bool,
     inferred_result: bool,
     /// Syntax-derived call facts that do not belong to equality solving.
@@ -125,9 +194,7 @@ impl<'a, 'b> Body<'a, 'b> {
             result: None,
             loop_depth: 0,
             result_requirement: None,
-            obligations: ScopedIdStore::new(),
-            ready_obligations: VecDeque::new(),
-            obligation_watchers: BTreeMap::new(),
+            member_obligations: MemberObligations::new(),
             unreachable: false,
             inferred_result: false,
             normalized_calls: BTreeMap::new(),
@@ -733,7 +800,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let output = self
             .solver
             .fresh_dependent(&receiver, self.file.origin(access, OriginKind::Definition));
-        let id = self.obligations.push(MemberObligation {
+        self.member_obligations.push(MemberObligation {
             receiver,
             output: output.clone(),
             target,
@@ -744,23 +811,13 @@ impl<'a, 'b> Body<'a, 'b> {
             waiting_on: None,
             complete: false,
         });
-        self.ready_obligations.push_back(id);
         output
     }
 
+    /// Requeues member lookups whose inference dependencies have just settled.
     fn wake_committed_obligations(&mut self) {
-        for variable in self.solver.take_committed_bindings() {
-            if let Some(waiting) = self.obligation_watchers.remove(&variable) {
-                for id in waiting {
-                    if !self.obligations[id].complete
-                        && self.obligations[id].waiting_on == Some(variable)
-                    {
-                        self.obligations[id].waiting_on = None;
-                        self.ready_obligations.push_back(id);
-                    }
-                }
-            }
-        }
+        self.member_obligations
+            .wake(self.solver.take_committed_bindings());
     }
 
     fn fail_obligation(&mut self, id: MemberObligationId, span: Span, message: impl Into<String>) {
@@ -768,13 +825,13 @@ impl<'a, 'b> Body<'a, 'b> {
         let unknown = self
             .solver
             .import_error(cause, self.file.origin(span, OriginKind::Definition));
-        let output = self.obligations[id].output.clone();
+        let output = self.member_obligations[id].output.clone();
         self.solver.compatible(
             &output,
             &unknown,
             self.file.origin(span, OriginKind::Definition),
         );
-        self.obligations[id].complete = true;
+        self.member_obligations[id].complete = true;
     }
 
     fn method_candidates(&self, name: &str, receiver: &Ty, access: Span) -> Vec<FunctionId> {
@@ -897,11 +954,11 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn resolve_member_obligation(&mut self, id: MemberObligationId) {
-        let head = self.solver.head(&self.obligations[id].receiver);
+        let head = self.solver.head(&self.member_obligations[id].receiver);
         match head {
             Ty::Var(variable) => self.wait_for_member_receiver(id, variable),
             Ty::Unknown(unknown) => self.propagate_member_failure(id, unknown),
-            head => match self.obligations[id].kind {
+            head => match self.member_obligations[id].kind {
                 MemberObligationKind::Field => self.resolve_field_obligation(id, &head),
                 MemberObligationKind::Method => self.resolve_method_obligation(id, &head),
             },
@@ -909,27 +966,23 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn wait_for_member_receiver(&mut self, id: MemberObligationId, variable: TyVarId) {
-        self.obligations[id].waiting_on = Some(variable);
-        self.obligation_watchers
-            .entry(variable)
-            .or_default()
-            .push(id);
+        self.member_obligations.wait_for(id, variable);
     }
 
     fn propagate_member_failure(&mut self, id: MemberObligationId, unknown: crate::Unknown) {
-        let output = self.obligations[id].output.clone();
+        let output = self.member_obligations[id].output.clone();
         self.solver.compatible(
             &output,
             &Ty::Unknown(unknown),
             self.file
-                .origin(self.obligations[id].access, OriginKind::Definition),
+                .origin(self.member_obligations[id].access, OriginKind::Definition),
         );
-        self.obligations[id].complete = true;
+        self.member_obligations[id].complete = true;
     }
 
     fn resolve_field_obligation(&mut self, id: MemberObligationId, receiver: &Ty) {
         let Ty::App(identity, arguments) = receiver else {
-            let span = self.obligations[id].member;
+            let span = self.member_obligations[id].member;
             self.fail_obligation(id, span, "unknown field");
             return;
         };
@@ -940,18 +993,18 @@ impl<'a, 'b> Body<'a, 'b> {
             .find(|class| &class.identity == identity)
             .cloned()
         else {
-            let span = self.obligations[id].member;
+            let span = self.member_obligations[id].member;
             self.fail_obligation(id, span, "unknown field");
             return;
         };
-        let name = self.obligations[id].name.clone();
+        let name = self.member_obligations[id].name.clone();
         let Some(field) = class
             .fields
             .iter()
             .find(|field| field.name == name)
             .cloned()
         else {
-            let span = self.obligations[id].member;
+            let span = self.member_obligations[id].member;
             self.fail_obligation(id, span, format!("unknown field `{name}`"));
             return;
         };
@@ -965,38 +1018,39 @@ impl<'a, 'b> Body<'a, 'b> {
             &mut self.solver,
             &self
                 .file
-                .origin(self.obligations[id].access, OriginKind::Definition),
+                .origin(self.member_obligations[id].access, OriginKind::Definition),
             &substitutions,
         );
-        let member_id = self.file.id(self.obligations[id].member);
+        let member_id = self.file.id(self.member_obligations[id].member);
         self.file
-            .check_member_access(field.symbol, self.obligations[id].member);
+            .check_member_access(field.symbol, self.member_obligations[id].member);
         self.file.members.insert(member_id, field.symbol.symbol());
         self.solver.record_expression(member_id, ty.clone());
-        let output = self.obligations[id].output.clone();
+        let output = self.member_obligations[id].output.clone();
         self.solver.compatible(
             &output,
             &ty,
             self.file
-                .origin(self.obligations[id].access, OriginKind::Definition),
+                .origin(self.member_obligations[id].access, OriginKind::Definition),
         );
-        self.obligations[id].complete = true;
+        self.member_obligations[id].complete = true;
     }
 
     fn resolve_method_obligation(&mut self, id: MemberObligationId, receiver_head: &Ty) {
-        let name = self.obligations[id].name.clone();
-        let candidates = self.method_candidates(&name, receiver_head, self.obligations[id].access);
+        let name = self.member_obligations[id].name.clone();
+        let candidates =
+            self.method_candidates(&name, receiver_head, self.member_obligations[id].access);
         let [symbol] = candidates.as_slice() else {
-            let span = self.obligations[id].member;
+            let span = self.member_obligations[id].member;
             self.fail_obligation(id, span, format!("unknown or ambiguous method `{name}`"));
             return;
         };
-        let access = self.obligations[id].access;
+        let access = self.member_obligations[id].access;
         self.file
             .members
             .insert(self.file.id(access), symbol.symbol());
         self.file
-            .check_member_access(*symbol, self.obligations[id].member);
+            .check_member_access(*symbol, self.member_obligations[id].member);
         let preset = self.method_type_arguments(*symbol, receiver_head);
         let Ty::Fn(parameters, result) = self.file.signatures[symbol].instantiate_with(
             &mut self.solver,
@@ -1010,22 +1064,22 @@ impl<'a, 'b> Body<'a, 'b> {
             self.fail_obligation(id, access, "method signature is missing its receiver");
             return;
         };
-        let receiver = self.obligations[id].receiver.clone();
+        let receiver = self.member_obligations[id].receiver.clone();
         self.solver.compatible(
             &expected.ty,
             &receiver,
             self.file.origin(
-                self.obligations[id].target,
+                self.member_obligations[id].target,
                 OriginKind::argument(CallArgumentSlot::from_index(0)),
             ),
         );
         let method_parameters: Vec<_> = parameters.collect();
         let method_result = *result;
         let ty = Ty::function_with_parameters(method_parameters.clone(), method_result.clone());
-        let member_id = self.file.id(self.obligations[id].member);
+        let member_id = self.file.id(self.member_obligations[id].member);
         self.file.members.insert(member_id, symbol.symbol());
         self.constrain_method_output(id, access, &method_parameters, &method_result, &ty);
-        self.obligations[id].complete = true;
+        self.member_obligations[id].complete = true;
     }
 
     fn constrain_method_output(
@@ -1036,7 +1090,7 @@ impl<'a, 'b> Body<'a, 'b> {
         result: &Ty,
         ty: &Ty,
     ) {
-        let output = self.obligations[id].output.clone();
+        let output = self.member_obligations[id].output.clone();
         let Ty::Fn(supplied, supplied_result) = self.solver.head(&output) else {
             self.solver.equal(
                 &output,
@@ -1064,7 +1118,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     )
                 })
                 .with_call_site(crate::CallSite {
-                    callee: self.obligations[id].member,
+                    callee: self.member_obligations[id].member,
                     kind: crate::CallableKind::Method,
                 });
             self.solver.compatible(&expected.ty, &actual.ty, origin);
@@ -1078,10 +1132,7 @@ impl<'a, 'b> Body<'a, 'b> {
 
     fn settle_obligations(&mut self) {
         self.wake_committed_obligations();
-        while let Some(id) = self.ready_obligations.pop_front() {
-            if self.obligations[id].complete || self.obligations[id].waiting_on.is_some() {
-                continue;
-            }
+        while let Some(id) = self.member_obligations.pop_ready() {
             self.resolve_member_obligation(id);
             self.wake_committed_obligations();
         }
