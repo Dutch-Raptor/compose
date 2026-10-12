@@ -9,8 +9,11 @@ mod color_buffer;
 
 use self::color_buffer::ColorBuffer;
 
+/// Files and diagnostics shared by one family of rendering snapshots.
 pub struct TestData<'files, F: Files<'files>> {
+    /// File provider used while emitting diagnostics.
     pub files: F,
+    /// Diagnostics emitted in order for each snapshot.
     pub diagnostics: Vec<Diagnostic<F::FileId>>,
 }
 
@@ -22,10 +25,12 @@ impl<'files, F: Files<'files>> TestData<'files, F> {
         writer
     }
 
+    /// Emits diagnostics with color markers retained in the returned text.
     pub fn emit_color(&'files self, config: &Config) -> String {
         self.emit(ColorBuffer::new(), config).into_string()
     }
 
+    /// Emits diagnostics without terminal color markers.
     pub fn emit_no_color(&'files self, config: &Config) -> String {
         let buffer = self.emit(Buffer::no_color(), config);
         String::from_utf8_lossy(buffer.as_slice()).into_owned()

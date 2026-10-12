@@ -40,6 +40,7 @@ pub struct ColorBuffer {
 }
 
 impl ColorBuffer {
+    /// Creates an empty buffer with no active color.
     pub fn new() -> ColorBuffer {
         ColorBuffer {
             buf: Vec::new(),
@@ -47,6 +48,7 @@ impl ColorBuffer {
         }
     }
 
+    /// Decodes all captured output as UTF-8.
     pub fn into_string(self) -> String {
         String::from_utf8(self.buf).unwrap()
     }
