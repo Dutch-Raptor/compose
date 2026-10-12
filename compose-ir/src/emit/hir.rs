@@ -650,9 +650,7 @@ impl BodyEmitter<'_, '_> {
             | BinOp::Gte
             | BinOp::BitAnd
             | BinOp::BitOr
-            | BinOp::BitXor
-            | BinOp::BitShl
-            | BinOp::BitShr => {
+            | BinOp::BitXor => {
                 return Err(Error::Unsupported {
                     span: binary.span(),
                     construct: "binary operator",

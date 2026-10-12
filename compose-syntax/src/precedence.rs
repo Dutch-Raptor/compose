@@ -12,7 +12,6 @@ pub enum Precedence {
     BitwiseOr,   // |
     BitwiseXor,  // ^
     BitwiseAnd,  // &
-    BitShift,    // << or >>
     Sum,         // + or -
     Product,     // * or /
     Prefix,      // -x or !x

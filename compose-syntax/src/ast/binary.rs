@@ -4,11 +4,6 @@ use crate::ast::{Expr, node};
 use crate::kind::SyntaxKind;
 use crate::precedence::{Precedence, PrecedenceTrait};
 
-pub enum Assoc {
-    Left,
-    Right,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     Add,
@@ -28,8 +23,6 @@ pub enum BinOp {
     BitAnd,
     BitOr,
     BitXor,
-    BitShl,
-    BitShr,
 }
 
 impl BinOp {
@@ -76,17 +69,6 @@ impl BinOp {
             Self::BitAnd => "&",
             Self::BitOr => "|",
             Self::BitXor => "^",
-            Self::BitShl => "<<",
-            Self::BitShr => ">>",
-        }
-    }
-
-    pub fn assoc(self) -> Assoc {
-        match self {
-            Self::Add | Self::Sub | Self::Mul | Self::Div | Self::Mod => Assoc::Left,
-            Self::BitAnd | Self::BitOr | Self::BitXor | Self::BitShl | Self::BitShr => Assoc::Left,
-            Self::And | Self::Or => Assoc::Left,
-            Self::Eq | Self::Neq | Self::Lt | Self::Lte | Self::Gt | Self::Gte => Assoc::Left,
         }
     }
 }
@@ -103,7 +85,6 @@ impl PrecedenceTrait for BinOp {
             BinOp::BitAnd => Precedence::BitwiseAnd,
             BinOp::BitOr => Precedence::BitwiseOr,
             BinOp::BitXor => Precedence::BitwiseXor,
-            BinOp::BitShl | BinOp::BitShr => Precedence::BitShift,
         }
     }
 }

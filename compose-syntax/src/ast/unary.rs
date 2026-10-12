@@ -56,10 +56,31 @@ impl UnOp {
 
 impl PrecedenceTrait for UnOp {
     fn precedence(&self) -> Precedence {
-        match self {
-            Self::Plus | Self::Minus => Precedence::Sum,
-            Self::Bang | Self::Tilde => Precedence::Prefix,
-            Self::Star => Precedence::Prefix,
-        }
+        Precedence::Prefix
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assert_ast;
+    use crate::ast::{BinOp, Binary, Int};
+
+    #[test]
+    fn unary_expression_binds_before_multiplication() {
+        assert_ast!("-1 * 2",
+            binary as Binary {
+                assert_eq!(binary.op(), BinOp::Mul);
+                with lhs: Unary = binary.lhs() => {
+                    assert_eq!(lhs.op(), UnOp::Minus);
+                    with operand: Int = lhs.expr() => {
+                        assert_eq!(operand.get(), 1);
+                    }
+                }
+                with rhs: Int = binary.rhs() => {
+                    assert_eq!(rhs.get(), 2);
+                }
+            }
+        );
     }
 }
