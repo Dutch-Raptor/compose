@@ -5,7 +5,7 @@
 //! Finalization removes all live inference variables from returned types.
 
 use crate::model::SignatureValidity;
-use crate::storage::{IdStore, OriginId};
+use crate::storage::OriginId;
 use crate::{
     Argument, Branch, Completion, DiagnosticId, DiagnosticPayload, Diagnostics, InferenceEvidence,
     Origin, OriginKind, Outcome, Signature, Ty, TyVarId, Type, TypeDiagnostic, TypePath, Unknown,
@@ -17,8 +17,10 @@ use compose_typeinfo::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+mod inference;
 mod interfaces;
 
+use inference::InferenceState;
 pub(crate) use interfaces::{DeclaredBound, InterfaceRequirement};
 use interfaces::{
     EvidenceGoal, EvidenceState, InterfaceEnvironment, InterfaceObligation, ObligationUse,
@@ -264,17 +266,14 @@ pub struct TypeResolver {
     interfaces: InterfaceEnvironment,
     /// Body-local evidence assumptions and deferred obligations.
     evidence: EvidenceState,
+    /// Body-owned substitutions chosen for each generic callable use.
     instantiations: BTreeMap<ExprId, BTreeMap<TypeParameterId, Ty>>,
-    /// Transactional inference state, indexed only by body-owned variable IDs.
-    variables: IdStore<TyVarId, Variable>,
+    /// Transactional variables, origins, and finalized unresolved leaves.
+    inference: InferenceState,
     /// Types registered for later projection into the expression table.
     expressions: BTreeMap<ExprId, Ty>,
-    /// Append-only source requirements; insertion order defines precedence.
-    origins: IdStore<OriginId, Origin>,
     /// Failures are retained even when inference from their equality rolls back.
     diagnostics: Diagnostics,
-    /// Finalized unavailable leaves, keyed by unresolved representative identity.
-    unknowns: BTreeMap<TyVarId, Unknown>,
     /// Monomorphic local values; references reuse the same inference nodes.
     bindings: BTreeMap<SymbolId, Ty>,
     /// Declared callable types; references instantiate their generic parameters.
@@ -287,8 +286,6 @@ pub struct TypeResolver {
     external_errors: BTreeSet<DiagnosticId>,
     /// Source-ordered candidate annotation locations; no effect on constraints.
     annotation_sites: Vec<(crate::AnnotationSite, Ty)>,
-    /// Variables whose bindings committed since the body last serviced obligations.
-    committed_bindings: Vec<TyVarId>,
 }
 
 impl Default for TypeResolver {
@@ -297,18 +294,15 @@ impl Default for TypeResolver {
             interfaces: InterfaceEnvironment::default(),
             evidence: EvidenceState::default(),
             instantiations: BTreeMap::new(),
-            variables: IdStore::new(),
-            origins: IdStore::new(),
+            inference: InferenceState::new(),
             diagnostics: Diagnostics::new(),
             expressions: BTreeMap::new(),
-            unknowns: BTreeMap::new(),
             bindings: BTreeMap::new(),
             signatures: BTreeMap::new(),
             return_type: None,
             non_completing: BTreeSet::new(),
             external_errors: BTreeSet::new(),
             annotation_sites: Vec::new(),
-            committed_bindings: Vec::new(),
         }
     }
 }
@@ -715,10 +709,7 @@ impl TypeResolver {
 
     /// Drains distinct variables whose bindings committed since the previous call.
     pub(crate) fn take_committed_bindings(&mut self) -> Vec<TyVarId> {
-        let mut bindings = std::mem::take(&mut self.committed_bindings);
-        bindings.sort_unstable();
-        bindings.dedup();
-        bindings
+        self.inference.take_committed_bindings()
     }
 
     /// Return the source that introduced an inference variable without resolving
@@ -729,7 +720,7 @@ impl TypeResolver {
         let Ty::Var(variable) = ty else {
             return None;
         };
-        Some(self.origins[self.variables[*variable].owner].clone())
+        Some(self.inference.origins[self.inference.variables[*variable].owner].clone())
     }
     /// Create an empty body session for manually submitted typing operations.
     #[must_use]
@@ -768,8 +759,8 @@ impl TypeResolver {
 
     /// Allocate an inference hole whose annotation site is this definition.
     pub fn fresh(&mut self, origin: Origin) -> Ty {
-        let owner = self.origins.push(origin);
-        let id = self.variables.push(Variable {
+        let owner = self.inference.origins.push(origin);
+        let id = self.inference.variables.push(Variable {
             parameter: None,
             binding: None,
             provenance: Provenance::default(),
@@ -784,7 +775,7 @@ impl TypeResolver {
         let ty = self.fresh(fallback);
         let Ty::Var(created) = ty else { unreachable!() };
         if let Ty::Var(owner) = self.resolve(input, &mut Provenance::default()) {
-            self.variables[created].owner = self.variables[*owner].owner;
+            self.inference.variables[created].owner = self.inference.variables[*owner].owner;
         }
         Ty::Var(created)
     }
@@ -793,7 +784,8 @@ impl TypeResolver {
     pub(crate) fn fresh_parameter(&mut self, parameter: TypeParameterId, origin: Origin) -> Ty {
         let ty = self.fresh(origin);
         let Ty::Var(id) = ty else { unreachable!() };
-        self.variables[id].parameter = Some((self.variables[id].owner, parameter));
+        self.inference.variables[id].parameter =
+            Some((self.inference.variables[id].owner, parameter));
         ty
     }
 
@@ -804,7 +796,7 @@ impl TypeResolver {
         let Ty::Var(variable) = self.fresh(origin) else {
             unreachable!()
         };
-        self.variables[variable].dependencies.push(cause);
+        self.inference.variables[variable].dependencies.push(cause);
         Ty::Unknown(Unknown {
             parameter: None,
             variable,
@@ -1040,7 +1032,7 @@ impl TypeResolver {
             origin: origin.clone(),
             inference: provenance.establishment.map(|establishment| {
                 Box::new(InferenceEvidence {
-                    origin: self.origins[establishment].clone(),
+                    origin: self.inference.origins[establishment].clone(),
                     inferred: actual.clone(),
                 })
             }),
@@ -1049,7 +1041,7 @@ impl TypeResolver {
         let Ty::Var(variable) = self.fresh(origin.clone()) else {
             unreachable!()
         };
-        self.variables[variable].dependencies.push(id);
+        self.inference.variables[variable].dependencies.push(id);
         Ty::Unknown(Unknown {
             parameter: None,
             variable,
@@ -1115,8 +1107,8 @@ impl TypeResolver {
     fn resolve<'a>(&'a self, ty: &'a Ty, provenance: &mut Provenance) -> &'a Ty {
         match ty {
             Ty::Var(id) => {
-                provenance.inherit(&self.variables[*id].provenance);
-                self.variables[*id]
+                provenance.inherit(&self.inference.variables[*id].provenance);
+                self.inference.variables[*id]
                     .binding
                     .as_ref()
                     .map_or(ty, |t| self.resolve(t, provenance))
@@ -1131,8 +1123,8 @@ impl TypeResolver {
         if provenance.establishment.is_none() && provenance.components.is_empty() {
             return ty;
         }
-        let owner = self.origins.push(origin.clone());
-        Ty::Var(self.variables.push(Variable {
+        let owner = self.inference.origins.push(origin.clone());
+        Ty::Var(self.inference.variables.push(Variable {
             parameter: None,
             binding: Some(ty),
             provenance,
@@ -1173,7 +1165,7 @@ impl TypeResolver {
     /// Structural projections and aliases carry this evidence just like inferred facts.
     pub(crate) fn declared(&mut self, ty: Ty, origin: &Origin) -> Ty {
         self.validate(&ty);
-        let current = self.origins.push(origin.clone());
+        let current = self.inference.origins.push(origin.clone());
         let provenance = self.establish(&ty, Provenance::default(), current);
         self.carry_provenance(ty, provenance, origin)
     }
@@ -1188,9 +1180,8 @@ impl TypeResolver {
     ) -> Outcome {
         self.validate(expected);
         self.validate(actual);
-        let current = self.origins.push(origin.clone());
-        let snapshot = self.variables.clone();
-        let event_checkpoint = self.committed_bindings.len();
+        let current = self.inference.origins.push(origin.clone());
+        let checkpoint = self.inference.checkpoint();
         match self.unify(
             expected,
             actual,
@@ -1219,12 +1210,11 @@ impl TypeResolver {
                 };
                 let inference = conflict.establishment.map(|(origin, ty)| {
                     Box::new(InferenceEvidence {
-                        origin: self.origins[origin].clone(),
+                        origin: self.inference.origins[origin].clone(),
                         inferred: self.output(&ty, Some(id)),
                     })
                 });
-                self.variables = snapshot;
-                self.committed_bindings.truncate(event_checkpoint);
+                self.inference.rollback(checkpoint);
                 self.diagnostics.push(TypeDiagnostic {
                     id,
                     payload,
@@ -1452,22 +1442,23 @@ impl TypeResolver {
         current: OriginId,
     ) -> Outcome {
         if let Ty::Var(target) = ty {
-            self.variables[*target].parameter = self.variables[*target]
+            self.inference.variables[*target].parameter = self.inference.variables[*target]
                 .parameter
                 .into_iter()
-                .chain(self.variables[id].parameter)
+                .chain(self.inference.variables[id].parameter)
                 .min_by_key(|(origin, _)| *origin);
-            self.variables[*target].owner =
-                self.variables[*target].owner.min(self.variables[id].owner);
+            self.inference.variables[*target].owner = self.inference.variables[*target]
+                .owner
+                .min(self.inference.variables[id].owner);
         }
         let provenance = self.establish(ty, inherited, current);
-        let dependencies = self.variables[id].dependencies.clone();
+        let dependencies = self.inference.variables[id].dependencies.clone();
         let blocked = Self::contains_unknown(ty);
         let learned = self.learn_structure(ty, current);
         self.depend_on(&learned, &dependencies);
-        self.variables[id].binding = Some(learned);
-        self.committed_bindings.push(id);
-        self.variables[id].provenance = provenance;
+        self.inference.variables[id].binding = Some(learned);
+        self.inference.record_binding(id);
+        self.inference.variables[id].provenance = provenance;
         if blocked {
             Outcome::Blocked
         } else {
@@ -1524,7 +1515,7 @@ impl TypeResolver {
     fn learn_structure(&mut self, ty: &Ty, current: OriginId) -> Ty {
         match ty {
             Ty::Unknown(unknown) => {
-                let slot = self.fresh(self.origins[current].clone());
+                let slot = self.fresh(self.inference.origins[current].clone());
                 self.depend_on(&slot, &unknown.causes);
                 slot
             }
@@ -1551,7 +1542,7 @@ impl TypeResolver {
     fn depend_on(&mut self, ty: &Ty, causes: &[DiagnosticId]) {
         match self.resolve(ty, &mut Provenance::default()).clone() {
             Ty::Var(id) => {
-                let dependencies = &mut self.variables[id].dependencies;
+                let dependencies = &mut self.inference.variables[id].dependencies;
                 dependencies.extend(causes);
                 dependencies.sort_unstable();
                 dependencies.dedup();
@@ -1607,15 +1598,17 @@ impl TypeResolver {
                     .collect(),
                 Box::new(self.output(result, fallback)),
             ),
-            Ty::Var(id) => Type::Unknown(self.unknowns.get(id).cloned().unwrap_or_else(|| {
-                Unknown {
-                    parameter: self.variables[*id]
-                        .parameter
-                        .map(|(_, parameter)| parameter),
-                    variable: *id,
-                    causes: vec![fallback.expect("unresolved type must have a diagnostic")],
-                }
-            })),
+            Ty::Var(id) => {
+                Type::Unknown(self.inference.unknowns.get(id).cloned().unwrap_or_else(|| {
+                    Unknown {
+                        parameter: self.inference.variables[*id]
+                            .parameter
+                            .map(|(_, parameter)| parameter),
+                        variable: *id,
+                        causes: vec![fallback.expect("unresolved type must have a diagnostic")],
+                    }
+                }))
+            }
         }
     }
 
@@ -1664,12 +1657,12 @@ impl TypeResolver {
     /// Groups unresolved variables by annotation owner and assigns diagnostic causes.
     fn finalize_unknowns(&mut self) {
         let mut groups: Vec<IncompleteDefinition> = Vec::new();
-        for (id, variable) in self.variables.iter() {
+        for (id, variable) in self.inference.variables.iter() {
             if variable.binding.is_some() {
                 continue;
             }
             if !variable.dependencies.is_empty() {
-                self.unknowns.insert(
+                self.inference.unknowns.insert(
                     id,
                     Unknown {
                         variable: id,
@@ -1679,10 +1672,9 @@ impl TypeResolver {
                 );
                 continue;
             }
-            if let Some(group) = groups
-                .iter_mut()
-                .find(|group| self.origins[group.origin] == self.origins[variable.owner])
-            {
+            if let Some(group) = groups.iter_mut().find(|group| {
+                self.inference.origins[group.origin] == self.inference.origins[variable.owner]
+            }) {
                 group.origin = group.origin.min(variable.owner);
                 group.variables.push(id);
             } else {
@@ -1702,16 +1694,16 @@ impl TypeResolver {
                     inferred: None,
                     annotation: None,
                 },
-                origin: self.origins[group.origin].clone(),
+                origin: self.inference.origins[group.origin].clone(),
                 inference: None,
                 path: Vec::new(),
             });
             for slot in group.variables {
-                self.unknowns.insert(
+                self.inference.unknowns.insert(
                     slot,
                     Unknown {
                         variable: slot,
-                        parameter: self.variables[slot]
+                        parameter: self.inference.variables[slot]
                             .parameter
                             .map(|(_, parameter)| parameter),
                         causes: vec![id],
@@ -1849,8 +1841,8 @@ impl TypeResolver {
     /// Verifies recursively that all solver-owned leaves belong to this session.
     fn validate(&self, ty: &Ty) {
         match ty {
-            Ty::Var(id) => self.variables.validate(*id),
-            Ty::Unknown(unknown) => self.variables.validate(unknown.variable),
+            Ty::Var(id) => self.inference.variables.validate(*id),
+            Ty::Unknown(unknown) => self.inference.variables.validate(unknown.variable),
             Ty::App(_, args) => {
                 for arg in args {
                     self.validate(arg);
