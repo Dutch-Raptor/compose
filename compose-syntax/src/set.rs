@@ -9,7 +9,7 @@ pub struct SyntaxSet([u64; BANKS]);
 type Bank = u64;
 const BANKS: usize = 4;
 const BANK_SIZE: usize = 64;
-const BITS: Bank = BANK_SIZE as Bank * 4 - 1;
+const CAPACITY: usize = BANKS * BANK_SIZE;
 
 impl SyntaxSet {
     /// Creates an empty set.
@@ -26,7 +26,7 @@ impl SyntaxSet {
     }
 
     const fn loc(kind: SyntaxKind) -> (usize, Bank) {
-        assert!((kind as Bank) < BITS);
+        assert!((kind as usize) < CAPACITY);
         let bank = kind as usize / BANK_SIZE;
         let bit = 1 << (kind as Bank % BANK_SIZE as Bank);
         (bank, bit)
@@ -47,10 +47,6 @@ impl SyntaxSet {
         let (bank, bit) = Self::loc(kind);
         (self.0[bank] & bit) != 0
     }
-}
-
-const fn bit(kind: SyntaxKind) -> u128 {
-    1 << (kind as usize)
 }
 
 macro_rules! syntax_set {
@@ -86,7 +82,6 @@ pub const ASSIGN_OP: SyntaxSet = syntax_set![
     AmpersandEq,
     HatEq,
     PipeEq,
-    AmpersandEq,
 ];
 
 pub const MODULE_ITEMS: SyntaxSet =
@@ -249,9 +244,6 @@ mod tests {
             EMPTY
                 .add(SyntaxKind::Amp)
                 .union(syntax_set![LtEq, ClassLiteralField, UseTreePath,]);
-        const CONTAINS_HIGH_KIND: bool = SET.contains(SyntaxKind::UseTreePath);
-        const CONTAINS_ABSENT_KIND: bool = SET.contains(SyntaxKind::ImplKW);
-
         assert_members(EMPTY, &[]);
         assert_members(
             SET,
@@ -262,7 +254,6 @@ mod tests {
                 SyntaxKind::UseTreePath,
             ],
         );
-        assert!(CONTAINS_HIGH_KIND);
-        assert!(!CONTAINS_ABSENT_KIND);
+        assert!(!SET.contains(SyntaxKind::ImplKW));
     }
 }
