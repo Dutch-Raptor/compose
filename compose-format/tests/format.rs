@@ -10,9 +10,17 @@ fn formatted(text: &str, width: usize) -> String {
     let source = format!("fn __fixture() {{\n{text}\n}}");
     let output =
         format(&source, options).unwrap_or_else(|error| panic!("{error}\nInput:\n{source}"));
-    assert_eq!(format(&output, options).unwrap(), output, "not idempotent");
-    let body = output.strip_prefix("fn __fixture() {\n").unwrap();
-    let end = body.rfind('}').unwrap();
+    assert_eq!(
+        format(&output, options).expect("the formatter's output must remain valid"),
+        output,
+        "not idempotent"
+    );
+    let body = output
+        .strip_prefix("fn __fixture() {\n")
+        .expect("the formatter must retain the fixture function");
+    let end = body
+        .rfind('}')
+        .expect("the formatter must retain the fixture closing brace");
     let body = &body[..end];
     let mut result = body
         .lines()
