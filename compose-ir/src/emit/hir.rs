@@ -1056,10 +1056,6 @@ impl BodyEmitter<'_, '_> {
         })
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "target selection, authored argument emission, and checked normalization form one call-emission transaction"
-    )]
     fn emit_call(
         &mut self,
         call: compose_syntax::ast::FuncCall<'_>,
@@ -1068,6 +1064,31 @@ impl BodyEmitter<'_, '_> {
     ) -> Result<NodeId, Error> {
         let callee = call.callee();
         let callee_id = self.expression(callee.span())?;
+        let (selected, target) = self.emit_call_target(callee, callee_id)?;
+        self.emit_authored_call_arguments(call)?;
+        let arguments = self.normalized_call_arguments(call_id, call.span())?;
+        let type_arguments = self.call_type_arguments(selected, callee_id, callee.span())?;
+        self.reject_call_evidence(callee_id, callee.span())?;
+        let value = self.push(
+            result,
+            hir::NodeKind::Call {
+                target,
+                type_arguments,
+                arguments,
+                evidence: eco_vec![],
+            },
+            call.span(),
+        );
+        self.values.insert(call_id, value);
+        Ok(value)
+    }
+
+    /// Selects the statically resolved, external, or indirect target of one call.
+    fn emit_call_target(
+        &mut self,
+        callee: Expr<'_>,
+        callee_id: ExprId,
+    ) -> Result<(Option<FunctionId>, hir::CallTarget), Error> {
         let selected = self
             .report
             .source
@@ -1104,6 +1125,14 @@ impl BodyEmitter<'_, '_> {
         } else {
             hir::CallTarget::Indirect(self.emit_expr(callee)?)
         };
+        Ok((selected, target))
+    }
+
+    /// Emits authored arguments in source evaluation order for later normalization.
+    fn emit_authored_call_arguments(
+        &mut self,
+        call: compose_syntax::ast::FuncCall<'_>,
+    ) -> Result<(), Error> {
         for argument in call.args().items() {
             let expression = match argument {
                 Arg::Pos(expression) => expression,
@@ -1113,12 +1142,21 @@ impl BodyEmitter<'_, '_> {
             let value = self.emit_expr(expression)?;
             self.values.insert(expression_id, value);
         }
+        Ok(())
+    }
+
+    /// Projects emitted argument values into the checker's normalized parameter order.
+    fn normalized_call_arguments(
+        &self,
+        call_id: ExprId,
+        span: Span,
+    ) -> Result<EcoVec<hir::CallArgument>, Error> {
         let normalized = self
             .typing
             .normalized_calls
             .get(&call_id)
             .ok_or(Error::MissingFact {
-                span: call.span(),
+                span,
                 fact: "normalized call arguments",
             })?;
         let arguments = normalized
@@ -1131,7 +1169,7 @@ impl BodyEmitter<'_, '_> {
                     .copied()
                     .map(hir::CallArgument::Value)
                     .ok_or(Error::MissingFact {
-                        span: call.span(),
+                        span,
                         fact: "emitted explicit argument",
                     }),
                 NormalizedArgument::Variadic(expressions) => expressions
@@ -1141,7 +1179,7 @@ impl BodyEmitter<'_, '_> {
                             .get(expression)
                             .copied()
                             .ok_or(Error::MissingFact {
-                                span: call.span(),
+                                span,
                                 fact: "emitted variadic argument",
                             })
                     })
@@ -1150,7 +1188,17 @@ impl BodyEmitter<'_, '_> {
                 NormalizedArgument::Default => Ok(hir::CallArgument::Default),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let type_arguments = selected
+        Ok(arguments.into())
+    }
+
+    /// Lowers the checked generic substitutions selected for one direct call.
+    fn call_type_arguments(
+        &mut self,
+        selected: Option<FunctionId>,
+        callee_id: ExprId,
+        span: Span,
+    ) -> Result<EcoVec<TypeId>, Error> {
+        let arguments = selected
             .and_then(|function| self.report.declarations.signatures.get(&function))
             .map(|signature| {
                 let substitutions = self.typing.instantiations.get(&callee_id);
@@ -1161,7 +1209,7 @@ impl BodyEmitter<'_, '_> {
                         substitutions
                             .and_then(|substitutions| substitutions.get(parameter))
                             .ok_or(Error::MissingFact {
-                                span: callee.span(),
+                                span,
                                 fact: "generic call substitution",
                             })
                             .and_then(|ty| self.types.lower(ty).map_err(Error::from))
@@ -1170,31 +1218,24 @@ impl BodyEmitter<'_, '_> {
             })
             .transpose()?
             .unwrap_or_default();
-        let evidence = if self
+        Ok(arguments.into())
+    }
+
+    /// Rejects evidence-bearing calls until HIR has a lowering representation for them.
+    fn reject_call_evidence(&self, callee_id: ExprId, span: Span) -> Result<(), Error> {
+        if self
             .typing
             .evidence
             .get(&callee_id)
             .is_some_and(|e| !e.is_empty())
         {
-            return Err(Error::Unsupported {
-                span: callee.span(),
+            Err(Error::Unsupported {
+                span,
                 construct: "call implementation evidence",
-            });
+            })
         } else {
-            vec![]
-        };
-        let value = self.push(
-            result,
-            hir::NodeKind::Call {
-                target,
-                type_arguments: type_arguments.into(),
-                arguments: arguments.into(),
-                evidence: evidence.into(),
-            },
-            call.span(),
-        );
-        self.values.insert(call_id, value);
-        Ok(value)
+            Ok(())
+        }
     }
 
     fn add_local(
