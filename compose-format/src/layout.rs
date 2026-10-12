@@ -3,27 +3,40 @@
 use crate::document::Doc;
 use compose_syntax::{SyntaxKind as K, SyntaxNode};
 
+/// CST formatter carrying source text and formatting-disabled ranges.
 pub(crate) struct Formatter<'a> {
+    /// Preferred maximum output width.
     width: usize,
+    /// Original source used when copying protected regions.
     source: &'a str,
+    /// Source ranges that must be emitted byte-for-byte.
     protected: &'a [std::ops::Range<usize>],
 }
+
+/// Whitespace policy for a sequence of syntax children.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    /// Preserve expression adjacency and use spaces where required.
     Inline,
+    /// Place successive statement-like children on separate lines.
     Statements,
 }
+
+/// Reports whether a syntax kind carries no semantic text.
 const fn trivia(kind: K) -> bool {
     matches!(kind, K::WhiteSpace | K::LineBreak)
 }
+/// Reports whether a syntax kind is a source comment.
 const fn comment(kind: K) -> bool {
     matches!(kind, K::Comment | K::DocComment)
 }
+/// Returns the first significant leaf kind in a subtree.
 fn first(node: &SyntaxNode) -> K {
     node.children()
         .find(|n| !trivia(n.kind()))
         .map_or_else(|| node.kind(), first)
 }
+/// Returns the last significant leaf kind in a subtree.
 fn last(node: &SyntaxNode) -> K {
     node.children()
         .rev()
@@ -32,6 +45,7 @@ fn last(node: &SyntaxNode) -> K {
 }
 
 impl<'a> Formatter<'a> {
+    /// Creates a formatter for one source file and its protected ranges.
     pub(crate) const fn new(
         width: usize,
         source: &'a str,
@@ -43,6 +57,7 @@ impl<'a> Formatter<'a> {
             protected,
         }
     }
+    /// Lowers one syntax subtree into the document algebra.
     pub(crate) fn node(&self, node: &SyntaxNode) -> Doc {
         let children: Vec<_> = node.children().collect();
         if children.is_empty() {
@@ -105,6 +120,7 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    /// Formats a brace-delimited construct, falling back for incomplete syntax.
     fn braces(&self, children: &[&SyntaxNode], list: bool, forced: bool, padded: bool) -> Doc {
         if let Some(open) = children.iter().position(|n| n.kind() == K::LeftBrace) {
             self.delimited(children, open, forced, list, padded)
@@ -113,6 +129,7 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    /// Formats one matched delimiter pair and its optional prefix and suffix.
     fn delimited(
         &self,
         nodes: &[&SyntaxNode],
@@ -194,6 +211,7 @@ impl<'a> Formatter<'a> {
         Doc::concat(docs).group(limit)
     }
 
+    /// Formats comma-separated syntax and inserts trailing commas when broken.
     fn list(&self, nodes: &[&SyntaxNode]) -> Doc {
         let mut parts = Vec::new();
         let mut start = 0;
@@ -232,6 +250,7 @@ impl<'a> Formatter<'a> {
         Doc::concat(parts)
     }
 
+    /// Reports whether the first significant child is a same-line line comment.
     fn starts_inline_comment(nodes: &[&SyntaxNode]) -> bool {
         for node in nodes {
             if trivia(node.kind()) {
@@ -245,6 +264,7 @@ impl<'a> Formatter<'a> {
         false
     }
 
+    /// Formats a `where` clause as an indented bound list.
     fn bounds(&self, nodes: &[&SyntaxNode]) -> Doc {
         let rest: Vec<_> = nodes
             .iter()
@@ -265,6 +285,7 @@ impl<'a> Formatter<'a> {
         ])
     }
 
+    /// Formats a lambda header and chooses inline or statement body layout.
     fn lambda(&self, nodes: &[&SyntaxNode]) -> Doc {
         let Some(arrow) = nodes.iter().position(|n| n.kind() == K::Arrow) else {
             return self.braces(nodes, false, true, true);
@@ -326,7 +347,9 @@ impl<'a> Formatter<'a> {
         .group(self.width.saturating_mul(6) / 10)
     }
 
+    /// Flattens an uncommented binary tree into breakable operator continuations.
     fn binary(&self, nodes: &[&SyntaxNode]) -> Doc {
+        /// Collects alternating operands and operators from nested binary nodes.
         fn collect<'a>(nodes: &[&'a SyntaxNode], out: &mut Vec<&'a SyntaxNode>) -> bool {
             for node in nodes.iter().copied().filter(|n| !trivia(n.kind())) {
                 if comment(node.kind()) {
@@ -360,7 +383,9 @@ impl<'a> Formatter<'a> {
         self.sequence(nodes, Mode::Inline)
     }
 
+    /// Flattens field/call/index chains and breaks before field suffixes.
     fn chain(&self, node: &SyntaxNode, nodes: &[&SyntaxNode]) -> Doc {
+        /// Collects a chain base and its ordered suffix subtrees.
         fn collect<'a>(
             node: &'a SyntaxNode,
             suffixes: &mut Vec<(bool, Vec<&'a SyntaxNode>)>,
@@ -399,6 +424,7 @@ impl<'a> Formatter<'a> {
             .group(self.width.saturating_mul(6) / 10)
     }
 
+    /// Formats siblings while interpreting trivia, protected ranges, and mode.
     fn sequence(&self, nodes: &[&SyntaxNode], mode: Mode) -> Doc {
         let mut parts = Vec::new();
         let mut previous: Option<&SyntaxNode> = None;
@@ -474,6 +500,7 @@ impl<'a> Formatter<'a> {
         Doc::concat(parts)
     }
 
+    /// Reports whether two significant syntax nodes require separating space.
     fn space(prev: &SyntaxNode, node: &SyntaxNode, a: K, b: K) -> bool {
         if comment(prev.kind()) || comment(node.kind()) {
             return true;
