@@ -9,6 +9,7 @@ use std::ops::Range;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
+    /// Preferred maximum line width used when choosing group breaks.
     pub max_width: usize,
 }
 impl Default for Options {
@@ -19,9 +20,13 @@ impl Default for Options {
 
 #[derive(Debug)]
 pub enum Error {
+    /// The input does not form a valid Compose syntax tree.
     Syntax(String),
+    /// A formatting-region directive is unmatched or otherwise invalid.
     Directive(String),
+    /// Formatter settings could not be loaded or validated.
     Configuration(String),
+    /// The formatted output did not preserve the checked syntax signature.
     Preservation,
 }
 impl std::fmt::Display for Error {
@@ -74,8 +79,20 @@ pub fn format(text: &str, options: Options) -> Result<String, Error> {
     Ok(output)
 }
 
+/// Syntax shape used to prove formatting preserved tokens and comment attachment.
 #[derive(Debug, PartialEq, Eq)]
-struct Signature(K, String, Option<bool>, Vec<Self>);
+struct Signature {
+    /// Syntax kind of this node.
+    kind: K,
+    /// Exact token spelling; branch nodes have empty text.
+    text: String,
+    /// Whether a comment token follows code on its source line.
+    inline_comment: Option<bool>,
+    /// Significant child signatures in source order.
+    children: Vec<Self>,
+}
+
+/// Builds the preservation signature for one syntax subtree.
 fn signature(node: &SyntaxNode, text: &str) -> Signature {
     let inline_comment =
         if matches!(node.kind(), K::Comment | K::DocComment) && node.text().starts_with("//") {
@@ -86,31 +103,43 @@ fn signature(node: &SyntaxNode, text: &str) -> Signature {
         } else {
             None
         };
-    Signature(
-        node.kind(),
-        node.text().to_string(),
+    Signature {
+        kind: node.kind(),
+        text: node.text().to_string(),
         inline_comment,
-        node.children()
+        children: node
+            .children()
             .filter(|child| !matches!(child.kind(), K::WhiteSpace | K::LineBreak | K::Comma))
             .map(|child| signature(child, text))
             .collect(),
-    )
+    }
 }
 
-fn leaves<'a>(node: &'a SyntaxNode, out: &mut Vec<&'a SyntaxNode>) {
+/// Collects leaf tokens from a syntax subtree in source order.
+fn collect_leaves<'a>(node: &'a SyntaxNode, out: &mut Vec<&'a SyntaxNode>) {
     if node.children().len() == 0 {
         out.push(node);
     } else {
         for child in node.children() {
-            leaves(child, out);
+            collect_leaves(child, out);
         }
     }
 }
 
+/// Computes merged source ranges controlled by standalone format directives.
 fn protected_ranges(source: &Source) -> Result<Vec<Range<usize>>, Error> {
+    let mut ranges = directive_ranges(source)?;
+    for range in &mut ranges {
+        widen_to_statement_boundaries(source, range);
+    }
+    Ok(merge_ranges(ranges))
+}
+
+/// Scans standalone comment tokens into raw directive ranges.
+fn directive_ranges(source: &Source) -> Result<Vec<Range<usize>>, Error> {
     let text = source.text();
     let mut tokens = Vec::new();
-    leaves(source.root_node(), &mut tokens);
+    collect_leaves(source.root_node(), &mut tokens);
     let mut depth = 0;
     let mut start = 0;
     let mut ranges = Vec::new();
@@ -155,36 +184,41 @@ fn protected_ranges(source: &Source) -> Result<Vec<Range<usize>>, Error> {
     if depth > 0 {
         ranges.push(start..text.len());
     }
-    // Preserve complete statements where a region splits an expression/list.
-    // Statement containers still format their unaffected siblings. Whole-line
-    // boundaries ensure no generated indentation changes protected text.
-    for range in &mut ranges {
-        loop {
-            let before = range.clone();
-            let container = statement_container(source.root_node(), range, text.len());
-            for node in container
-                .children()
-                .filter(|n| !matches!(n.kind(), K::WhiteSpace | K::LineBreak))
+    Ok(ranges)
+}
+
+/// Widens a disabled region until it owns complete syntax children and lines.
+fn widen_to_statement_boundaries(source: &Source, range: &mut Range<usize>) {
+    let text = source.text();
+    loop {
+        let before = range.clone();
+        let container = statement_container(source.root_node(), range, text.len());
+        for node in container
+            .children()
+            .filter(|node| !matches!(node.kind(), K::WhiteSpace | K::LineBreak))
+        {
+            if let Some(span) = node.span().range()
+                && span.start < range.end
+                && span.end > range.start
             {
-                if let Some(span) = node.span().range()
-                    && span.start < range.end
-                    && span.end > range.start
-                {
-                    range.start = range.start.min(span.start);
-                    range.end = range.end.max(span.end);
-                }
-            }
-            range.start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
-            if range.end > 0 && !text[..range.end].ends_with('\n') {
-                range.end = text[range.end..]
-                    .find('\n')
-                    .map_or(text.len(), |i| range.end + i + 1);
-            }
-            if *range == before {
-                break;
+                range.start = range.start.min(span.start);
+                range.end = range.end.max(span.end);
             }
         }
+        range.start = text[..range.start].rfind('\n').map_or(0, |index| index + 1);
+        if range.end > 0 && !text[..range.end].ends_with('\n') {
+            range.end = text[range.end..]
+                .find('\n')
+                .map_or(text.len(), |index| range.end + index + 1);
+        }
+        if *range == before {
+            break;
+        }
     }
+}
+
+/// Coalesces overlapping or adjacent protected ranges in source order.
+fn merge_ranges(ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
     let mut merged: Vec<Range<usize>> = Vec::new();
     for range in ranges {
         if let Some(last) = merged.last_mut().filter(|last| range.start <= last.end) {
@@ -193,14 +227,16 @@ fn protected_ranges(source: &Source) -> Result<Vec<Range<usize>>, Error> {
             merged.push(range);
         }
     }
-    Ok(merged)
+    merged
 }
 
+/// Finds the narrowest statement-like container enclosing a protected range.
 fn statement_container<'a>(
     root: &'a SyntaxNode,
     range: &Range<usize>,
     length: usize,
 ) -> &'a SyntaxNode {
+    /// Searches children before accepting the current enclosing construct.
     fn search<'a>(node: &'a SyntaxNode, range: &Range<usize>) -> Option<&'a SyntaxNode> {
         for child in node.children() {
             if let Some(container) = search(child, range) {
