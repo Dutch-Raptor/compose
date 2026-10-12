@@ -248,7 +248,7 @@ impl FileCheckResult {
             .declarations
             .declared_members
             .iter()
-            .filter(|member| self.member_applies(member, &receiver, bounds, span, &mut solver))
+            .filter(|member| self.member_applies(member, &receiver, bounds, span, &solver))
             .collect();
 
         // Inherent declarations win for the same spelling, as they do at calls.
@@ -281,7 +281,7 @@ impl FileCheckResult {
                     || self.interface_visible(identity, span);
                 let supported = solver.supports_interface(receiver, identity);
                 let has_full_evidence =
-                    self.has_full_interface_evidence(receiver, identity, bounds);
+                    Self::has_full_interface_evidence(receiver, identity, bounds);
 
                 visible && supported && (!self.is_concrete_member(member) || has_full_evidence)
             }
@@ -304,7 +304,6 @@ impl FileCheckResult {
     }
 
     fn has_full_interface_evidence(
-        &self,
         receiver: &crate::Ty,
         identity: &compose_typeinfo::TypeName,
         bounds: &[(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)],
@@ -527,6 +526,22 @@ struct LibraryDeclarations {
     vector: Option<compose_typeinfo::TypeName>,
 }
 
+struct ImplementationHeader {
+    parameters: Vec<TypeParameterId>,
+    bounds: Vec<crate::solver::DeclaredBound>,
+    owner: DeclaredType,
+    interface: Option<DeclaredType>,
+}
+
+struct InterfaceOverride<'a> {
+    implementation_parameters: &'a [TypeParameterId],
+    owner: &'a DeclaredType,
+    interface: &'a DeclaredType,
+    contract: &'a DeclaredSignature,
+    receiver: compose_typeinfo::Receiver,
+    prototype: Option<&'a SyntaxNode>,
+}
+
 fn declared_type_mentions(ty: &DeclaredType, binder: TypeParameterId) -> bool {
     match ty {
         DeclaredType::Param(id) => *id == binder,
@@ -551,6 +566,45 @@ fn self_type_position(node: &SyntaxNode) -> Option<Span> {
         return Some(node.span());
     }
     node.children().find_map(self_type_position)
+}
+
+fn has_uncovered_parameter(ty: &DeclaredType) -> bool {
+    match ty {
+        DeclaredType::Param(_) => true,
+        DeclaredType::Fn(parameters, result) => {
+            parameters
+                .iter()
+                .any(|parameter| has_uncovered_parameter(&parameter.ty))
+                || has_uncovered_parameter(result)
+        }
+        _ => false,
+    }
+}
+
+fn substitute_declared_type(
+    ty: &DeclaredType,
+    substitutions: &BTreeMap<TypeParameterId, DeclaredType>,
+) -> DeclaredType {
+    match ty {
+        DeclaredType::Param(id) => substitutions.get(id).cloned().unwrap_or_else(|| ty.clone()),
+        DeclaredType::App(name, arguments) => DeclaredType::App(
+            name.clone(),
+            arguments
+                .iter()
+                .map(|argument| substitute_declared_type(argument, substitutions))
+                .collect(),
+        ),
+        DeclaredType::Fn(parameters, result) => DeclaredType::Fn(
+            parameters
+                .iter()
+                .map(|parameter| {
+                    parameter.map_type(substitute_declared_type(&parameter.ty, substitutions))
+                })
+                .collect(),
+            Box::new(substitute_declared_type(result, substitutions)),
+        ),
+        _ => ty.clone(),
+    }
 }
 
 /// Convert a phase-independent library type into a checker declaration type.
@@ -1323,10 +1377,10 @@ impl Checker<'_> {
                     ParamKind::Named(_) => {
                         compose_typeinfo::FunctionParameter::optional(name.expect("named"), ty)
                     }
-                    _ if param.is_variadic() => {
+                    ParamKind::Pos(_) if param.is_variadic() => {
                         compose_typeinfo::FunctionParameter::variadic(name, ty)
                     }
-                    _ => compose_typeinfo::FunctionParameter::new(name, ty),
+                    ParamKind::Pos(_) => compose_typeinfo::FunctionParameter::new(name, ty),
                 }
             })
             .collect::<Vec<_>>();
@@ -1359,12 +1413,14 @@ impl Checker<'_> {
             .type_args()
             .into_iter()
             .flat_map(compose_syntax::ast::ty::TypeArgs::items)
-            .filter_map(|parameter| match parameter.form() {
-                TypeForm::Named {
+            .filter_map(|parameter| {
+                if let TypeForm::Named {
                     name,
                     arguments: None,
-                } => self.type_parameter(name.span()),
-                _ => {
+                } = parameter.form()
+                {
+                    self.type_parameter(name.span())
+                } else {
                     self.error(parameter.span(), "generic parameters must be simple names");
                     None
                 }
@@ -1437,22 +1493,42 @@ impl Checker<'_> {
     }
 
     fn collect_impl(&mut self, implementation: ImplBlock<'_>) {
-        let impl_parameters: Vec<_> = implementation
+        let Some(header) = self.implementation_header(implementation) else {
+            return;
+        };
+        self.collect_implementation_methods(implementation, &header);
+        if let Some(interface) = &header.interface {
+            self.validate_interface_implementation(
+                implementation,
+                &header.parameters,
+                &header.owner,
+                interface,
+            );
+        }
+    }
+
+    fn implementation_header(
+        &mut self,
+        implementation: ImplBlock<'_>,
+    ) -> Option<ImplementationHeader> {
+        let parameters: Vec<_> = implementation
             .type_args()
             .into_iter()
             .flat_map(compose_syntax::ast::ty::TypeArgs::items)
-            .filter_map(|parameter| match parameter.form() {
-                TypeForm::Named {
+            .filter_map(|parameter| {
+                if let TypeForm::Named {
                     name,
                     arguments: None,
-                } => self.type_parameter(name.span()),
-                _ => {
+                } = parameter.form()
+                {
+                    self.type_parameter(name.span())
+                } else {
                     self.error(parameter.span(), "generic parameters must be simple names");
                     None
                 }
             })
             .collect();
-        let generics: BTreeSet<_> = impl_parameters.iter().copied().collect();
+        let generics: BTreeSet<_> = parameters.iter().copied().collect();
         let bounds = self.bounds(implementation.bounds(), &generics);
         let owner_symbol = self.symbol(implementation.target().ident().span());
         let interface = implementation
@@ -1482,7 +1558,7 @@ impl Checker<'_> {
                     implementation.span(),
                     "inherent implementation must be in the class's defining module",
                 );
-                return;
+                return None;
             }
         }
         if interface.is_none()
@@ -1492,7 +1568,7 @@ impl Checker<'_> {
                 implementation.target().span(),
                 "inherent impl target must be a class declared in this file",
             );
-            return;
+            return None;
         }
         let owner = self.annotation(implementation.target(), &generics);
         let interface = match interface {
@@ -1501,83 +1577,108 @@ impl Checker<'_> {
             }
             Some(_) => {
                 self.error(implementation.span(), "impl requires an interface");
-                return;
+                return None;
             }
             None => None,
         };
-        if let Some(interface) = &interface {
-            let DeclaredType::App(identity, _) = interface else {
-                unreachable!("validated interface")
-            };
-            let owned_interface = self.interface_methods.contains_key(identity);
-            let locals: std::collections::HashSet<_> = self
-                .classes
-                .values()
-                .map(|c| c.identity.clone())
-                .chain(self.interface_methods.keys().cloned())
-                .collect();
-            let mut slots = vec![&owner];
-            if let DeclaredType::App(_, args) = interface {
-                slots.extend(args);
-            }
-            let first_local = slots
-                .iter()
-                .position(|ty| matches!(ty, DeclaredType::App(name, _) if locals.contains(name)));
-            fn uncovered(ty: &DeclaredType) -> bool {
-                match ty {
-                    DeclaredType::Param(_) => true,
-                    DeclaredType::Fn(args, result) => {
-                        args.iter().any(|p| uncovered(&p.ty)) || uncovered(result)
-                    }
-                    _ => false,
-                }
-            }
-            if !owned_interface
-                && first_local.is_none_or(|index| slots[..index].iter().any(|ty| uncovered(ty)))
-            {
-                self.error(
-                    implementation.span(),
-                    "foreign interface impl requires an outer local nominal type in Self or an interface argument, with no uncovered parameters before it",
-                );
-                return;
-            }
-            let candidate = compose_typeinfo::InterfaceImplementation {
-                interface: interface.clone(),
-                target: owner.clone(),
-                bounds: bounds.clone(),
-            };
-            let mut constrained = BTreeSet::new();
-            compose_typeinfo::coherence::parameters(&owner, &mut |id| {
-                constrained.insert(id);
-            });
-            compose_typeinfo::coherence::parameters(interface, &mut |id| {
-                constrained.insert(id);
-            });
-            if impl_parameters.iter().any(|id| !constrained.contains(id)) {
-                self.error(implementation.span(), "implementation parameter must be constrained by its target or applied interface; a where clause alone does not constrain it");
-                return;
-            }
-            if self
-                .implementations
-                .iter()
-                .any(|i| compose_typeinfo::coherence::implementations_overlap(i, &candidate))
-            {
-                self.error(
-                    implementation.span(),
-                    "overlapping interface implementation",
-                );
-                return;
-            }
-            self.register_implementation(implementation.span(), candidate);
+        if let Some(interface) = &interface
+            && !self.register_source_implementation(
+                implementation,
+                &parameters,
+                &owner,
+                interface,
+                &bounds,
+            )
+        {
+            return None;
         }
+        Some(ImplementationHeader {
+            parameters,
+            bounds,
+            owner,
+            interface,
+        })
+    }
+
+    fn register_source_implementation(
+        &mut self,
+        implementation: ImplBlock<'_>,
+        parameters: &[TypeParameterId],
+        owner: &DeclaredType,
+        interface: &DeclaredType,
+        bounds: &[crate::solver::DeclaredBound],
+    ) -> bool {
+        let DeclaredType::App(identity, arguments) = interface else {
+            unreachable!("validated interface")
+        };
+        let owned_interface = self.interface_methods.contains_key(identity);
+        let locals: std::collections::HashSet<_> = self
+            .classes
+            .values()
+            .map(|class| class.identity.clone())
+            .chain(self.interface_methods.keys().cloned())
+            .collect();
+        let slots: Vec<_> = std::iter::once(owner).chain(arguments).collect();
+        let first_local = slots
+            .iter()
+            .position(|ty| matches!(ty, DeclaredType::App(name, _) if locals.contains(name)));
+        if !owned_interface
+            && first_local
+                .is_none_or(|index| slots[..index].iter().any(|ty| has_uncovered_parameter(ty)))
+        {
+            self.error(
+                implementation.span(),
+                "foreign interface impl requires an outer local nominal type in Self or an interface argument, with no uncovered parameters before it",
+            );
+            return false;
+        }
+        let candidate = compose_typeinfo::InterfaceImplementation {
+            interface: interface.clone(),
+            target: owner.clone(),
+            bounds: bounds.to_vec(),
+        };
+        let mut constrained = BTreeSet::new();
+        compose_typeinfo::coherence::parameters(owner, &mut |id| {
+            constrained.insert(id);
+        });
+        compose_typeinfo::coherence::parameters(interface, &mut |id| {
+            constrained.insert(id);
+        });
+        if parameters.iter().any(|id| !constrained.contains(id)) {
+            self.error(implementation.span(), "implementation parameter must be constrained by its target or applied interface; a where clause alone does not constrain it");
+            return false;
+        }
+        if self.implementations.iter().any(|registered| {
+            compose_typeinfo::coherence::implementations_overlap(registered, &candidate)
+        }) {
+            self.error(
+                implementation.span(),
+                "overlapping interface implementation",
+            );
+            return false;
+        }
+        self.register_implementation(implementation.span(), candidate);
+        true
+    }
+
+    fn collect_implementation_methods(
+        &mut self,
+        implementation: ImplBlock<'_>,
+        header: &ImplementationHeader,
+    ) {
         for method in implementation.methods() {
             if method.try_body().is_none() {
                 self.error(method.span(), "implementation method requires a body");
             }
-            self.collect_method(method, &impl_parameters, &owner, interface.is_none());
+            self.collect_method(
+                method,
+                &header.parameters,
+                &header.owner,
+                header.interface.is_none(),
+            );
             if let Some(symbol) = method.try_name().and_then(|n| self.function(n.span())) {
                 if let Some(signature) = self.signatures.get_mut(&symbol) {
-                    signature.bounds.extend(bounds.clone());
+                    signature.bounds.extend(header.bounds.clone());
                 }
                 if let Some(index) = self.implementation_sources.get(&implementation.span()) {
                     self.implementation_members
@@ -1585,158 +1686,181 @@ impl Checker<'_> {
                 }
             }
         }
-        if let Some(interface) = interface {
-            let contracts: Vec<_> = self
-                .library_members
-                .iter()
-                .filter(|m| matches!((&m.owner, &interface), (DeclaredType::App(a, _), DeclaredType::App(b, _)) if a == b))
-                .map(|m| {
-                    (
-                        m.name.clone(),
-                        self.signatures[&m.symbol].clone(),
-                        m.receiver,
-                        self.interface_prototypes.get(&m.symbol).cloned(),
-                    )
-                })
-                .collect();
-            for (name, contract, receiver, prototype) in contracts {
-                let method = implementation.methods().find(|m| m.name().as_str() == name);
-                let Some(method) = method else {
-                    if prototype
-                        .as_ref()
-                        .and_then(|node| node.cast::<FnItem<'_>>())
-                        .is_none_or(|method| method.try_body().is_none())
-                    {
-                        self.error(
-                            implementation.span(),
-                            format!("missing interface method `{name}`"),
-                        );
-                    }
-                    continue;
-                };
-                let Some(symbol) = self.function(method.name().span()) else {
-                    continue;
-                };
-                let actual = self.signatures[&symbol].clone();
-                let mut substitutions = BTreeMap::new();
-                if let DeclaredType::App(identity, args) = &interface {
-                    if let Some(self_parameter) = self.interface_self.get(identity) {
-                        substitutions.insert(*self_parameter, owner.clone());
-                        let template = self
-                            .types
-                            .values()
-                            .find(|t| matches!(t, DeclaredType::App(name, _) if name == identity))
-                            .expect("interface template");
-                        if let DeclaredType::App(_, parameters) = template {
-                            for (parameter, argument) in parameters.iter().zip(args) {
-                                if let DeclaredType::Param(id) = parameter {
-                                    substitutions.insert(*id, argument.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-                let method_parameters: Vec<_> = contract
-                    .type_parameters
-                    .iter()
-                    .filter(|p| !substitutions.contains_key(p))
-                    .copied()
-                    .collect();
-                let actual_parameters = &actual.type_parameters[impl_parameters.len()..];
-                for (from, to) in method_parameters.iter().zip(actual_parameters) {
-                    substitutions.insert(*from, DeclaredType::Param(*to));
-                }
-                fn substitute(
-                    ty: &DeclaredType,
-                    substitutions: &BTreeMap<TypeParameterId, DeclaredType>,
-                ) -> DeclaredType {
-                    match ty {
-                        DeclaredType::Param(id) => {
-                            substitutions.get(id).cloned().unwrap_or_else(|| ty.clone())
-                        }
-                        DeclaredType::App(name, args) => DeclaredType::App(
-                            name.clone(),
-                            args.iter().map(|t| substitute(t, substitutions)).collect(),
-                        ),
-                        DeclaredType::Fn(args, result) => DeclaredType::Fn(
-                            args.iter()
-                                .map(|p| p.map_type(substitute(&p.ty, substitutions)))
-                                .collect(),
-                            Box::new(substitute(result, substitutions)),
-                        ),
-                        _ => ty.clone(),
-                    }
-                }
-                let expected: Vec<_> = contract
-                    .parameters
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        p.map_type(
-                            if i == 0 && receiver != compose_typeinfo::Receiver::Associated {
-                                owner.clone()
-                            } else {
-                                substitute(&p.ty, &substitutions)
-                            },
-                        )
-                    })
-                    .collect();
-                let contract_requirement_count = prototype
+    }
+
+    fn validate_interface_implementation(
+        &mut self,
+        implementation: ImplBlock<'_>,
+        impl_parameters: &[TypeParameterId],
+        owner: &DeclaredType,
+        interface: &DeclaredType,
+    ) {
+        let contracts: Vec<_> = self
+            .library_members
+            .iter()
+            .filter(|member| matches!((&member.owner, interface), (DeclaredType::App(a, _), DeclaredType::App(b, _)) if a == b))
+            .map(|member| {
+                (
+                    member.name.clone(),
+                    self.signatures[&member.symbol].clone(),
+                    member.receiver,
+                    self.interface_prototypes.get(&member.symbol).cloned(),
+                )
+            })
+            .collect();
+        for (name, contract, receiver, prototype) in contracts {
+            let Some(method) = implementation
+                .methods()
+                .find(|method| method.name().as_str() == name)
+            else {
+                if prototype
                     .as_ref()
-                    .and_then(|node| node.cast::<FnItem<'_>>())
-                    .map_or(0, |method| {
-                        method
-                            .bounds()
-                            .iter()
-                            .map(|b| b.requirements().count())
-                            .sum()
-                    });
-                let actual_requirement_count: usize = method
-                    .bounds()
-                    .iter()
-                    .map(|b| b.requirements().count())
-                    .sum();
-                let expected_bounds: Vec<_> = contract
-                    .bounds
-                    .iter()
-                    .take(contract_requirement_count)
-                    .map(|(t, i, m)| {
-                        (
-                            substitute(t, &substitutions),
-                            substitute(i, &substitutions),
-                            *m,
-                        )
-                    })
-                    .collect();
-                let actual_bounds = &actual.bounds[..actual_requirement_count];
-                if expected_bounds.len() != actual_bounds.len()
-                    || expected_bounds.iter().any(|b| !actual_bounds.contains(b))
-                {
-                    self.error(method.span(), "override must preserve its interface requirement scheme; it cannot strengthen a dynamic bound to concrete");
-                }
-                if DeclaredType::Fn(actual.parameters.clone(), Box::new(actual.result.clone()))
-                    != DeclaredType::Fn(
-                        expected,
-                        Box::new(substitute(&contract.result, &substitutions)),
-                    )
-                    || actual_parameters.len() != method_parameters.len()
+                    .and_then(SyntaxNode::cast::<FnItem<'_>>)
+                    .is_none_or(|method| method.try_body().is_none())
                 {
                     self.error(
-                        method.span(),
-                        "method does not match its interface signature",
+                        implementation.span(),
+                        format!("missing interface method `{name}`"),
                     );
                 }
+                continue;
+            };
+            self.validate_interface_override(
+                method,
+                &InterfaceOverride {
+                    implementation_parameters: impl_parameters,
+                    owner,
+                    interface,
+                    contract: &contract,
+                    receiver,
+                    prototype: prototype.as_ref(),
+                },
+            );
+        }
+        for method in implementation.methods() {
+            let known = self.library_members.iter().any(|member| {
+                matches!((&member.owner, interface), (DeclaredType::App(a, _), DeclaredType::App(b, _)) if a == b)
+                    && member.name == method.name().as_str()
+            });
+            if !known {
+                self.error(method.span(), "method is not declared by this interface");
             }
-            for method in implementation.methods() {
-                let known = self.library_members.iter().any(|m| {
-                    matches!((&m.owner, &interface), (DeclaredType::App(a, _), DeclaredType::App(b, _)) if a == b)
-                        && m.name == method.name().as_str()
-                });
-                if !known {
-                    self.error(method.span(), "method is not declared by this interface");
+        }
+    }
+
+    fn validate_interface_override(
+        &mut self,
+        method: FnItem<'_>,
+        expected: &InterfaceOverride<'_>,
+    ) {
+        let Some(symbol) = self.function(method.name().span()) else {
+            return;
+        };
+        let actual = self.signatures[&symbol].clone();
+        let mut substitutions = self.interface_substitutions(expected.owner, expected.interface);
+        let method_parameters: Vec<_> = expected
+            .contract
+            .type_parameters
+            .iter()
+            .filter(|parameter| !substitutions.contains_key(parameter))
+            .copied()
+            .collect();
+        let actual_parameters = &actual.type_parameters[expected.implementation_parameters.len()..];
+        for (from, to) in method_parameters.iter().zip(actual_parameters) {
+            substitutions.insert(*from, DeclaredType::Param(*to));
+        }
+        let expected_parameters: Vec<_> = expected
+            .contract
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                parameter.map_type(
+                    if index == 0 && expected.receiver != compose_typeinfo::Receiver::Associated {
+                        expected.owner.clone()
+                    } else {
+                        substitute_declared_type(&parameter.ty, &substitutions)
+                    },
+                )
+            })
+            .collect();
+        let contract_requirement_count = expected
+            .prototype
+            .and_then(SyntaxNode::cast::<FnItem<'_>>)
+            .map_or(0, |method| {
+                method
+                    .bounds()
+                    .iter()
+                    .map(|bound| bound.requirements().count())
+                    .sum()
+            });
+        let actual_requirement_count: usize = method
+            .bounds()
+            .iter()
+            .map(|bound| bound.requirements().count())
+            .sum();
+        let expected_bounds: Vec<_> = expected
+            .contract
+            .bounds
+            .iter()
+            .take(contract_requirement_count)
+            .map(|(target, interface, mode)| {
+                (
+                    substitute_declared_type(target, &substitutions),
+                    substitute_declared_type(interface, &substitutions),
+                    *mode,
+                )
+            })
+            .collect();
+        let actual_bounds = &actual.bounds[..actual_requirement_count];
+        if expected_bounds.len() != actual_bounds.len()
+            || expected_bounds
+                .iter()
+                .any(|bound| !actual_bounds.contains(bound))
+        {
+            self.error(method.span(), "override must preserve its interface requirement scheme; it cannot strengthen a dynamic bound to concrete");
+        }
+        if DeclaredType::Fn(actual.parameters.clone(), Box::new(actual.result.clone()))
+            != DeclaredType::Fn(
+                expected_parameters,
+                Box::new(substitute_declared_type(
+                    &expected.contract.result,
+                    &substitutions,
+                )),
+            )
+            || actual_parameters.len() != method_parameters.len()
+        {
+            self.error(
+                method.span(),
+                "method does not match its interface signature",
+            );
+        }
+    }
+
+    fn interface_substitutions(
+        &self,
+        owner: &DeclaredType,
+        interface: &DeclaredType,
+    ) -> BTreeMap<TypeParameterId, DeclaredType> {
+        let mut substitutions = BTreeMap::new();
+        if let DeclaredType::App(identity, arguments) = interface
+            && let Some(self_parameter) = self.interface_self.get(identity)
+        {
+            substitutions.insert(*self_parameter, owner.clone());
+            let template = self
+                .types
+                .values()
+                .find(|ty| matches!(ty, DeclaredType::App(name, _) if name == identity))
+                .expect("interface template");
+            if let DeclaredType::App(_, parameters) = template {
+                for (parameter, argument) in parameters.iter().zip(arguments) {
+                    if let DeclaredType::Param(id) = parameter {
+                        substitutions.insert(*id, argument.clone());
+                    }
                 }
             }
         }
+        substitutions
     }
 
     fn collect_method(
@@ -1805,10 +1929,10 @@ impl Checker<'_> {
                     ParamKind::Named(_) => {
                         compose_typeinfo::FunctionParameter::optional(name.expect("named"), ty)
                     }
-                    _ if param.is_variadic() => {
+                    ParamKind::Pos(_) if param.is_variadic() => {
                         compose_typeinfo::FunctionParameter::variadic(name, ty)
                     }
-                    _ => compose_typeinfo::FunctionParameter::new(name, ty),
+                    ParamKind::Pos(_) => compose_typeinfo::FunctionParameter::new(name, ty),
                 }
             })
             .collect::<Vec<_>>();
@@ -1855,7 +1979,7 @@ impl Checker<'_> {
         self,
         bodies: BTreeMap<ExprId, TypingResult>,
         declaration_diagnostics: Vec<TypeDiagnostic>,
-        policy: compose_library::diag::DiagnosticPolicy,
+        policy: &compose_library::diag::DiagnosticPolicy,
     ) -> FileAnalysis {
         let mut diagnostics: BTreeMap<_, _> = self
             .errors
@@ -2378,7 +2502,8 @@ fn check_sources(
 
     let declaration_diagnostics = validate_declarations(&mut checker, &ids, &resolution);
     let bodies = check_bodies(&mut checker, &input, &declarations, graph);
-    let analysis = checker.finish(bodies, declaration_diagnostics, world.diagnostic_policy());
+    let policy = world.diagnostic_policy();
+    let analysis = checker.finish(bodies, declaration_diagnostics, &policy);
     Ok(FileCheckResult {
         source: FileSource {
             expression_ids: ids,
