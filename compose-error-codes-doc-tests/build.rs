@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 
-fn main() {
+fn main() -> Result<(), String> {
     let mut doctests = String::new();
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR is always set during builds");
     for code in ERROR_CODES {
@@ -15,12 +15,12 @@ fn main() {
                 .with_code_block_error_mode(ErrorHandlingMode::EmitAsTests)
                 .with_output_block_error_mode(ErrorHandlingMode::EmitAsTests),
         )
-        .unwrap_or_else(|e| {
-            panic!(
+        .map_err(|e| {
+            format!(
                 "failed to convert markdown for {} at {}: {}",
                 code.name, e.line, e.message
             )
-        });
+        })?;
 
         let ty_name = format!(
             "DOC_{}_{}",
@@ -48,8 +48,10 @@ pub mod {ty_name} {{}}
     }
     let fixture_docs = include_str!("fixtures/snippets.md");
     let rendered = compose_doc::transform_markdown(fixture_docs, &Config::new().with_no_color())
-        .expect("rendered fixture contracts");
-    assert!(rendered.contains("Execution pending: typed-IR runtime is not yet available."));
+        .map_err(|error| format!("failed to render fixture contracts: {error:?}"))?;
+    if !rendered.contains("Execution pending: typed-IR runtime is not yet available.") {
+        return Err("fixture contracts did not retain the pending-execution marker".into());
+    }
     let generated = compose_doc::transform_markdown(
         fixture_docs,
         &Config::new()
@@ -57,12 +59,13 @@ pub mod {ty_name} {{}}
             .with_code_block_error_mode(ErrorHandlingMode::EmitAsTests)
             .with_output_block_error_mode(ErrorHandlingMode::EmitAsTests),
     )
-    .expect("generated fixture contracts");
+    .map_err(|error| format!("failed to generate fixture contracts: {error:?}"))?;
     write!(
         doctests,
         "\n/**\n{generated}\n*/\npub mod snippet_fixtures {{}}\n"
     )
-    .unwrap();
+    .expect("writing to a string is infallible");
     fs::write(Path::new(&out_dir).join("Error_Codes"), doctests)
-        .expect("failed to write Error_Codes");
+        .map_err(|error| format!("failed to write generated documentation tests: {error}"))?;
+    Ok(())
 }
