@@ -5,7 +5,7 @@ use compose_library::SourceDiagnostic;
 use compose_types::{FileCheckResult, check_program};
 
 /// Both commands share parsing, checking, recovery and diagnostic ordering.
-pub fn check(args: FileArgs, show_types: bool) -> Result<(), CliError> {
+pub(crate) fn check(args: FileArgs, show_types: bool) -> Result<(), CliError> {
     let world = SystemWorld::from_file(&args.file)?;
     let source = world.entry_point_source()?;
     if args.print_ast {

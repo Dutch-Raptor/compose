@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use tap::Pipe;
 
-pub struct SystemWorld {
+pub(crate) struct SystemWorld {
     sources: Mutex<HashMap<FileId, Source>>,
     entrypoint: FileId,
     library: Library,
@@ -37,7 +37,7 @@ impl Debug for SystemWorld {
 
 impl SystemWorld {
     /// Use the enclosing package boundary, or the entry's parent for direct files.
-    pub fn from_file(path: impl AsRef<Path>) -> FileResult<Self> {
+    pub(crate) fn from_file(path: impl AsRef<Path>) -> FileResult<Self> {
         let path = path.as_ref();
         let canonical = path
             .canonicalize()
@@ -62,18 +62,18 @@ impl SystemWorld {
         })
     }
 
-    pub fn entry_point_source(&self) -> FileResult<Source> {
+    pub(crate) fn entry_point_source(&self) -> FileResult<Source> {
         self.source(self.entrypoint)
     }
 
-    pub fn module_graph(&self) -> FileResult<ModuleGraph> {
+    pub(crate) fn module_graph(&self) -> FileResult<ModuleGraph> {
         let entry = self.entrypoint.path();
         let path = entry.as_path();
         ModuleGraph::build(&self.project, &mut self.disk_sources.lock().unwrap(), path)
             .map_err(|error| FileError::from_io(error, path))
     }
 
-    pub fn get_or_read_from_disk(&self, file_id: FileId) -> FileResult<Source> {
+    fn get_or_read_from_disk(&self, file_id: FileId) -> FileResult<Source> {
         let mut sources = self.sources.lock().unwrap();
         if let Some(source) = sources.get(&file_id) {
             return Ok(source.clone());

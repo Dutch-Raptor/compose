@@ -2,7 +2,7 @@
 # Welcome to the Compose CLI!
 
 This is the documentation for the Compose CLI.
-For the documentation of the Compose language, see [the language docs](compose).)
+For the documentation of the Compose language, see [the language docs](compose).
 */
 use crate::error::CliError;
 use clap::Parser;
@@ -27,38 +27,45 @@ use compose_utils::ENABLE_TRACE;
 #[command(version)]
 struct Args {
     #[clap(subcommand)]
-    pub command: Command,
+    command: Command,
 
+    /// Enable internal tracing output.
     #[clap(long)]
-    pub trace: bool,
+    trace: bool,
 }
 
 #[derive(Debug, clap::Subcommand)]
 enum Command {
     /// Format Compose source without resolving modules or checking types.
     Fmt(format::Args),
+    /// Explain a diagnostic code.
     Explain(ExplainArgs),
+    /// Resolve names in one source file without checking types.
     Resolve(FileArgs),
+    /// Check a program and print every inferred expression type.
     Infer(FileArgs),
     /// Check an executable and its complete declared module tree without running it.
     Check(FileArgs),
 }
 
 #[derive(Debug, clap::Parser)]
-pub struct FileArgs {
-    pub file: PathBuf,
+struct FileArgs {
+    /// Entry source file.
+    file: PathBuf,
 
     #[clap(long)]
-    /// Print the ast of the file before executing
-    pub print_ast: bool,
+    /// Print the concrete syntax tree before analysis.
+    print_ast: bool,
 
+    /// Print lexer tokens before analysis.
     #[clap(long)]
-    pub print_tokens: bool,
+    print_tokens: bool,
 }
 
 #[derive(Debug, clap::Parser)]
-pub struct ExplainArgs {
-    pub code: String,
+struct ExplainArgs {
+    /// Diagnostic code to explain.
+    code: String,
 }
 
 fn main() -> std::process::ExitCode {
@@ -66,7 +73,7 @@ fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(CliError::Execution) => std::process::ExitCode::FAILURE,
         Err(error) => {
-            eprintln!("{error:?}");
+            eprintln!("{error}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -105,7 +112,7 @@ fn run() -> Result<(), CliError> {
     Ok(())
 }
 
-pub fn print_diagnostics(
+fn print_diagnostics(
     world: &dyn World,
     errors: &[SourceDiagnostic],
     warnings: &[SourceDiagnostic],

@@ -4,7 +4,7 @@ use crate::ExplainArgs;
 use crate::error::CliError;
 use compose_doc::Config;
 
-pub fn explain_command(args: ExplainArgs) -> Result<(), CliError> {
+pub(crate) fn explain_command(args: ExplainArgs) -> Result<(), CliError> {
     explain(&args.code)
 }
 
@@ -21,7 +21,7 @@ pub(crate) fn explain(code: &str) -> Result<(), CliError> {
                 md_text,
                 &Config::new()
                     .with_ansi()
-                    // make sure that the explain command works even if the explanation is technically not fully accurate
+                    // Explanations remain useful when their embedded examples lag current analysis.
                     .with_output_block_error_mode(compose_doc::ErrorHandlingMode::Ignore)
                     .with_code_block_error_mode(compose_doc::ErrorHandlingMode::Ignore),
             ) {

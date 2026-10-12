@@ -1,15 +1,9 @@
 //! Errors returned by CLI command dispatch.
 
-use compose_library::diag::{EcoString, FileError};
+use compose_library::diag::FileError;
 
 #[derive(Debug)]
-#[allow(
-    dead_code,
-    reason = "variants cover optional interactive and file command paths that are not present in every build"
-)]
 pub enum CliError {
-    /// Interactive editor failure.
-    Editor(EcoString),
     /// Operating-system I/O failure.
     Io(std::io::Error),
     /// Source or project file lookup failure.
@@ -18,6 +12,28 @@ pub enum CliError {
     Diagnostic(compose_codespan_reporting::files::Error),
     /// Command completed after reporting invalid user input or source.
     Execution,
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(formatter),
+            Self::File(error) => error.fmt(formatter),
+            Self::Diagnostic(error) => error.fmt(formatter),
+            Self::Execution => formatter.write_str("command failed"),
+        }
+    }
+}
+
+impl std::error::Error for CliError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::File(error) => Some(error),
+            Self::Diagnostic(error) => Some(error),
+            Self::Execution => None,
+        }
+    }
 }
 
 impl From<std::io::Error> for CliError {
