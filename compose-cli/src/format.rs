@@ -42,47 +42,9 @@ pub(crate) fn run(args: Args) -> Result<(), CliError> {
     }
     let cwd = std::env::current_dir()?;
     if args.stdin {
-        let path = args
-            .stdin_filepath
-            .as_ref()
-            .map_or_else(|| cwd.clone(), |p| cwd.join(p));
-        let mut source = String::new();
-        std::io::stdin().read_to_string(&mut source)?;
-        let result = options(&path, args.max_width)
-            .and_then(|options| compose_format::format(&source, options));
-        return match result {
-            Ok(formatted) if args.check => {
-                if source == formatted {
-                    Ok(())
-                } else {
-                    println!(
-                        "{}",
-                        args.stdin_filepath
-                            .as_ref()
-                            .map_or_else(|| "<stdin>".into(), |p| p.display().to_string())
-                    );
-                    Err(CliError::Execution)
-                }
-            }
-            Ok(formatted) => {
-                std::io::stdout().write_all(formatted.as_bytes())?;
-                Ok(())
-            }
-            Err(error) => {
-                eprintln!("<stdin>: {error}");
-                Err(CliError::Execution)
-            }
-        };
+        return run_stdin(&args, &cwd);
     }
-    let inputs = if args.paths.is_empty() {
-        let Some(package) = compose_format::package_directory(&cwd) else {
-            eprintln!("compose fmt requires a package or explicit source paths");
-            return Err(CliError::Execution);
-        };
-        vec![package]
-    } else {
-        args.paths.iter().map(|p| cwd.join(p)).collect()
-    };
+    let inputs = input_roots(&args, &cwd)?;
     let mut files = BTreeSet::new();
     let mut failed = false;
     for path in inputs {
@@ -92,20 +54,7 @@ pub(crate) fn run(args: Args) -> Result<(), CliError> {
         }
     }
     for path in files {
-        let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
-            let source = std::fs::read_to_string(&path)?;
-            let formatted = compose_format::format(&source, options(&path, args.max_width)?)?;
-            if source == formatted {
-                return Ok(false);
-            }
-            if args.check {
-                println!("{}", path.display());
-            } else {
-                std::fs::write(&path, formatted)?;
-            }
-            Ok(true)
-        })();
-        match result {
+        match format_file(&path, args.max_width, args.check) {
             Ok(changed) => failed |= args.check && changed,
             Err(error) => {
                 eprintln!("{}: {error}", path.display());
@@ -118,6 +67,69 @@ pub(crate) fn run(args: Args) -> Result<(), CliError> {
     } else {
         Ok(())
     }
+}
+
+/// Formats stdin using configuration selected by its optional virtual path.
+fn run_stdin(args: &Args, cwd: &Path) -> Result<(), CliError> {
+    let path = args
+        .stdin_filepath
+        .as_ref()
+        .map_or_else(|| cwd.to_path_buf(), |path| cwd.join(path));
+    let mut source = String::new();
+    std::io::stdin().read_to_string(&mut source)?;
+    let result =
+        options(&path, args.max_width).and_then(|options| compose_format::format(&source, options));
+    match result {
+        Ok(formatted) if args.check && source != formatted => {
+            println!(
+                "{}",
+                args.stdin_filepath
+                    .as_ref()
+                    .map_or_else(|| "<stdin>".into(), |path| path.display().to_string())
+            );
+            Err(CliError::Execution)
+        }
+        Ok(_) if args.check => Ok(()),
+        Ok(formatted) => {
+            std::io::stdout().write_all(formatted.as_bytes())?;
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!("<stdin>: {error}");
+            Err(CliError::Execution)
+        }
+    }
+}
+
+/// Resolves explicit inputs or the current package's formatting root.
+fn input_roots(args: &Args, cwd: &Path) -> Result<Vec<PathBuf>, CliError> {
+    if !args.paths.is_empty() {
+        return Ok(args.paths.iter().map(|path| cwd.join(path)).collect());
+    }
+    let Some(package) = compose_format::package_directory(cwd) else {
+        eprintln!("compose fmt requires a package or explicit source paths");
+        return Err(CliError::Execution);
+    };
+    Ok(vec![package])
+}
+
+/// Formats one file and reports whether its contents differed.
+fn format_file(
+    path: &Path,
+    max_width: Option<usize>,
+    check: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let source = std::fs::read_to_string(path)?;
+    let formatted = compose_format::format(&source, options(path, max_width)?)?;
+    if source == formatted {
+        return Ok(false);
+    }
+    if check {
+        println!("{}", path.display());
+    } else {
+        std::fs::write(path, formatted)?;
+    }
+    Ok(true)
 }
 
 fn collect(path: &Path, explicit: bool, files: &mut BTreeSet<PathBuf>) -> std::io::Result<()> {
