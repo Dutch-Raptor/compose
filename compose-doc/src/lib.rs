@@ -361,17 +361,18 @@ mod tests {
             "```compose returns(Vec<Int>)\n[1, 2]\n```",
             "```compose module\nfn main() { println(1); }\n```",
         ] {
-            transform_markdown(input, &Config::new()).unwrap();
+            transform_markdown(input, &Config::new())
+                .expect("valid body and module contracts should transform");
         }
         assert!(
             transform_markdown("```compose\n42\n```", &Config::new())
-                .unwrap_err()
+                .expect_err("a value-returning body needs an explicit return contract")
                 .message
                 .contains("expected errors")
         );
         assert!(
             transform_markdown("```compose module\nprintln(1);\n```", &Config::new())
-                .unwrap_err()
+                .expect_err("module source must contain module items")
                 .message
                 .contains("Parse")
         );
@@ -380,7 +381,8 @@ mod tests {
     #[test]
     fn named_examples_collect_files_before_checking_and_mark_output_pending() {
         let input = "```compose example(answer) file(helper.cmps)\npub fn answer() -> Int { 42 }\n```\n\n```compose example(answer) entrypoint(main.cmps) module\nmod helper; fn main() { println(helper::answer()); }\n```\n\n```compose\nprintln(7);\n```\n\n```output example(answer) stdout\n```";
-        let rendered = transform_markdown(input, &Config::new()).unwrap();
+        let rendered = transform_markdown(input, &Config::new())
+            .expect("the named multi-file example should transform");
         assert!(rendered.contains("Execution pending: typed-IR runtime is not yet available."));
         let generated = transform_markdown(
             input,
@@ -388,7 +390,7 @@ mod tests {
                 .with_code_block_error_mode(crate::ErrorHandlingMode::EmitAsTests)
                 .with_output_block_error_mode(crate::ErrorHandlingMode::EmitAsTests),
         )
-        .unwrap();
+        .expect("the named example should generate a documentation test");
         assert!(generated.contains(".file(\"helper.cmps\""));
         assert!(generated.contains("Execution pending: this example is statically checked"));
         assert!(!generated.contains("assert_eq!(world.stdout()"));
@@ -412,11 +414,12 @@ mod tests {
     #[test]
     fn recovery_checks_later_errors_and_ordinary_examples_stop_at_the_frontend() {
         let input = "```compose stage(check) recovery upstream(resolve,E0011) error(E0004)\nmissing; let value = 1; value = 2;\n```";
-        transform_markdown(input, &Config::new()).unwrap();
+        transform_markdown(input, &Config::new())
+            .expect("the declared recovery contract should accept both diagnostics");
         let ordinary = input.replace(" recovery upstream(resolve,E0011)", "");
         assert!(
             transform_markdown(&ordinary, &Config::new())
-                .unwrap_err()
+                .expect_err("ordinary analysis should stop at the upstream failure")
                 .message
                 .contains("Resolve")
         );
@@ -436,7 +439,8 @@ mod tests {
     #[test]
     fn hidden_setup_and_unicode_diagnostics_use_authored_coordinates() {
         let input = "```compose stage(check) error(E0004)\n# let café = 1;\ncafé = 2;\n```\n```output error(E0004)\n```";
-        let output = transform_markdown(input, &Config::new().with_no_color()).unwrap();
+        let output = transform_markdown(input, &Config::new().with_no_color())
+            .expect("hidden Unicode setup should retain authored coordinates");
         assert!(output.contains("main.comp:2:1"));
         assert!(!output.contains("__compose_snippet"));
         assert!(output.contains("café = 2"));
