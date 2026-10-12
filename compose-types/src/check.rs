@@ -2499,7 +2499,6 @@ fn check_sources(
     let sources = &input.sources;
     let ids = input.expression_ids();
     let mut resolver = NameResolver::new(&ids, world);
-    resolver.set_emit_diagnostics(false);
 
     let library = register_library_declarations(&mut resolver, &world.library().type_info);
     let resolution = match graph {

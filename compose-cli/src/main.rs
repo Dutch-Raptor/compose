@@ -104,7 +104,8 @@ fn run() -> Result<(), CliError> {
             expr_ids.visit_node(source.root_node());
 
             let mut name_resolver = NameResolver::new(&expr_ids, &world);
-            name_resolver.resolve();
+            let resolution = name_resolver.resolve();
+            inspect::print_resolution(&world, &expr_ids, &resolution)?;
         }
         Command::Infer(args) => check::check(args, true)?,
         Command::Check(args) => check::check(args, false)?,

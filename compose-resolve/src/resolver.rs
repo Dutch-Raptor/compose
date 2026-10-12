@@ -11,9 +11,8 @@ use crate::module::{Module, ModuleId};
 use crate::scope::{Frames, Scope, ScopeId, ScopeSource};
 use crate::symbol::{Symbol, SymbolUsage};
 use crate::symbol::{SymbolKind, SymbolOrigin, SymbolTable, UnresolvedSymbol};
-use compose_library::diag::print_diagnostics;
 use compose_library::sink::Sink;
-use compose_library::{SourceDiagnostic, Value, World, error};
+use compose_library::{Value, World, error};
 use compose_syntax::ast::DestructuringItem;
 use compose_syntax::ast::ty::{Type, TypeForm};
 use compose_syntax::ast::{
@@ -111,8 +110,6 @@ pub struct NameResolver<'a, 'w> {
     symbol_usage: Vec<SymbolUsage>,
     /// Resolution errors and warnings that belong to this traversal.
     sink: Sink,
-    /// Whether resolution diagnostics are printed as they are finalized.
-    emit_diagnostics: bool,
     /// Innermost-first lookup stack for the contextual `Self` type.
     self_types: Vec<SymbolId>,
     /// Active lambda boundaries used to synthesize transitive captures.
@@ -170,7 +167,6 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             symbol_usage: vec![],
             sink: Sink::default(),
             expr_to_symbol: FxHashMap::default(),
-            emit_diagnostics: true,
             self_types: Vec::new(),
             lambda_frames: Vec::new(),
             lambda_captures: FxHashMap::default(),
@@ -260,13 +256,6 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         symbol.with_kind(SymbolKind::Function);
         self.symbol_table.insert(symbol);
         compose_typeinfo::FunctionId::from_symbol(id)
-    }
-
-    /// Enables or suppresses immediate unbound-name diagnostics.
-    ///
-    /// Unresolved records are retained in either mode.
-    pub const fn set_emit_diagnostics(&mut self, emit_diagnostics: bool) {
-        self.emit_diagnostics = emit_diagnostics;
     }
 
     const fn current_module_id(&self) -> ModuleId {
@@ -506,68 +495,6 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         );
 
         self.frames.exit_frame();
-
-        let mut sorted_unresolved = self.unresolved_symbols.clone();
-        sorted_unresolved.sort_by(|a, b| a.expr_id.cmp(&b.expr_id));
-        if self.emit_diagnostics {
-            for unresolved in &self.unresolved_symbols {
-                let span = self
-                    .expr_id_table
-                    .get_span(unresolved.expr_id)
-                    .expect("span to exist");
-                let name = unresolved.name.clone();
-
-                let diag = SourceDiagnostic::error(span, eco_format!("unresolved symbol `{name}`"));
-                print_diagnostics(self.world, &[diag], &[], false)
-                    .expect("diagnostics must be printed");
-            }
-
-            print_diagnostics(self.world, self.sink.errors(), self.sink.warnings(), false)
-                .expect("diagnostics must be printed");
-        }
-
-        let mut symbols = self.symbol_table.iter().collect::<Vec<_>>();
-        symbols.sort_by_key(|(id, _)| *id);
-
-        for (id, symbol) in symbols {
-            let usages = self
-                .symbol_usage
-                .iter()
-                .filter(|u| u.symbol_id == *id)
-                .collect::<Vec<_>>();
-
-            if matches!(symbol.symbol_origin, SymbolOrigin::Implicit) && usages.is_empty() {
-                // Don't print diagnostics for implicit symbols that are not used.
-                continue;
-            }
-
-            let span = symbol
-                .symbol_origin
-                .expr_id()
-                .and_then(|id| self.expr_id_table.get_span(id))
-                .unwrap_or(Span::detached());
-            let name = symbol.name.clone();
-            let origin = symbol.symbol_origin;
-
-            let mut diag = SourceDiagnostic::create_note(
-                span,
-                eco_format!("{id:?}: `{name}`, kind: {origin:?}"),
-            )
-            .with_label_message("defined here");
-            diag.labels.extend(usages.iter().map(|u| {
-                Label::secondary(
-                    self.expr_id_table
-                        .get_span(u.expr_id)
-                        .expect("span to exist"),
-                    "usage",
-                )
-            }));
-
-            if self.emit_diagnostics {
-                print_diagnostics(self.world, &[diag], &[], false)
-                    .expect("diagnostics must be printed");
-            }
-        }
 
         ResolutionResult {
             program: self.program.clone(),
@@ -1287,7 +1214,6 @@ mod tests {
         expr_ids.visit_node(source.root_node());
 
         let mut resolver = NameResolver::new(&expr_ids, &world);
-        resolver.set_emit_diagnostics(false);
         resolver.resolve()
     }
 

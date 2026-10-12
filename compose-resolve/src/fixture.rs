@@ -57,7 +57,6 @@ pub fn resolve_fixture(world: &TestWorld, contract: &AnalysisContract) -> Resolv
         result.expression_ids.visit_node(module.source.root_node());
     }
     let mut resolver = NameResolver::new(&result.expression_ids, world);
-    resolver.set_emit_diagnostics(false);
     let report = resolver.resolve_program(&world.graph);
     result.errors = report.sink.errors().to_vec();
     for unresolved in &report.unresolved_symbols {
