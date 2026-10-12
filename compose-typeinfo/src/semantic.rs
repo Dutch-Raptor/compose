@@ -46,13 +46,10 @@ impl<V: PartialEq, E: PartialEq> PartialEq for TypeExpr<V, E> {
             (Self::App(a, x), Self::App(b, y)) => a == b && x == y,
             (Self::Fn(a, x), Self::Fn(b, y)) => {
                 x == y
-                    && a.len() == b.len()
-                    && a.iter().enumerate().all(|(index, p)| {
-                        if p.mode == ParameterMode::OptionalNamed {
-                            b.iter().any(|q| p == q)
-                        } else {
-                            b.get(index) == Some(p)
-                        }
+                    && align_parameters(a, b).is_some_and(|pairs| {
+                        pairs
+                            .into_iter()
+                            .all(|pair| pair.expected.ty == pair.actual.ty)
                     })
             }
             _ => false,
@@ -93,6 +90,57 @@ impl<T: PartialEq> PartialEq for FunctionParameter<T> {
 }
 
 impl<T: Eq> Eq for FunctionParameter<T> {}
+
+/// Corresponding parameters after callable-shape validation.
+pub struct ParameterPair<'a, 'b, T, U> {
+    /// Position used to explain a mismatch in the expected callable.
+    pub slot: FunctionParameterSlot,
+    /// Parameter in the expected callable's declaration order.
+    pub expected: &'a FunctionParameter<T>,
+    /// Matching parameter, which may occupy a different optional-named slot.
+    pub actual: &'b FunctionParameter<U>,
+}
+
+/// Aligns callable parameters independently of their value types.
+///
+/// Positional and variadic slots align by position and ignore authored labels.
+/// Optional-named slots align by name, irrespective of declaration order. Each
+/// actual parameter is matched exactly once; incompatible shapes return `None`.
+#[must_use]
+pub fn align_parameters<'a, 'b, T, U>(
+    expected: &'a [FunctionParameter<T>],
+    actual: &'b [FunctionParameter<U>],
+) -> Option<Vec<ParameterPair<'a, 'b, T, U>>> {
+    if expected.len() != actual.len() {
+        return None;
+    }
+    let mut used = vec![false; actual.len()];
+    expected
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| {
+            let actual_index = if parameter.mode == ParameterMode::OptionalNamed {
+                actual.iter().enumerate().position(|(slot, candidate)| {
+                    !used[slot]
+                        && candidate.mode == parameter.mode
+                        && candidate.name == parameter.name
+                })?
+            } else {
+                index
+            };
+            let candidate = &actual[actual_index];
+            if used[actual_index] || parameter.mode != candidate.mode {
+                return None;
+            }
+            used[actual_index] = true;
+            Some(ParameterPair {
+                slot: FunctionParameterSlot::from_index(index),
+                expected: parameter,
+                actual: candidate,
+            })
+        })
+        .collect()
+}
 
 impl<T> FunctionParameter<T> {
     /// Create a positional parameter with an optional source name.

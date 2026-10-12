@@ -133,11 +133,11 @@ fn unify<V: Clone + Eq, E: Clone + Eq>(
             a == b && x.len() == y.len() && x.iter().zip(y).all(|(a, b)| unify(a, b, bindings))
         }
         (TypeExpr::Fn(x, a), TypeExpr::Fn(y, b)) => {
-            x.len() == y.len()
-                && x.iter().zip(y).all(|(a, b)| {
-                    a.mode == b.mode && a.name == b.name && unify(&a.ty, &b.ty, bindings)
-                })
-                && unify(a, b, bindings)
+            crate::semantic::align_parameters(x, y).is_some_and(|pairs| {
+                pairs
+                    .into_iter()
+                    .all(|pair| unify(&pair.expected.ty, &pair.actual.ty, bindings))
+            }) && unify(a, b, bindings)
         }
         _ => false,
     }
