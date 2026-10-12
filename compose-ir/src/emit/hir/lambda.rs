@@ -1,6 +1,14 @@
 //! Discovery and emission of closure-backed HIR functions.
 
-use super::*;
+#![allow(
+    clippy::or_fun_call,
+    reason = "emission errors are small values and eager construction keeps missing-fact paths legible"
+)]
+
+use super::{
+    AstNode, BodyEmitter, EcoVec, Error, ExprId, Input, ParamKind, ProgramEmitter, RegionExit,
+    SyntaxNode, eco_format, eco_vec, hir, lower_mode, source,
+};
 use compose_syntax::ast::Lambda;
 
 pub(super) fn source_lambdas<'a>(input: &'a Input<'_>) -> Result<Vec<(ExprId, Lambda<'a>)>, Error> {
@@ -74,32 +82,44 @@ pub(super) fn emit_lambda(
             construct: "lambda depending on enclosing generic parameters",
         });
     }
-    let mut emitter = BodyEmitter {
-        report: program.report,
-        typing,
-        function_ids: &program.callables.functions,
-        lambda_ids: &program.callables.lambdas,
-        externals: &mut program.externals,
-        types: &mut program.types,
-        sources: &mut program.sources,
-        locals: EcoVec::new(),
-        local_ids: HashMap::new(),
-        nodes: EcoVec::new(),
-        values: HashMap::new(),
-        regions: EcoVec::new(),
-    };
+    let mut emitter = program.body_emitter(typing);
     for capture in typing.captures.get(&expression).into_iter().flatten() {
-        let name = program
+        let name = emitter
             .report
             .source
             .resolution
             .symbol_table
             .get(capture.binding)
-            .map(|symbol| symbol.name.clone().into());
+            .map(|symbol| symbol.name.clone());
         let ty = emitter.types.lower(&capture.ty)?;
         emitter.add_local(capture.binding, name, ty, false, lambda.span());
     }
 
+    let parameters = emit_parameters(&mut emitter, lambda, parameter_types)?;
+    let entry_region = emitter.emit_block(lambda.to_untyped(), RegionExit::Return)?;
+    let entry = emitter.add_region(entry_region);
+    let name = lambda.span().range().map_or_else(
+        || "lambda@detached".into(),
+        |range| eco_format!("lambda@{}..{}", range.start, range.end),
+    );
+    Ok(hir::Function {
+        name,
+        type_parameters: eco_vec![],
+        locals: emitter.locals,
+        parameters,
+        result: emitter.types.lower(result)?,
+        entry,
+        regions: emitter.regions,
+        source: Some(source(emitter.sources, lambda.span())),
+    })
+}
+
+/// Emits a lambda's parameters and isolated default-value regions.
+fn emit_parameters(
+    emitter: &mut BodyEmitter<'_, '_>,
+    lambda: Lambda<'_>,
+    parameter_types: &[compose_typeinfo::FunctionParameter<compose_types::Type>],
+) -> Result<EcoVec<hir::Parameter>, Error> {
     let mut parameters = EcoVec::new();
     for (syntax, declared) in lambda.params().children().zip(parameter_types) {
         let default = match syntax.kind() {
@@ -120,7 +140,8 @@ pub(super) fn emit_lambda(
             construct: "destructured lambda parameter",
         })?;
         let symbol = emitter.symbol(name.span())?;
-        let local_ty = typing
+        let local_ty = emitter
+            .typing
             .binding_types
             .get(&symbol)
             .ok_or(Error::MissingFact {
@@ -143,22 +164,7 @@ pub(super) fn emit_lambda(
             default,
         });
     }
-    let entry_region = emitter.emit_block(lambda.to_untyped(), RegionExit::Return)?;
-    let entry = emitter.add_region(entry_region);
-    let name = lambda.span().range().map_or_else(
-        || "lambda@detached".into(),
-        |range| eco_format!("lambda@{}..{}", range.start, range.end),
-    );
-    Ok(hir::Function {
-        name,
-        type_parameters: eco_vec![],
-        locals: emitter.locals,
-        parameters,
-        result: emitter.types.lower(result)?,
-        entry,
-        regions: emitter.regions,
-        source: Some(source(emitter.sources, lambda.span())),
-    })
+    Ok(parameters)
 }
 
 fn type_has_parameter(ty: &compose_types::Type) -> bool {
@@ -176,7 +182,7 @@ fn type_has_parameter(ty: &compose_types::Type) -> bool {
         | compose_types::Type::Str
         | compose_types::Type::Unit
         | compose_types::Type::Never
-        | compose_types::Type::Unknown(_) => false,
-        compose_types::Type::Var(variable) => match *variable {},
+        | compose_types::Type::Unknown(_)
+        | compose_types::Type::Var(_) => false,
     }
 }

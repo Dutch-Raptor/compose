@@ -1,5 +1,10 @@
 //! Structured HIR construction from a valid checked source snapshot.
 
+#![allow(
+    clippy::or_fun_call,
+    reason = "emission errors are small values and eager construction keeps missing-fact paths legible"
+)]
+
 use super::{Input, TypeError, TypeLowerer, collect_types};
 use crate::hir;
 use crate::source_map::SourceOrigin;
@@ -100,20 +105,20 @@ pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
         types: collect_types(input)?,
         sources: crate::source_map::SourceMap::default(),
     };
-    let mut emitted = EcoVec::with_capacity(functions.len());
+    let mut emitted_functions = EcoVec::with_capacity(functions.len());
     let classes = emit_class_layouts(report, &mut emitter.types)?;
 
     for (item, function_id) in functions {
-        emitted.push(emitter.emit_function(item, function_id)?);
+        emitted_functions.push(emitter.emit_function(item, function_id)?);
     }
     for (expression, lambda) in lambdas {
-        emitted.push(lambda::emit_lambda(&mut emitter, lambda, expression)?);
+        emitted_functions.push(lambda::emit_lambda(&mut emitter, lambda, expression)?);
     }
     let program = hir::Program {
         types: emitter.types.finish(),
         sources: emitter.sources,
         classes,
-        functions: emitted,
+        functions: emitted_functions,
     };
     crate::verify::verify_hir(&program).map_err(Error::Invalid)?;
     Ok(program)
@@ -216,7 +221,25 @@ fn collect_functions<'a>(node: &'a SyntaxNode, output: &mut Vec<FnItem<'a>>) {
     }
 }
 
-impl ProgramEmitter<'_> {
+impl<'report> ProgramEmitter<'report> {
+    /// Starts emission for one checked body while sharing program-wide identities.
+    fn body_emitter<'a>(&'a mut self, typing: &'report TypingResult) -> BodyEmitter<'a, 'report> {
+        BodyEmitter {
+            report: self.report,
+            typing,
+            function_ids: &self.callables.functions,
+            lambda_ids: &self.callables.lambdas,
+            externals: &mut self.externals,
+            types: &mut self.types,
+            sources: &mut self.sources,
+            locals: EcoVec::new(),
+            local_ids: HashMap::new(),
+            nodes: EcoVec::new(),
+            values: HashMap::new(),
+            regions: EcoVec::new(),
+        }
+    }
+
     fn emit_function(
         &mut self,
         item: FnItem<'_>,
@@ -249,72 +272,16 @@ impl ProgramEmitter<'_> {
                 span: item.span(),
                 fact: "function body types",
             })?;
-        let mut emitter = BodyEmitter {
-            report: self.report,
-            typing,
-            function_ids: &self.callables.functions,
-            lambda_ids: &self.callables.lambdas,
-            externals: &mut self.externals,
-            types: &mut self.types,
-            sources: &mut self.sources,
-            locals: EcoVec::new(),
-            local_ids: HashMap::new(),
-            nodes: EcoVec::new(),
-            values: HashMap::new(),
-            regions: EcoVec::new(),
-        };
+        let mut emitter = self.body_emitter(typing);
 
-        let mut parameters = EcoVec::new();
-        for (syntax, declared) in item.params().children().zip(&signature.parameters) {
-            let default = match syntax.kind() {
-                ParamKind::Defaulted(named) => {
-                    emitter.values.clear();
-                    let value = emitter.emit_expr(named.expr())?;
-                    let region = hir::Region {
-                        nodes: std::mem::take(&mut emitter.nodes),
-                        terminator: hir::Terminator::Yield(value),
-                        source: Some(source(emitter.sources, named.expr().span())),
-                    };
-                    let id = emitter.add_region(region);
-                    Some(id)
-                }
-                ParamKind::Pos(_) => None,
-            };
-            let name = syntax.name().ok_or(Error::Unsupported {
-                span: syntax.span(),
-                construct: "destructured function parameters",
-            })?;
-            let symbol = emitter.symbol(name.span())?;
-            let local_ty = typing
-                .binding_types
-                .get(&symbol)
-                .ok_or(Error::MissingFact {
-                    span: name.span(),
-                    fact: "parameter binding type",
-                })?;
-            let local_ty = emitter.types.lower(local_ty)?;
-            let local = emitter.add_local(
-                symbol,
-                Some(name.as_str().into()),
-                local_ty,
-                syntax.is_mut(),
-                syntax.span(),
-            );
-            parameters.push(hir::Parameter {
-                name: declared.name.clone().map(Into::into),
-                local,
-                ty: emitter.types.lower_declared(&declared.ty)?,
-                mode: lower_mode(declared.mode),
-                default,
-            });
-        }
+        let parameters = emitter.emit_function_parameters(item, &signature.parameters)?;
         let body = item.try_body().ok_or(Error::MissingFact {
             span: item.span(),
             fact: "function body",
         })?;
         let entry_region = emitter.emit_block(body.to_untyped(), RegionExit::Return)?;
         let entry = emitter.add_region(entry_region);
-        let symbol = self
+        let symbol = emitter
             .report
             .source
             .resolution
@@ -322,15 +289,14 @@ impl ProgramEmitter<'_> {
             .get(function_id)
             .expect("checked function identity")
             .metadata();
-        let module = self
+        let module = emitter
             .report
             .source
             .resolution
             .modules
             .iter()
             .find(|module| module.id == symbol.module_id)
-            .map(|module| module.name.as_str())
-            .unwrap_or("root");
+            .map_or("root", |module| module.name.as_str());
         Ok(hir::Function {
             name: eco_format!("{module}::{}", symbol.name),
             type_parameters: signature
@@ -379,6 +345,63 @@ enum RegionExit {
 }
 
 impl BodyEmitter<'_, '_> {
+    /// Emits authored parameters and their isolated default-value regions.
+    fn emit_function_parameters(
+        &mut self,
+        item: FnItem<'_>,
+        declared_parameters: &[compose_typeinfo::FunctionParameter<compose_types::DeclaredType>],
+    ) -> Result<EcoVec<hir::Parameter>, Error> {
+        let mut parameters = EcoVec::new();
+        for (syntax, declared) in item.params().children().zip(declared_parameters) {
+            let default = match syntax.kind() {
+                ParamKind::Defaulted(named) => {
+                    self.values.clear();
+                    let value = self.emit_expr(named.expr())?;
+                    let region = hir::Region {
+                        nodes: std::mem::take(&mut self.nodes),
+                        terminator: hir::Terminator::Yield(value),
+                        source: Some(source(self.sources, named.expr().span())),
+                    };
+                    Some(self.add_region(region))
+                }
+                ParamKind::Pos(_) => None,
+            };
+            let name = syntax.name().ok_or(Error::Unsupported {
+                span: syntax.span(),
+                construct: "destructured function parameters",
+            })?;
+            let symbol = self.symbol(name.span())?;
+            let local_ty = self
+                .typing
+                .binding_types
+                .get(&symbol)
+                .ok_or(Error::MissingFact {
+                    span: name.span(),
+                    fact: "parameter binding type",
+                })?;
+            let local_ty = self.types.lower(local_ty)?;
+            let local = self.add_local(
+                symbol,
+                Some(name.as_str().into()),
+                local_ty,
+                syntax.is_mut(),
+                syntax.span(),
+            );
+            parameters.push(hir::Parameter {
+                name: declared.name.clone().map(Into::into),
+                local,
+                ty: self.types.lower_declared(&declared.ty)?,
+                mode: lower_mode(declared.mode),
+                default,
+            });
+        }
+        Ok(parameters)
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the source-ordered statement dispatch is one cohesive block-emission workflow"
+    )]
     fn emit_block(&mut self, node: &SyntaxNode, exit: RegionExit) -> Result<hir::Region, Error> {
         self.values.clear();
         let mut last = None;
@@ -511,7 +534,7 @@ impl BodyEmitter<'_, '_> {
             Expr::Unit(_) => hir::NodeKind::Unit,
             Expr::Bool(value) => hir::NodeKind::Bool(value.get()),
             Expr::Int(value) => hir::NodeKind::Int(value.get()),
-            Expr::Str(value) => hir::NodeKind::String(value.get().into()),
+            Expr::Str(value) => hir::NodeKind::String(value.get()),
             Expr::Parenthesized(parenthesized) => return self.emit_expr(parenthesized.expr()),
             Expr::Ident(name) => {
                 let symbol = self.symbol(name.span())?;
@@ -731,7 +754,7 @@ impl BodyEmitter<'_, '_> {
         let loop_region = self.isolated(|emitter| {
             let condition = emitter.emit_expr(loop_expression.condition().expr())?;
             let then_region = emitter.emit_loop_block(loop_expression.body())?;
-            let else_region = emitter.emit_break_region(loop_expression.span())?;
+            let else_region = emitter.emit_break_region(loop_expression.span());
             let never = emitter.types.lower(&compose_types::Type::Never)?;
             emitter.push(
                 never,
@@ -770,7 +793,7 @@ impl BodyEmitter<'_, '_> {
             &branches,
             conditional
                 .cond_else()
-                .map(|alternate| alternate.consequent()),
+                .map(compose_syntax::ast::ConditionalElse::consequent),
             result,
             conditional.span(),
         )?;
@@ -869,13 +892,13 @@ impl BodyEmitter<'_, '_> {
         Ok(self.add_region(region))
     }
 
-    fn emit_break_region(&mut self, span: Span) -> Result<RegionId, Error> {
+    fn emit_break_region(&mut self, span: Span) -> RegionId {
         let region = hir::Region {
             nodes: eco_vec![],
             terminator: hir::Terminator::Break(None),
             source: Some(source(self.sources, span)),
         };
-        Ok(self.add_region(region))
+        self.add_region(region)
     }
 
     fn emit_value_expression(&mut self, expression: Expr<'_>) -> Result<RegionId, Error> {
@@ -1033,6 +1056,10 @@ impl BodyEmitter<'_, '_> {
         })
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "target selection, authored argument emission, and checked normalization form one call-emission transaction"
+    )]
     fn emit_call(
         &mut self,
         call: compose_syntax::ast::FuncCall<'_>,
@@ -1227,10 +1254,10 @@ impl BodyEmitter<'_, '_> {
 
 fn source(sources: &mut crate::source_map::SourceMap, span: Span) -> SourceId {
     sources.push(SourceOrigin {
-        file: span
-            .id()
-            .map(|id| id.path().0.to_string_lossy().into_owned().into())
-            .unwrap_or_else(|| "<detached>".into()),
+        file: span.id().map_or_else(
+            || "<detached>".into(),
+            |id| id.path().0.to_string_lossy().into_owned().into(),
+        ),
         range: span.range(),
     })
 }

@@ -223,7 +223,7 @@ pub enum EvidencePlan {
     /// Statically selected coherent implementation and its nested requirements.
     Static {
         implementation: ImplementationId,
-        arguments: EcoVec<EvidencePlan>,
+        arguments: EcoVec<Self>,
     },
     /// Witness supplied by a generic declaration's bound slot.
     Parameter {

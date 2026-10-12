@@ -97,6 +97,7 @@ impl TypeTable {
     }
 
     /// Iterates over all types in stable identity order.
+    #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (TypeId, &TypeKind)> {
         self.entries
             .iter()

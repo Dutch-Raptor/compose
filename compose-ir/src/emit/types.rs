@@ -120,8 +120,9 @@ impl TypeLowerer {
                     result,
                 }))
             }
-            compose_types::Type::Unknown(_) => Err(Error::RecoveryType),
-            compose_types::Type::Var(variable) => match *variable {},
+            compose_types::Type::Unknown(_) | compose_types::Type::Var(_) => {
+                Err(Error::RecoveryType)
+            }
         }
     }
 
@@ -176,8 +177,9 @@ impl TypeLowerer {
                     result,
                 }))
             }
-            compose_types::DeclaredType::Unknown(_) => Err(Error::RecoveryType),
-            compose_types::DeclaredType::Var(variable) => match *variable {},
+            compose_types::DeclaredType::Unknown(_) | compose_types::DeclaredType::Var(_) => {
+                Err(Error::RecoveryType)
+            }
         }
     }
 

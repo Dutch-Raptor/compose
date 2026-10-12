@@ -57,8 +57,7 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
         lowerer.register_parameters(signature.type_parameters.iter().map(|parameter| {
             let name = symbols
                 .get(*parameter)
-                .map(|symbol| symbol.metadata().name.clone())
-                .unwrap_or_else(|| "T".into());
+                .map_or_else(|| "T".into(), |symbol| symbol.metadata().name.clone());
             (*parameter, name)
         }));
         for parameter in &signature.parameters {
@@ -94,8 +93,7 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
         lowerer.register_parameters(parameters.into_iter().map(|parameter| {
             let name = symbols
                 .get(parameter)
-                .map(|symbol| symbol.metadata().name.clone())
-                .unwrap_or_else(|| "T".into());
+                .map_or_else(|| "T".into(), |symbol| symbol.metadata().name.clone());
             (parameter, name)
         }));
         for ty in types {
@@ -137,8 +135,7 @@ fn register_declared_parameters(
     lowerer.register_parameters(parameters.into_iter().map(|parameter| {
         let name = symbols
             .get(parameter)
-            .map(|symbol| symbol.metadata().name.clone())
-            .unwrap_or_else(|| "T".into());
+            .map_or_else(|| "T".into(), |symbol| symbol.metadata().name.clone());
         (parameter, name)
     }));
 }
@@ -167,8 +164,8 @@ fn collect_declared_parameters(
         | DeclaredType::Unit
         | DeclaredType::Never
         | DeclaredType::Param(_)
-        | DeclaredType::Unknown(_) => {}
-        DeclaredType::Var(variable) => match *variable {},
+        | DeclaredType::Unknown(_)
+        | DeclaredType::Var(_) => {}
     }
 }
 
