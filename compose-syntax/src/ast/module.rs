@@ -46,33 +46,34 @@ pub struct ImportPath {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum UseTree1<'a> {
+/// One node in a structured `use` declaration.
+pub enum UseTree<'a> {
     Group(UseTreeGroup<'a>),
     Path(UseTreePath<'a>),
     Leaf(UseTreeLeaf<'a>),
 }
 
-impl<'a> AstNode<'a> for UseTree1<'a> {
+impl<'a> AstNode<'a> for UseTree<'a> {
     fn from_untyped(node: &'a SyntaxNode) -> Option<Self> {
         match node.kind() {
-            SyntaxKind::UseTreeGroup => UseTreeGroup::from_untyped(node).map(UseTree1::Group),
-            SyntaxKind::UseTreeLeaf => UseTreeLeaf::from_untyped(node).map(UseTree1::Leaf),
-            SyntaxKind::UseTreePath => UseTreePath::from_untyped(node).map(UseTree1::Path),
+            SyntaxKind::UseTreeGroup => UseTreeGroup::from_untyped(node).map(UseTree::Group),
+            SyntaxKind::UseTreeLeaf => UseTreeLeaf::from_untyped(node).map(UseTree::Leaf),
+            SyntaxKind::UseTreePath => UseTreePath::from_untyped(node).map(UseTree::Path),
             _ => None,
         }
     }
 
     fn to_untyped(&self) -> &'a SyntaxNode {
         match self {
-            UseTree1::Group(use_tree_group) => use_tree_group.to_untyped(),
-            UseTree1::Path(use_tree_path) => use_tree_path.to_untyped(),
-            UseTree1::Leaf(use_tree_leaf) => use_tree_leaf.to_untyped(),
+            UseTree::Group(use_tree_group) => use_tree_group.to_untyped(),
+            UseTree::Path(use_tree_path) => use_tree_path.to_untyped(),
+            UseTree::Leaf(use_tree_leaf) => use_tree_leaf.to_untyped(),
         }
     }
 }
 
 impl<'a> UseTreeGroup<'a> {
-    pub fn trees(self) -> impl DoubleEndedIterator<Item = UseTree1<'a>> {
+    pub fn trees(self) -> impl DoubleEndedIterator<Item = UseTree<'a>> {
         self.0.children().filter_map(SyntaxNode::cast)
     }
 }
@@ -82,7 +83,7 @@ impl<'a> UseTreePath<'a> {
         self.0.try_cast_first()
     }
 
-    pub fn rest(self) -> Option<UseTree1<'a>> {
+    pub fn rest(self) -> Option<UseTree<'a>> {
         self.0
             .children()
             .skip_while(|n| n.kind() != SyntaxKind::ColonColon)
@@ -107,21 +108,21 @@ impl<'a> UseTreeLeaf<'a> {
     }
 }
 
-impl<'a> UseTree1<'a> {
-    fn collect(self, prefix: &[(EcoString, Span)], paths: &mut Vec<ImportPath>) {
+impl UseTree<'_> {
+    fn collect_paths(self, prefix: &[(EcoString, Span)], paths: &mut Vec<ImportPath>) {
         match self {
-            UseTree1::Group(use_tree_group) => {
+            UseTree::Group(use_tree_group) => {
                 for tree in use_tree_group.trees() {
-                    tree.collect(prefix, paths);
+                    tree.collect_paths(prefix, paths);
                 }
             }
-            UseTree1::Path(use_tree_path) => {
+            UseTree::Path(use_tree_path) => {
                 // Reject errors in this prefix, not errors in its child group:
                 // complete siblings must remain available during editing.
                 if use_tree_path
                     .0
                     .children()
-                    .any(|node| node.cast::<UseTree1>().is_none() && !node.errors().is_empty())
+                    .any(|node| node.cast::<UseTree>().is_none() && !node.errors().is_empty())
                 {
                     return;
                 }
@@ -134,9 +135,9 @@ impl<'a> UseTree1<'a> {
                     c
                 };
 
-                rest.collect(&components, paths);
+                rest.collect_paths(&components, paths);
             }
-            UseTree1::Leaf(use_tree_leaf) => {
+            UseTree::Leaf(use_tree_leaf) => {
                 if !use_tree_leaf.0.errors().is_empty() {
                     return;
                 }
@@ -182,9 +183,9 @@ impl UseDecl<'_> {
         for tree in self
             .0
             .children()
-            .filter_map(SyntaxNode::cast::<UseTree1<'_>>)
+            .filter_map(SyntaxNode::cast::<UseTree<'_>>)
         {
-            tree.collect(&[], &mut paths);
+            tree.collect_paths(&[], &mut paths);
         }
         paths
     }
@@ -477,22 +478,22 @@ mod tests {
             let tree = declaration
                 .to_untyped()
                 .children()
-                .find_map(SyntaxNode::cast::<UseTree1>)
+                .find_map(SyntaxNode::cast::<UseTree>)
                 .unwrap();
             match tree {
-                UseTree1::Path(path) => {
+                UseTree::Path(path) => {
                     assert_eq!(path.name().unwrap().as_str(), "root");
-                    let Some(UseTree1::Leaf(leaf)) = path.rest() else {
+                    let Some(UseTree::Leaf(leaf)) = path.rest() else {
                         panic!("missing recovery leaf")
                     };
                     assert!(leaf.name().is_none());
                 }
-                UseTree1::Leaf(leaf) if text == "use ;" => assert!(leaf.name().is_none()),
-                UseTree1::Leaf(leaf) => {
+                UseTree::Leaf(leaf) if text == "use ;" => assert!(leaf.name().is_none()),
+                UseTree::Leaf(leaf) => {
                     assert_eq!(leaf.name().unwrap().as_str(), "root");
                     assert!(leaf.alias().is_none());
                 }
-                UseTree1::Group(_) => panic!("unexpected group"),
+                UseTree::Group(_) => panic!("unexpected group"),
             }
         }
     }
@@ -542,12 +543,12 @@ mod tests {
         let tree = declaration
             .to_untyped()
             .children()
-            .find_map(SyntaxNode::cast::<UseTree1>)
+            .find_map(SyntaxNode::cast::<UseTree>)
             .unwrap();
-        let UseTree1::Path(path) = tree else {
+        let UseTree::Path(path) = tree else {
             panic!("expected prefix path")
         };
-        let Some(UseTree1::Group(group)) = path.rest() else {
+        let Some(UseTree::Group(group)) = path.rest() else {
             panic!("expected group")
         };
         assert_eq!(group.trees().count(), 2);
