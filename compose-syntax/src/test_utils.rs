@@ -16,12 +16,16 @@ pub const fn test_file_id() -> FileId {
     FileId::from_raw(NonZeroU16::new(1).unwrap())
 }
 
+/// Cursor over parsed top-level nodes used by [`assert_ast!`].
 pub struct AstTester {
+    /// Parsed nodes traversed by the assertion macro.
     pub nodes: Vec<SyntaxNode>,
+    /// Position of the next node to inspect.
     pub pos: usize,
 }
 
 impl AstTester {
+    /// Parses `code` as a body and starts before its first node.
     #[track_caller]
     pub fn new(code: &str) -> Self {
         let p = assert_parse(code);
@@ -31,6 +35,7 @@ impl AstTester {
         }
     }
 
+    /// Advances past trivia without consuming the next significant node.
     pub fn skip_whitespace(&mut self) {
         while let Some(node) = self.nodes.get(self.pos)
             && node.kind().is_trivia()
@@ -39,6 +44,7 @@ impl AstTester {
         }
     }
 
+    /// Consumes one node and advances to the next significant node.
     pub fn advance(&mut self) {
         self.pos += 1;
         self.skip_whitespace();
@@ -46,6 +52,7 @@ impl AstTester {
 }
 
 #[macro_export]
+/// Asserts typed AST projections over a parsed source body.
 macro_rules! assert_ast {
     // Entry point: Parse then pass along to inner calls
     ($code:expr, $($tt:tt)*) => {{
@@ -157,16 +164,18 @@ macro_rules! assert_ast {
 
 pub use assert_ast;
 
+/// Parses `code` as a function body for syntax tests.
 pub fn test_parse(code: &str) -> SyntaxNode {
     let file_id = FileId::new("main.comp");
     crate::parse_body(code, file_id)
 }
 
-/// Parse module source explicitly, including its module-scope restrictions.
+/// Parses module source explicitly, including its module-scope restrictions.
 pub fn test_parse_module(code: &str) -> SyntaxNode {
     crate::parse(code, test_file_id())
 }
 
+/// Parses a body, rejects diagnostics, and returns a cursor over its children.
 #[track_caller]
 pub fn assert_parse(code: &str) -> NodesTester {
     let node = test_parse(code);
@@ -178,6 +187,7 @@ pub fn assert_parse(code: &str) -> NodesTester {
     NodesTester::new(node.to_children())
 }
 
+/// Parses a body and verifies its warning codes in source order.
 pub fn assert_parse_with_warnings(code: &str, expected_warnings: &[ErrorCode]) -> NodesTester {
     let nodes = test_parse(code).to_children();
     let actual = nodes
@@ -203,6 +213,7 @@ pub fn assert_parse_with_warnings(code: &str, expected_warnings: &[ErrorCode]) -
     NodesTester::new(nodes)
 }
 
+/// Parses a body and verifies its error codes in source order.
 pub fn assert_parse_with_errors(code: &str, expected_errors: &[ErrorCode]) -> NodesTester {
     let nodes = test_parse(code).to_children();
     let actual = nodes
@@ -220,13 +231,16 @@ pub fn assert_parse_with_errors(code: &str, expected_errors: &[ErrorCode]) -> No
     NodesTester::new(nodes)
 }
 
+/// Cursor for declarative assertions over one sequence of sibling nodes.
 pub struct NodesTester {
     path: Vec<SyntaxKind>,
+    /// Sibling nodes traversed by the assertion macros.
     pub nodes: Vec<SyntaxNode>,
     pos: usize,
 }
 
 impl NodesTester {
+    /// Starts a cursor at the first significant node in `nodes`.
     pub fn new(nodes: Vec<SyntaxNode>) -> Self {
         let mut instance = Self {
             nodes,
@@ -239,6 +253,7 @@ impl NodesTester {
         instance
     }
 
+    /// Attaches an ancestor-kind path to assertion failures.
     pub fn with_path(mut self, path: Vec<SyntaxKind>) -> Self {
         self.path = path;
         self
@@ -259,6 +274,7 @@ impl NodesTester {
         }
     }
 
+    /// Verifies and consumes the next significant leaf node.
     #[track_caller]
     pub fn assert_next(&mut self, kind: SyntaxKind, text: &str) -> &mut Self {
         let node = self
@@ -289,6 +305,7 @@ impl NodesTester {
         self
     }
 
+    /// Verifies and consumes one warning node with the expected code.
     #[track_caller]
     pub fn assert_next_warning(&mut self, warning: ErrorCode) -> &mut Self {
         let node = self
@@ -306,7 +323,7 @@ impl NodesTester {
         assert_eq!(
             node.kind(),
             SyntaxKind::Error,
-            "Expected an error, got {:?} at {:?}",
+            "Expected a warning, got {:?} at {:?}",
             node.kind(),
             self.path
         );
@@ -315,14 +332,14 @@ impl NodesTester {
         assert_eq!(
             warnings.len(),
             1,
-            "Expected an error, got {} warnings at {:?}",
+            "Expected one warning, got {} warnings at {:?}",
             warnings.len(),
             self.path
         );
         assert_eq!(
             warnings[0].code,
             Some(&warning),
-            "Expected an error with code {:?}, got {:?} at {:?}",
+            "Expected a warning with code {:?}, got {:?} at {:?}",
             warning,
             warnings[0].code,
             self.path
@@ -333,10 +350,12 @@ impl NodesTester {
         self
     }
 
+    /// Marks all remaining siblings as deliberately ignored.
     pub fn move_to_end(&mut self) {
         self.pos = self.nodes.len();
     }
 
+    /// Verifies and consumes one error node with the expected code.
     #[track_caller]
     pub fn assert_next_error(&mut self, error: ErrorCode) -> &mut Self {
         let node = self
@@ -381,6 +400,7 @@ impl NodesTester {
         self
     }
 
+    /// Verifies the next inner node and delegates assertions over its children.
     #[track_caller]
     pub fn assert_next_children(
         &mut self,
@@ -414,6 +434,7 @@ impl NodesTester {
         self
     }
 
+    /// Verifies that the sibling sequence has been fully consumed.
     #[track_caller]
     pub fn assert_end(&self) {
         assert_eq!(
@@ -426,14 +447,12 @@ impl NodesTester {
     }
 }
 
-/// Macro to assert the structure and content of the parsed syntax tree from source code.
+/// Asserts the structure and content of the concrete syntax tree parsed from source.
 ///
 /// # Purpose
 ///
-/// `assert_parse_tree!` allows you to declaratively specify the expected abstract syntax tree (AST)
-/// shape and tokens produced by your parser for a given source code snippet. It recursively
-/// matches nodes by their kinds (`SyntaxKind`) and token text, verifying both the hierarchical
-/// structure and token lexemes precisely.
+/// `assert_parse_tree!` declaratively specifies the expected lossless tree. It recursively
+/// matches node kinds and token text, including trivia and recovery diagnostics.
 ///
 /// This macro is primarily useful in parser/unit tests where you want to:
 /// - Assert nodes and their nested children are present in expected order.
@@ -603,6 +622,7 @@ macro_rules! assert_parse_tree {
 pub use assert_parse_tree;
 
 #[extension(pub trait LexerAssert)]
+/// Fluent assertions over one lexer's complete token stream.
 impl<'a> Lexer<'a> {
     fn assert_next(&mut self, kind: SyntaxKind, text: &str, range: Range<usize>) -> &mut Lexer<'a> {
         assert_eq!(
