@@ -5,6 +5,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use syn::{ImplItem, ImplItemConst, ImplItemFn, ItemImpl, Result, parse_quote};
 
+/// Expands a native implementation block into a lazily initialized Compose scope.
 pub fn scope(_: TokenStream, item: syn::Item) -> Result<TokenStream> {
     let syn::Item::Impl(mut item) = item else {
         bail!(item, "Expected an impl block");
@@ -12,7 +13,6 @@ pub fn scope(_: TokenStream, item: syn::Item) -> Result<TokenStream> {
 
     let self_ty = &item.self_ty;
 
-    // The name of the extension trait that will add methods to primitive types.
     let primitive_ident_ext = match self_ty.as_ref() {
         syn::Type::Path(path) => match path.path.get_ident() {
             Some(ident) if is_primitive(ident) => Some(quote::format_ident!("{ident}Ext")),
@@ -65,7 +65,7 @@ pub fn scope(_: TokenStream, item: syn::Item) -> Result<TokenStream> {
     })
 }
 
-// Rewrites the base type into an extension trait with implementations
+/// Rewrites primitive inherent methods as an extension trait implementation.
 fn rewrite_primitive_base(item: &ItemImpl, ident_ext: &Ident) -> TokenStream {
     let mut sigs = vec![];
     let mut items = vec![];
@@ -115,11 +115,13 @@ fn rewrite_primitive_base(item: &ItemImpl, ident_ext: &Ident) -> TokenStream {
     }
 }
 
+/// Emits registration of one bare native type declaration.
 fn handle_type(bare: &BareType) -> proc_macro2::TokenStream {
     let ident = &bare.ident;
     quote! { scope.define_type::<#ident>() }
 }
 
+/// Adds the owning type to a scoped function attribute and emits registration.
 fn handle_fn(self_ty: &syn::Type, item: &mut ImplItemFn) -> Result<TokenStream> {
     let Some(attr) = item
         .attrs
@@ -147,6 +149,7 @@ fn handle_fn(self_ty: &syn::Type, item: &mut ImplItemFn) -> Result<TokenStream> 
     })
 }
 
+/// Emits registration of one associated constant.
 fn handle_const(self_ty: &TokenStream, item: &ImplItemConst) -> TokenStream {
     let ident = &item.ident;
     let name = ident.to_string();
@@ -154,6 +157,7 @@ fn handle_const(self_ty: &TokenStream, item: &ImplItemConst) -> TokenStream {
     quote! { scope.define(#name, #self_ty::#ident)}
 }
 
+/// Whether inherent methods require an extension trait for this Rust primitive.
 fn is_primitive(ident: &Ident) -> bool {
     ident == "bool" || ident == "i64" || ident == "f64"
 }

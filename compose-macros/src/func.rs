@@ -11,17 +11,18 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, Result, ReturnType, Type, parse_quote};
 
+/// Expands an annotated Rust function into its implementation and runtime adapter.
 pub fn func(stream: TokenStream, item: &ItemFn) -> Result<TokenStream> {
     let mut func = parse(stream, item)?;
     func.type_info = create_type_info(&func)?;
     Ok(create(&func, item))
 }
 
+/// Emits the rewritten function together with its generated metadata carrier.
 fn create(func: &Func, item: &ItemFn) -> TokenStream {
     let Func { rust_name, vis, .. } = func;
     let definition = rewrite_fn_item(item);
 
-    // Create a type to which the func data will be attached
     let function_type = create_func_ty(func);
     let data = create_func_data(func);
 
@@ -51,6 +52,7 @@ fn create(func: &Func, item: &ItemFn) -> TokenStream {
     }
 }
 
+/// Removes macro-only parameters and attributes from the emitted Rust function.
 fn rewrite_fn_item(item: &ItemFn) -> ItemFn {
     let inputs = item.sig.inputs.iter().cloned().filter_map(|mut input| {
         if let FnArg::Typed(typed) = &mut input {
@@ -71,6 +73,7 @@ fn rewrite_fn_item(item: &ItemFn) -> ItemFn {
     item
 }
 
+/// Emits the runtime descriptor for a validated native function.
 fn create_func_data(func: &Func) -> TokenStream {
     let Func {
         name,
@@ -115,9 +118,10 @@ fn create_func_data(func: &Func) -> TokenStream {
     }
 }
 
-/// Explicit signatures include the receiver as the first parameter.
-/// Example: `#[func(signature = "<T>(Vec<T>, T) -> ()")]`.
 /// Emit checked metadata, rejecting signatures that cannot be represented faithfully.
+///
+/// Explicit signatures include the receiver as the first parameter, as in
+/// `#[func(signature = "<T>(Vec<T>, T) -> ()")]`.
 fn create_type_info(func: &Func) -> Result<TokenStream> {
     if func.runtime_only {
         if func.signature.is_some() {
@@ -361,6 +365,7 @@ fn first_generic_ty(segment: &syn::PathSegment) -> Option<&Type> {
     })
 }
 
+/// Emits the closure that extracts runtime arguments and invokes the Rust function.
 fn create_wrapper_closure(func: &Func) -> TokenStream {
     let arg_handlers = {
         let args = func.params.iter().map(create_param_parser);
@@ -403,6 +408,7 @@ fn create_wrapper_closure(func: &Func) -> TokenStream {
     }
 }
 
+/// Borrows or moves a parsed argument according to its Rust binding mode.
 fn bind(param: &Param) -> TokenStream {
     let Param { ident, binding, .. } = param;
     match binding {
@@ -412,6 +418,7 @@ fn bind(param: &Param) -> TokenStream {
     }
 }
 
+/// Emits runtime argument extraction for one ordinary or receiver parameter.
 fn create_param_parser(param: &Param) -> TokenStream {
     let Param {
         ident, ty, name, ..
@@ -436,6 +443,7 @@ fn create_param_parser(param: &Param) -> TokenStream {
     }
 }
 
+/// Generates the hidden metadata carrier for a free function.
 fn create_func_ty(func: &Func) -> Option<TokenStream> {
     if func.parent.is_some() {
         return None;
@@ -451,42 +459,63 @@ fn create_func_ty(func: &Func) -> Option<TokenStream> {
     })
 }
 
+/// Validated metadata needed to generate a native function adapter.
 struct Func {
-    /// The function name as exposed to `Compose`
+    /// Function name exposed to Compose.
     name: String,
-    /// The rust name of this function
+    /// Rust identifier of the implementation function.
     rust_name: Ident,
+    /// Compose-visible ordinary parameters in declaration order.
     params: Vec<Param>,
+    /// Rust result type used for signature derivation.
     return_type: Type,
+    /// Whether the function supplies an associated scope.
     scope: bool,
+    /// Native type that owns a method or associated function.
     parent: Option<Type>,
+    /// Visibility copied to generated companion items.
     vis: syn::Visibility,
+    /// Parameters handled by the adapter rather than the Compose argument list.
     special: SpecialParams,
     /// Optional Compose signature overriding Rust type mapping.
     signature: Option<String>,
     /// Exclude this callable from static checking.
     runtime_only: bool,
+    /// Generated checked-signature expression.
     type_info: TokenStream,
 }
 
+/// Parsed description of one runtime argument.
 struct Param {
+    /// Ownership mode expected by the Rust implementation.
     binding: Binding,
+    /// Local identifier bound by generated extraction code.
     ident: Ident,
+    /// Rust type accepted by the implementation.
     ty: Type,
-    /// The name of the param as defined in Compose
+    /// Parameter name exposed to Compose.
     name: String,
+    /// Whether the argument consumes all remaining positional values.
     variadic: bool,
+    /// Optional interface constraint for variadic elements.
     interface: Option<Type>,
+    /// Whether the argument is supplied by name.
     named: bool,
+    /// Documentation extracted from parameter attributes.
     docs: String,
 }
 
+/// Ownership mode used when forwarding an extracted argument.
 enum Binding {
+    /// Move the argument into the implementation.
     Owned,
+    /// Pass an immutable reference.
     Ref,
+    /// Pass a mutable reference.
     RefMut,
 }
 
+/// Parses and validates function-level metadata and Rust parameters.
 fn parse(stream: TokenStream, item: &ItemFn) -> Result<Func> {
     let meta: Meta = syn::parse2(stream)?;
     let name = determine_name(&item.sig.ident, meta.name);
@@ -567,12 +596,16 @@ impl Parse for Meta {
     }
 }
 
+/// Parameters supplied by the runtime rather than the Compose call site.
 #[derive(Default)]
 struct SpecialParams {
+    /// Optional instance receiver.
     self_: Option<Param>,
+    /// Whether the implementation receives the evaluator.
     vm: bool,
 }
 
+/// Classifies one Rust parameter as a receiver, runtime value, or Compose argument.
 fn parse_param(
     special_params: &mut SpecialParams,
     params: &mut Vec<Param>,
@@ -638,6 +671,7 @@ fn parse_param(
     Ok(())
 }
 
+/// Removes and parses the optional `variadic` parameter attribute.
 fn take_variadic(attrs: &mut Vec<syn::Attribute>) -> Result<Option<VariadicMeta>> {
     let Some(attr) = take_attr(attrs, "variadic") else {
         return Ok(None);
@@ -653,7 +687,9 @@ fn take_variadic(attrs: &mut Vec<syn::Attribute>) -> Result<Option<VariadicMeta>
     }
 }
 
+/// Options attached to a variadic parameter.
 struct VariadicMeta {
+    /// Optional interface required of every variadic argument.
     interface: Option<Type>,
 }
 
@@ -665,6 +701,7 @@ impl Parse for VariadicMeta {
     }
 }
 
+/// Chooses an explicit Compose name or falls back to the Rust identifier.
 fn determine_name(ident: &Ident, name: Option<String>) -> String {
     name.unwrap_or_else(|| ident.to_string())
 }

@@ -22,6 +22,7 @@ mod util;
 
 use proc_macro::TokenStream as BoundaryStream;
 
+/// Exposes a Rust function as a callable Compose definition.
 #[proc_macro_attribute]
 pub fn func(stream: BoundaryStream, item: BoundaryStream) -> BoundaryStream {
     let item = syn::parse_macro_input!(item as syn::ItemFn);
@@ -30,6 +31,7 @@ pub fn func(stream: BoundaryStream, item: BoundaryStream) -> BoundaryStream {
         .into()
 }
 
+/// Generates conversions between a Rust type and Compose runtime values.
 #[proc_macro]
 pub fn cast(stream: BoundaryStream) -> BoundaryStream {
     cast::cast(stream.into())
@@ -37,6 +39,7 @@ pub fn cast(stream: BoundaryStream) -> BoundaryStream {
         .into()
 }
 
+/// Associates a Rust type with its Compose type metadata.
 #[proc_macro_attribute]
 pub fn ty(stream: BoundaryStream, item: BoundaryStream) -> BoundaryStream {
     let item = syn::parse_macro_input!(item as syn::Item);
@@ -45,6 +48,7 @@ pub fn ty(stream: BoundaryStream, item: BoundaryStream) -> BoundaryStream {
         .into()
 }
 
+/// Declares a Rust marker trait as a Compose interface.
 #[proc_macro_attribute]
 pub fn interface(stream: BoundaryStream, item: BoundaryStream) -> BoundaryStream {
     let item = syn::parse_macro_input!(item as syn::ItemTrait);
@@ -53,6 +57,7 @@ pub fn interface(stream: BoundaryStream, item: BoundaryStream) -> BoundaryStream
         .into()
 }
 
+/// Collects native definitions from an implementation block into a Compose scope.
 #[proc_macro_attribute]
 pub fn scope(stream: BoundaryStream, item: BoundaryStream) -> BoundaryStream {
     let item = syn::parse_macro_input!(item as syn::Item);

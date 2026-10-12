@@ -7,6 +7,7 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{ItemTrait, Result};
 
+/// Expands a marker trait and its options into native interface metadata.
 pub fn interface(stream: TokenStream, item: &ItemTrait) -> Result<TokenStream> {
     let meta: Meta = syn::parse2(stream)?;
     let (name, _) = determine_name_and_title(meta.name, None, &item.ident, None)?;
@@ -33,7 +34,9 @@ pub fn interface(stream: TokenStream, item: &ItemTrait) -> Result<TokenStream> {
     })
 }
 
+/// Options accepted by the native interface attribute.
 struct Meta {
+    /// Override for the Compose-visible interface name.
     name: Option<String>,
 }
 

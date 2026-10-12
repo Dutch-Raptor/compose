@@ -7,11 +7,11 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Result, Token};
 
+/// Expands cast declarations into runtime reflection and conversion implementations.
 pub fn cast(stream: TokenStream) -> Result<TokenStream> {
     let input: CastData = syn::parse2(stream)?;
     let ty = &input.ty;
 
-    // Create Reflect Impl
     let castable_body = create_castable_body(&input);
     let input_body = create_input_body(&input);
     let output_body = create_output_body();
@@ -75,12 +75,14 @@ pub fn cast(stream: TokenStream) -> Result<TokenStream> {
     })
 }
 
+/// Uses the accepted input set as the output description for symmetric casts.
 fn create_output_body() -> TokenStream {
     quote! {
         <Self as #foundations::cast::Reflect>::input()
     }
 }
 
+/// Combines the reflection metadata for all accepted input types.
 fn create_input_body(input: &CastData) -> TokenStream {
     let infos = input.from_value.iter().map(|cast| {
         let ty = &cast.ty;
@@ -94,6 +96,7 @@ fn create_input_body(input: &CastData) -> TokenStream {
     }
 }
 
+/// Emits the runtime predicate for the accepted input alternatives.
 fn create_castable_body(input: &CastData) -> TokenStream {
     let casts = input.from_value.iter().map(|cast| {
         let ty = &cast.ty;
@@ -133,16 +136,25 @@ impl Parse for CastData {
     }
 }
 
+/// Parsed conversion declaration for one destination type.
 struct CastData {
+    /// Destination Rust type.
     ty: syn::Type,
+    /// Optional conversion from the destination into a runtime value.
     into_value: Option<syn::Expr>,
+    /// Ordered alternatives for conversion from runtime values.
     from_value: Punctuated<Cast, Token![,]>,
 }
 
+/// One source-type pattern and conversion expression.
 struct Cast {
+    /// Attributes retained from the conversion alternative.
     attrs: Vec<syn::Attribute>,
+    /// Pattern bound after converting the runtime value.
     pattern: syn::Pat,
+    /// Intermediate source type.
     ty: syn::Type,
+    /// Expression producing the destination type.
     expr: syn::Expr,
 }
 
