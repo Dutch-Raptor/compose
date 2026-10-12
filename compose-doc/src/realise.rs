@@ -61,9 +61,11 @@ impl FixtureDefinition {
             .map(|diagnostic| world.map_diagnostic(diagnostic))
             .collect();
         Ok(EvalResult {
-            stdout: pending_execution
-                .then(|| "Execution pending: typed-IR runtime is not yet available.\n".into())
-                .unwrap_or_default(),
+            stdout: if pending_execution {
+                "Execution pending: typed-IR runtime is not yet available.\n".into()
+            } else {
+                String::new()
+            },
             errors,
             warnings,
             reached: result.reached(),
