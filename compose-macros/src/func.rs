@@ -128,50 +128,11 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
         }
         return Ok(quote! { None });
     }
-    let mut generics = Vec::new();
-    let (params, ret) = if let Some(text) = &func.signature {
-        let signature: ExplicitSignature = syn::parse_str(text)?;
-        for parameter in signature.generics.params {
-            let syn::GenericParam::Type(t) = parameter else {
-                bail!(parameter, "only type parameters are supported");
-            };
-            if !t.bounds.is_empty() || t.default.is_some() {
-                bail!(t, "bounds and defaults are not supported yet");
-            }
-            if generics.contains(&t.ident) {
-                bail!(t, "duplicate generic parameter");
-            }
-            generics.push(t.ident);
-        }
-        if signature.params.len() != func.params.len() + usize::from(func.special.self_.is_some()) {
-            bail!(
-                func.rust_name,
-                "Compose signature must include the receiver and match positional arity"
-            );
-        }
-        (signature.params, signature.result)
-    } else {
-        let mut params: Vec<Type> = func.special.self_.iter().map(|p| p.ty.clone()).collect();
-        for p in &func.params {
-            let ty = if let Some(interface) = &p.interface {
-                interface.clone()
-            } else if p.variadic || p.named {
-                let Type::Path(path) = &p.ty else {
-                    bail!(p.ty, "expected Vec or Option parameter");
-                };
-                let segment = path.path.segments.last().ok_or_else(|| {
-                    syn::Error::new_spanned(&p.ty, "expected a named container type")
-                })?;
-                first_generic_ty(segment)
-                    .ok_or_else(|| syn::Error::new_spanned(&p.ty, "expected one element type"))?
-                    .clone()
-            } else {
-                p.ty.clone()
-            };
-            params.push(ty);
-        }
-        (params, func.return_type.clone())
-    };
+    let CheckedSignature {
+        generics,
+        parameters,
+        result,
+    } = checked_signature(func)?;
     let declarations = generics
         .iter()
         .map(|g| quote! { let #g = ::compose_typeinfo::TypeParameterId::fresh(); });
@@ -179,23 +140,116 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
         let name = g.to_string();
         quote! { ::compose_typeinfo::GenericParameter { id:#g, name:#name.into() } }
     });
-    let mut parameter_names = Vec::new();
-    let method = func.special.self_.is_some();
-    if let Some(receiver) = &func.special.self_ {
-        parameter_names.push(receiver.name.clone());
+    let parameters = parameter_tokens(func, &parameters, &generics)?;
+    let result = ty_tokens(&result, &generics)?;
+    Ok(quote! { Some({
+        #(#declarations)*
+        ::compose_typeinfo::CallableSignature { type_parameters: vec![#(#binders),*], parameters: vec![#(#parameters),*], result: #result, bounds: vec![] }
+    }) })
+}
+
+/// Portable signature parts selected from explicit metadata or Rust types.
+struct CheckedSignature {
+    /// Generic binders in declaration order.
+    generics: Vec<Ident>,
+    /// Compose-visible parameter types, including an instance receiver.
+    parameters: Vec<Type>,
+    /// Compose-visible result type.
+    result: Type,
+}
+
+/// Selects and validates the source of a callable's checked signature.
+fn checked_signature(func: &Func) -> Result<CheckedSignature> {
+    if let Some(text) = &func.signature {
+        explicit_signature(func, text)
+    } else {
+        rust_signature(func)
     }
-    parameter_names.extend(func.params.iter().map(|parameter| parameter.name.clone()));
-    let params = params
+}
+
+/// Parses an authored Compose-facing signature and validates its binders and arity.
+fn explicit_signature(func: &Func, text: &str) -> Result<CheckedSignature> {
+    let signature: ExplicitSignature = syn::parse_str(text)?;
+    let mut generics = Vec::new();
+    for parameter in signature.generics.params {
+        let syn::GenericParam::Type(parameter) = parameter else {
+            bail!(parameter, "only type parameters are supported");
+        };
+        if !parameter.bounds.is_empty() || parameter.default.is_some() {
+            bail!(parameter, "bounds and defaults are not supported yet");
+        }
+        if generics.contains(&parameter.ident) {
+            bail!(parameter, "duplicate generic parameter");
+        }
+        generics.push(parameter.ident);
+    }
+    if signature.params.len() != func.params.len() + usize::from(func.special.self_.is_some()) {
+        bail!(
+            func.rust_name,
+            "Compose signature must include the receiver and match positional arity"
+        );
+    }
+    Ok(CheckedSignature {
+        generics,
+        parameters: signature.params,
+        result: signature.result,
+    })
+}
+
+/// Derives a Compose-facing signature from supported Rust implementation types.
+fn rust_signature(func: &Func) -> Result<CheckedSignature> {
+    let mut parameters: Vec<Type> = func.special.self_.iter().map(|p| p.ty.clone()).collect();
+    for parameter in &func.params {
+        let ty = if let Some(interface) = &parameter.interface {
+            interface.clone()
+        } else if parameter.variadic || parameter.named {
+            let Type::Path(path) = &parameter.ty else {
+                bail!(parameter.ty, "expected Vec or Option parameter");
+            };
+            let segment = path.path.segments.last().ok_or_else(|| {
+                syn::Error::new_spanned(&parameter.ty, "expected a named container type")
+            })?;
+            first_generic_ty(segment)
+                .ok_or_else(|| syn::Error::new_spanned(&parameter.ty, "expected one element type"))?
+                .clone()
+        } else {
+            parameter.ty.clone()
+        };
+        parameters.push(ty);
+    }
+    Ok(CheckedSignature {
+        generics: Vec::new(),
+        parameters,
+        result: func.return_type.clone(),
+    })
+}
+
+/// Emits parameter metadata while preserving receiver, named, and variadic modes.
+fn parameter_tokens(
+    func: &Func,
+    parameters: &[Type],
+    generics: &[Ident],
+) -> Result<Vec<TokenStream>> {
+    let method = func.special.self_.is_some();
+    let names = func
+        .special
+        .self_
         .iter()
-        .zip(parameter_names.iter())
+        .map(|receiver| &receiver.name)
+        .chain(func.params.iter().map(|parameter| &parameter.name));
+    parameters
+        .iter()
+        .zip(names)
         .enumerate()
         .map(|(index, (ty, name))| {
-            let ty = ty_tokens(ty, &generics)?;
-            let mode = index.checked_sub(usize::from(method)).and_then(|index| func.params.get(index));
-            if mode.is_some_and(|p| p.named) {
+            let ty = ty_tokens(ty, generics)?;
+            let mode = index
+                .checked_sub(usize::from(method))
+                .and_then(|index| func.params.get(index));
+            if mode.is_some_and(|parameter| parameter.named) {
                 return Ok(quote! { ::compose_typeinfo::FunctionParameter::optional(#name.to_string(), #ty) });
             }
-            if mode.is_some_and(|p| p.variadic) {
+            if mode.is_some_and(|parameter| parameter.variadic) {
                 return Ok(quote! { ::compose_typeinfo::FunctionParameter::variadic(Some(#name.to_string()), #ty) });
             }
             let name = if method {
@@ -203,20 +257,11 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
             } else {
                 quote! { None }
             };
-            Ok(quote! {
-                ::compose_typeinfo::FunctionParameter::new(
-                    #name,
-                    #ty,
-                )
-            })
+            Ok(quote! { ::compose_typeinfo::FunctionParameter::new(#name, #ty) })
         })
-        .collect::<Result<Vec<_>>>()?;
-    let ret = ty_tokens(&ret, &generics)?;
-    Ok(quote! { Some({
-        #(#declarations)*
-        ::compose_typeinfo::CallableSignature { type_parameters: vec![#(#binders),*], parameters: vec![#(#params),*], result: #ret, bounds: vec![] }
-    }) })
+        .collect()
 }
+
 /// Compose-facing signature syntax, independent of the Rust implementation types.
 struct ExplicitSignature {
     /// Generic binders supplied by the explicit signature.
