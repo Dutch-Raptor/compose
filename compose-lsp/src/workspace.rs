@@ -5,12 +5,16 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Default)]
+/// Open editor buffers and their shared project source overlays.
 pub(crate) struct Workspace {
+    /// Source cache shared by every module graph built for this workspace.
     pub(crate) sources: SourceStore,
+    /// Filesystem paths retained for currently open file-backed buffers.
     open_paths: HashMap<Uri, PathBuf>,
 }
 
 impl Workspace {
+    /// Builds a document from the best project graph containing its current source.
     pub(crate) fn document(
         &mut self,
         uri: Uri,
@@ -47,6 +51,7 @@ impl Workspace {
         Ok(crate::analysis::Document::new(uri, version, text, library)?)
     }
 
+    /// Reports whether a URI has a file path or enclosing package marker.
     pub(crate) fn is_file(&self, uri: &Uri) -> bool {
         self.open_paths.get(uri).is_some_and(|path| {
             path.is_file()
@@ -56,6 +61,7 @@ impl Workspace {
         })
     }
 
+    /// Updates the overlay for a file-backed open document.
     pub(crate) fn update(&mut self, uri: &Uri, text: &str) -> std::io::Result<()> {
         // Remember the path across deletion/rename events while a buffer is open.
         let path = self.open_paths.get(uri).cloned().or_else(|| file_path(uri));
@@ -66,6 +72,7 @@ impl Workspace {
         Ok(())
     }
 
+    /// Closes an open document and removes its source overlay.
     pub(crate) fn close(&mut self, uri: &Uri) -> std::io::Result<()> {
         if let Some(path) = self.open_paths.remove(uri) {
             self.sources.close_overlay(&path)?;
@@ -101,7 +108,7 @@ pub(crate) fn file_path(uri: &Uri) -> Option<PathBuf> {
         if bytes[index] == b'%' {
             let high = (*bytes.get(index + 1)? as char).to_digit(16)?;
             let low = (*bytes.get(index + 2)? as char).to_digit(16)?;
-            decoded.push((high * 16 + low) as u8);
+            decoded.push(u8::try_from(high * 16 + low).ok()?);
             index += 3;
         } else {
             decoded.push(bytes[index]);
@@ -138,12 +145,13 @@ pub(crate) fn file_path(uri: &Uri) -> Option<PathBuf> {
     }
 }
 
+/// Encodes an absolute filesystem path as an LSP file URI.
 pub(crate) fn file_uri(path: &std::path::Path) -> Option<Uri> {
     let path = path.to_str()?.replace('\\', "/");
-    let path = path
-        .strip_prefix("//?/UNC/")
-        .map(|path| format!("//{path}"))
-        .unwrap_or_else(|| path.strip_prefix("//?/").unwrap_or(&path).to_owned());
+    let path = path.strip_prefix("//?/UNC/").map_or_else(
+        || path.strip_prefix("//?/").unwrap_or(&path).to_owned(),
+        |path| format!("//{path}"),
+    );
     let mut encoded = String::new();
     for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
@@ -164,6 +172,10 @@ pub(crate) fn file_uri(path: &std::path::Path) -> Option<Uri> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "URI literals and temporary fixture setup are required to succeed"
+)]
 mod tests {
     use super::*;
 
