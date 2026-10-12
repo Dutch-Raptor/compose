@@ -35,16 +35,42 @@ struct HeaderParser {
     lang: Option<String>,
     expected_errors: Vec<String>,
     expected_warnings: Vec<String>,
-    stdout: bool,
+    stdout: DirectivePresence,
     example: Option<String>,
     entrypoint: Option<String>,
     file: Option<String>,
-    module: bool,
+    module: DirectivePresence,
     returns: Option<String>,
     target: Stage,
-    stage_seen: bool,
+    stage_seen: DirectivePresence,
     upstream: Vec<(Stage, Vec<String>)>,
-    recovery: bool,
+    recovery: DirectivePresence,
+}
+
+/// Whether a marker-style directive has occurred in the current header.
+#[derive(Clone, Copy, Default)]
+enum DirectivePresence {
+    /// The directive has not occurred.
+    #[default]
+    Absent,
+    /// The directive occurred exactly once.
+    Present,
+}
+
+impl DirectivePresence {
+    /// Records the directive or reports its second occurrence.
+    fn mark(&mut self, duplicate: &str) -> Result<(), String> {
+        if self.is_present() {
+            return Err(duplicate.into());
+        }
+        *self = Self::Present;
+        Ok(())
+    }
+
+    /// Reports whether the directive occurred.
+    const fn is_present(self) -> bool {
+        matches!(self, Self::Present)
+    }
 }
 
 impl HeaderParser {
@@ -55,16 +81,16 @@ impl HeaderParser {
             lang: None,
             expected_errors: vec![],
             expected_warnings: vec![],
-            stdout: false,
+            stdout: DirectivePresence::Absent,
             example: None,
             entrypoint: None,
             file: None,
-            module: false,
+            module: DirectivePresence::Absent,
             returns: None,
             target: Stage::Run,
-            stage_seen: false,
+            stage_seen: DirectivePresence::Absent,
             upstream: vec![],
-            recovery: false,
+            recovery: DirectivePresence::Absent,
         }
     }
 
@@ -81,8 +107,8 @@ impl HeaderParser {
         match token {
             "example" | "entrypoint" | "file" | "stage" => self.parse_named(token),
             "returns" => self.parse_return_type(),
-            "module" => mark_once(&mut self.module, "duplicate module marker"),
-            "recovery" => mark_once(&mut self.recovery, "duplicate recovery marker"),
+            "module" => self.module.mark("duplicate module marker"),
+            "recovery" => self.recovery.mark("duplicate recovery marker"),
             "upstream" => self.parse_upstream(),
             "error" => {
                 self.expected_errors.extend(
@@ -96,7 +122,7 @@ impl HeaderParser {
                 );
                 Ok(())
             }
-            "stdout" => mark_once(&mut self.stdout, "`stdout` specified twice"),
+            "stdout" => self.stdout.mark("`stdout` specified twice"),
             other if self.lang.is_none() => {
                 self.lang = Some(other.to_string());
                 Ok(())
@@ -117,10 +143,10 @@ impl HeaderParser {
             "entrypoint" => &mut self.entrypoint,
             "file" => &mut self.file,
             "stage" => {
-                if self.stage_seen {
+                if self.stage_seen.is_present() {
                     return Err("duplicate stage".into());
                 }
-                self.stage_seen = true;
+                self.stage_seen = DirectivePresence::Present;
                 self.target = Stage::parse(&value).ok_or("unknown analysis stage")?;
                 return Ok(());
             }
@@ -177,10 +203,10 @@ impl HeaderParser {
                 "file fences contain module source; place expectations on the entrypoint".into(),
             );
         }
-        if self.module && self.returns.is_some() {
+        if self.module.is_present() && self.returns.is_some() {
             return Err("module source declares its own return types".into());
         }
-        if self.recovery == self.upstream.is_empty() {
+        if self.recovery.is_present() == self.upstream.is_empty() {
             return Err("recovery requires explicit upstream expectations".into());
         }
         let contract = self.analysis_contract()?;
@@ -188,25 +214,25 @@ impl HeaderParser {
             example: self.example,
             entrypoint: self.entrypoint,
             file: self.file,
-            module: self.module,
+            module: self.module.is_present(),
             returns: self.returns,
             contract,
             lang: self.lang.unwrap_or_else(|| "text".into()),
             expected_errors: self.expected_errors,
             expected_warnings: self.expected_warnings,
-            stdout: self.stdout,
+            stdout: self.stdout.is_present(),
         })
     }
 
     /// Reports whether a file-only fence contains entrypoint expectations.
-    fn file_has_expectations(&self) -> bool {
+    const fn file_has_expectations(&self) -> bool {
         self.returns.is_some()
-            || self.stage_seen
-            || self.recovery
+            || self.stage_seen.is_present()
+            || self.recovery.is_present()
             || !self.upstream.is_empty()
             || !self.expected_errors.is_empty()
             || !self.expected_warnings.is_empty()
-            || self.stdout
+            || self.stdout.is_present()
     }
 
     /// Builds the ordered stage contract after validating recovery stages.
@@ -223,15 +249,6 @@ impl HeaderParser {
         }
         Ok(contract)
     }
-}
-
-/// Sets a marker once and reports a directive-specific duplicate error.
-fn mark_once(marker: &mut bool, duplicate: &str) -> Result<(), String> {
-    if *marker {
-        return Err(duplicate.into());
-    }
-    *marker = true;
-    Ok(())
 }
 
 fn tokenize(header: &str) -> VecDeque<String> {
