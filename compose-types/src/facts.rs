@@ -29,6 +29,8 @@ pub struct InterfaceLayout {
     pub parameters: Vec<compose_typeinfo::TypeParameterId>,
     /// Synthetic receiver binder, if the declaration exposes one.
     pub self_parameter: Option<compose_typeinfo::TypeParameterId>,
+    /// All callable declarations in stable interface-method order.
+    pub methods: Vec<compose_typeinfo::FunctionId>,
     /// Dynamically callable declarations in stable vtable-slot order.
     pub dynamic_methods: Vec<compose_typeinfo::FunctionId>,
 }

@@ -78,6 +78,31 @@ fn equal(types: &TypeTable, left: Applied<'_>, right: Applied<'_>) -> bool {
     }
 }
 
+/// Compares types after independently applying their declaring scopes' substitutions.
+pub(super) fn same_type(
+    types: &TypeTable,
+    left: TypeId,
+    left_parameters: &[TypeId],
+    left_arguments: &[TypeId],
+    right: TypeId,
+    right_parameters: &[TypeId],
+    right_arguments: &[TypeId],
+) -> bool {
+    equal(
+        types,
+        Applied {
+            ty: left,
+            parameters: left_parameters,
+            arguments: left_arguments,
+        },
+        Applied {
+            ty: right,
+            parameters: right_parameters,
+            arguments: right_arguments,
+        },
+    )
+}
+
 /// Verifies that a witness supplies the required relationship and dispatch capability.
 pub(super) fn verify_goal(
     program: &hir::Program,

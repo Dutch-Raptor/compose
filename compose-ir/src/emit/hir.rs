@@ -20,6 +20,8 @@ use compose_types::{NormalizedArgument, PlaceCapability, TypingResult};
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use std::collections::HashMap;
 
+mod dispatch;
+mod evidence;
 mod externals;
 mod lambda;
 
@@ -121,9 +123,10 @@ pub fn emit(input: &Input<'_>) -> Result<hir::Program, Error> {
     for (expression, lambda) in lambdas {
         emitted_functions.push(lambda::emit_lambda(&mut emitter, lambda, expression)?);
     }
-    let implementations = emit_implementations(report, &mut emitter.types)?;
+    let implementations =
+        dispatch::implementations(report, &emitter.callables, &mut emitter.types)?;
     let binders = emit_binders(report, &emitter.types);
-    let interfaces = emit_interfaces(report, &mut emitter.types)?;
+    let interfaces = dispatch::interfaces(report, &emitter.callables, &mut emitter.types)?;
     let program = hir::Program {
         types: emitter.types.finish(),
         sources: emitter.sources,
@@ -197,50 +200,6 @@ fn emit_bounds(
         .collect()
 }
 
-/// Retains implementation contracts in their checked identity order.
-fn emit_implementations(
-    report: &compose_types::FileCheckResult,
-    types: &mut TypeLowerer,
-) -> Result<EcoVec<hir::Implementation>, Error> {
-    report
-        .declarations()
-        .implementations()
-        .iter()
-        .map(|implementation| {
-            Ok(hir::Implementation {
-                type_parameters: {
-                    let mut parameters = std::collections::BTreeSet::new();
-                    compose_typeinfo::coherence::parameters(&implementation.target, &mut |id| {
-                        parameters.insert(id);
-                    });
-                    compose_typeinfo::coherence::parameters(&implementation.interface, &mut |id| {
-                        parameters.insert(id);
-                    });
-                    let mut parameters: Vec<_> = parameters.into_iter().collect();
-                    parameters.sort_by_key(|parameter| {
-                        let declaration = report.declarations().binders()[parameter];
-                        (declaration.owner, declaration.index)
-                    });
-                    parameters
-                        .into_iter()
-                        .map(|parameter| {
-                            types
-                                .parameter(parameter)
-                                .expect("registered implementation binder")
-                        })
-                        .collect()
-                },
-                provides: hir::EvidenceRequirement {
-                    target: types.lower_declared(&implementation.target)?,
-                    interface: types.lower_declared(&implementation.interface)?,
-                    concrete: true,
-                },
-                requirements: emit_bounds(&implementation.bounds, types)?,
-            })
-        })
-        .collect()
-}
-
 /// Retains declaring binder groups independently of callable inheritance.
 fn emit_binders(
     report: &compose_types::FileCheckResult,
@@ -266,63 +225,7 @@ fn emit_binders(
         .collect()
 }
 
-/// Exports interface slots without performing member selection during emission.
-fn emit_interfaces(
-    report: &compose_types::FileCheckResult,
-    types: &mut TypeLowerer,
-) -> Result<EcoVec<hir::InterfaceDeclaration>, Error> {
-    let mut interfaces: EcoVec<_> = report
-        .declarations()
-        .interfaces()
-        .iter()
-        .map(|(name, layout)| {
-            let interface = compose_types::DeclaredType::App(
-                name.clone(),
-                layout
-                    .parameters
-                    .iter()
-                    .map(|parameter| compose_types::DeclaredType::Param(*parameter))
-                    .collect(),
-            );
-            let methods = layout
-                .dynamic_methods
-                .iter()
-                .map(|method| {
-                    let signature = report
-                        .function(*method)
-                        .expect("interface callable signature")
-                        .signature;
-                    let mut parameters = signature.parameters.clone();
-                    if let Some(receiver) = parameters.first_mut() {
-                        receiver.ty = interface.clone();
-                    }
-                    types
-                        .lower_declared(&compose_types::DeclaredType::Fn(
-                            parameters,
-                            Box::new(signature.result.clone()),
-                        ))
-                        .map_err(Error::from)
-                })
-                .collect::<Result<_, _>>()?;
-            Ok(hir::InterfaceDeclaration {
-                ty: types.lower_declared(&interface)?,
-                type_parameters: layout
-                    .parameters
-                    .iter()
-                    .map(|parameter| {
-                        types
-                            .parameter(*parameter)
-                            .expect("registered interface binder")
-                    })
-                    .collect(),
-                methods,
-            })
-        })
-        .collect::<Result<_, Error>>()?;
-    interfaces.make_mut().sort_by_key(|interface| interface.ty);
-    Ok(interfaces)
-}
-
+/// Collects body-bearing declarations with their checked callable identities.
 fn source_functions<'a>(input: &'a Input<'_>) -> Result<Vec<(FnItem<'a>, FunctionId)>, Error> {
     let report = input.checked_program().report();
     let mut items = Vec::new();
@@ -434,7 +337,8 @@ impl<'report> ProgramEmitter<'report> {
                     span: item.span(),
                     fact: "function body types",
                 })?;
-        let evidence_parameters = emit_bounds(&signature.bounds, &mut self.types)?;
+        let mut evidence_parameters = emit_bounds(&signature.bounds, &mut self.types)?;
+        dispatch::default_body_bounds(self.report, function_id, evidence_parameters.make_mut());
         let mut emitter = self.body_emitter(typing);
 
         let parameters = emitter.emit_function_parameters(item, &signature.parameters)?;
@@ -686,7 +590,28 @@ impl BodyEmitter<'_, '_> {
         })
     }
 
+    /// Emits a producer and applies its checked existential conversion exactly once.
     fn emit_expr(&mut self, expression: Expr<'_>) -> Result<NodeId, Error> {
+        let id = self.expression(expression.span())?;
+        let value = self.emit_value(expression)?;
+        let value = if let Some(conversion) = self.typing.coercions().get(&id) {
+            let ty = self.types.lower(conversion.interface())?;
+            let evidence = evidence::EvidenceLowerer::new(self.report, self.types)
+                .lower(conversion.evidence())?;
+            self.push(
+                ty,
+                hir::NodeKind::PackInterface { value, evidence },
+                expression.span(),
+            )
+        } else {
+            value
+        };
+        self.values.insert(id, value);
+        Ok(value)
+    }
+
+    /// Emits the authored producer before any enclosing interface conversion.
+    fn emit_value(&mut self, expression: Expr<'_>) -> Result<NodeId, Error> {
         let id = self.expression(expression.span())?;
         let ty = self
             .typing
@@ -696,7 +621,12 @@ impl BodyEmitter<'_, '_> {
                 span: expression.span(),
                 fact: "expression type",
             })?;
-        let ty = self.types.lower(ty)?;
+        let ty = self.types.lower(
+            self.typing
+                .coercions()
+                .get(&id)
+                .map_or(ty, compose_types::CheckedCoercion::source),
+        )?;
         let kind = match expression {
             Expr::Unit(_) => hir::NodeKind::Unit,
             Expr::Bool(value) => hir::NodeKind::Bool(value.get()),
@@ -1251,6 +1181,19 @@ impl BodyEmitter<'_, '_> {
                     }
                 }
             }
+            compose_types::CheckedCallTarget::Interface { slot, witness, .. } => {
+                let proof = checked
+                    .evidence()
+                    .get(witness.index())
+                    .ok_or(Error::MissingFact {
+                        span: call.span(),
+                        fact: "selected interface receiver witness",
+                    })?;
+                hir::CallTarget::Interface {
+                    interface: self.types.lower(&proof.interface)?,
+                    slot,
+                }
+            }
             compose_types::CheckedCallTarget::Indirect => {
                 hir::CallTarget::Indirect(self.emit_expr(call.callee())?)
             }
@@ -1275,19 +1218,19 @@ impl BodyEmitter<'_, '_> {
             .map(|ty| self.types.lower(ty))
             .collect::<Result<Vec<_>, _>>()?
             .into();
-        if !checked.evidence().is_empty() {
-            return Err(Error::Unsupported {
-                span: call.span(),
-                construct: "call implementation evidence",
-            });
-        }
+        let mut lowerer = evidence::EvidenceLowerer::new(self.report, self.types);
+        let evidence = checked
+            .evidence()
+            .iter()
+            .map(|proof| lowerer.lower(proof))
+            .collect::<Result<_, _>>()?;
         let value = self.push(
             result,
             hir::NodeKind::Call {
                 target,
                 type_arguments,
                 arguments,
-                evidence: eco_vec![],
+                evidence,
             },
             call.span(),
         );

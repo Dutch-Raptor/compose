@@ -239,6 +239,7 @@ impl InterfaceState {
                     crate::InterfaceLayout {
                         parameters: interface.parameters.clone(),
                         self_parameter: interface.self_parameter,
+                        methods: interface.methods.iter().map(|(id, _)| *id).collect(),
                         dynamic_methods: interface
                             .methods
                             .iter()

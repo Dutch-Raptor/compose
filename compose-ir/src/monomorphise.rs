@@ -21,6 +21,8 @@ pub enum EvidenceArgument {
     /// Coherent static implementation and its nested evidence.
     Static {
         implementation: ImplementationId,
+        /// Selected implementation substitutions in its declaring-binder order.
+        type_arguments: EcoVec<TypeId>,
         arguments: EcoVec<Self>,
     },
     /// Existential witness keyed by its applied interface type.

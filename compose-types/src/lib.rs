@@ -17,7 +17,7 @@ pub use model::{
     InferenceEvidence, InferenceSubject, Origin, OriginKind, Outcome, Signature, Ty, Type,
     TypeDiagnostic, TypePath, TypeRequirement, Unknown,
 };
-pub use solver::{CheckedEvidence, EvidenceSource, TypeResolver, TypingResult};
+pub use solver::{CheckedCoercion, CheckedEvidence, EvidenceSource, TypeResolver, TypingResult};
 pub use storage::{DiagnosticId, TyVarId};
 
 mod body;

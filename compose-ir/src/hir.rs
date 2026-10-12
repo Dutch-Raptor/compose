@@ -1,9 +1,16 @@
 //! Structured generic IR emitted directly from valid static-analysis output.
+//!
+//! Calls retain proofs in callable-bound order. Interface calls name a complete
+//! method slot; its receiver requirement selects an override, default body, or
+//! native adapter through the implementation catalog. Dynamic proofs preserve an
+//! applied interface's dispatch capability, while each packed receiver carries
+//! its own witness. Use [`crate::emit`] to construct HIR from checked programs and
+//! [`crate::verify::verify_hir`] to validate deserialized or transformed programs.
 
 use crate::source_map::SourceMap;
 use crate::{
     EvidenceParameterSlot, ExternalDeclarationId, FieldSlot, HirFunctionId, ImplementationId,
-    LocalId, NodeId, RegionId, SourceId, TypeId, TypeTable, VtableSlot,
+    InterfaceMethodSlot, LocalId, NodeId, RegionId, SourceId, TypeId, TypeTable, VtableSlot,
 };
 use ecow::{EcoString, EcoVec};
 use serde::{Deserialize, Serialize};
@@ -45,6 +52,27 @@ pub struct InterfaceDeclaration {
     pub type_parameters: EcoVec<TypeId>,
     /// Dynamic slot signatures with an erased, interface-typed receiver.
     pub methods: EcoVec<TypeId>,
+    /// Complete method contracts, including concrete-only and associated members.
+    pub callables: EcoVec<InterfaceMethod>,
+}
+
+/// One method's generic call contract and implementation-selection slot.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InterfaceMethod {
+    /// Authored name used to link native implementations.
+    pub name: EcoString,
+    /// Callable type before applying call-site substitutions.
+    pub signature: TypeId,
+    /// Callable binders, including the interface's receiver binder.
+    pub type_parameters: EcoVec<TypeId>,
+    /// Callable requirements in declaration order.
+    pub evidence_parameters: EcoVec<EvidenceRequirement>,
+    /// Requirement supplying the receiver's implementation witness.
+    pub witness: EvidenceParameterSlot,
+    /// Dynamic table position, absent for concrete-only and associated methods.
+    pub vtable_slot: Option<VtableSlot>,
+    /// Source default body used when an implementation has no override.
+    pub default: Option<HirFunctionId>,
 }
 
 /// Portable linkage contract for one runtime-provided callable.
@@ -80,6 +108,37 @@ pub struct Implementation {
     pub provides: EvidenceRequirement,
     /// Nested witness contracts in declaration order.
     pub requirements: EcoVec<EvidenceRequirement>,
+    /// Method bodies in the provided interface's complete callable-slot order.
+    pub methods: EcoVec<MethodBody>,
+}
+
+/// Body selected for one coherent implementation's method.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum MethodBody {
+    /// Source override whose own generic contract supplies its parameter order.
+    Function {
+        /// Source function implementing this method.
+        function: HirFunctionId,
+        /// Body substitutions expressed in implementation and interface-method binders.
+        type_arguments: EcoVec<TypeId>,
+        /// Sources for the body's required witnesses, in body-bound order.
+        evidence_arguments: EcoVec<MethodEvidenceSource>,
+        /// Interface-call argument slots in the source body's parameter order.
+        argument_slots: EcoVec<crate::FunctionParameterSlot>,
+    },
+    /// The interface declaration's default body.
+    Default,
+    /// Runtime adapter linked by the implementation relationship and method name.
+    Native,
+}
+
+/// Origin of a source override's witness argument.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum MethodEvidenceSource {
+    /// Nested requirement of the selected implementation witness.
+    Implementation(EvidenceParameterSlot),
+    /// Requirement supplied to the interface method call.
+    Call(EvidenceParameterSlot),
 }
 
 /// Generic logical storage layout for one source class.
@@ -212,6 +271,11 @@ pub enum NodeKind {
         arguments: EcoVec<CallArgument>,
         evidence: EcoVec<EvidencePlan>,
     },
+    /// Packs a producer and its checked witness into the node's applied interface type.
+    PackInterface {
+        value: NodeId,
+        evidence: EvidencePlan,
+    },
     /// Evaluates exactly one branch and yields its region result.
     If {
         condition: NodeId,
@@ -258,6 +322,13 @@ pub enum CallTarget {
     External { declaration: ExternalDeclarationId },
     /// First-class callable value carrying code and any captured environment.
     Indirect(NodeId),
+    /// Interface method selected using its receiver witness in the call's evidence.
+    Interface {
+        /// Applied interface proven by the selected receiver witness.
+        interface: TypeId,
+        /// Position in the interface's complete callable declaration surface.
+        slot: InterfaceMethodSlot,
+    },
     /// Method slot selected from an existential interface value.
     Vtable {
         interface: TypeId,
@@ -293,8 +364,8 @@ pub enum EvidencePlan {
         target: TypeId,
         interface: TypeId,
     },
-    /// Witness carried by an existential value of the applied interface type.
-    Dynamic { interface: TypeId, value: NodeId },
+    /// Erased dispatch capability for an applied interface; each receiver carries its own table.
+    Dynamic { interface: TypeId },
 }
 
 /// Explicit completion of a structured region.

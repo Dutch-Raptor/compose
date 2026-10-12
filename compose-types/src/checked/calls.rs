@@ -2,7 +2,7 @@
 
 use crate::{CheckedEvidence, FileCheckResult, NormalizedCall, Type};
 use compose_resolve::ExprId;
-use compose_typeinfo::FunctionId;
+use compose_typeinfo::{EvidenceParameterSlot, FunctionId, InterfaceMethodSlot};
 use std::collections::BTreeMap;
 
 /// Callable selection retained independently of syntax spelling.
@@ -10,6 +10,15 @@ use std::collections::BTreeMap;
 pub enum CheckedCallTarget {
     /// Source or library declaration selected by name and member resolution.
     Declaration(FunctionId),
+    /// Interface declaration dispatched through its checked receiver witness.
+    Interface {
+        /// Selected method declaration whose binders and bounds govern this call.
+        method: FunctionId,
+        /// Position in the interface's complete callable surface.
+        slot: InterfaceMethodSlot,
+        /// Callee-bound slot containing the receiver's implementation proof.
+        witness: EvidenceParameterSlot,
+    },
     /// First-class callable expression, including a closure or local value.
     Indirect,
 }
@@ -75,8 +84,7 @@ impl CheckedCalls {
                     })
                     .map(|symbol| symbols.canonical(*symbol))
                     .and_then(|symbol| symbols.function_id(symbol));
-                let target =
-                    selected.map_or(CheckedCallTarget::Indirect, CheckedCallTarget::Declaration);
+                let target = Self::target(report, normalized, selected);
                 let type_arguments = selected
                     .map(|function| {
                         let signature = report
@@ -96,11 +104,7 @@ impl CheckedCalls {
                             .collect()
                     })
                     .unwrap_or_default();
-                let evidence = body
-                    .evidence()
-                    .get(&normalized.instantiation)
-                    .cloned()
-                    .unwrap_or_default();
+                let evidence = Self::evidence(report, body, normalized, selected);
                 calls.insert(
                     *id,
                     CheckedCall {
@@ -113,6 +117,92 @@ impl CheckedCalls {
             }
         }
         Self(calls)
+    }
+
+    /// Projects only the callee's declared requirements, excluding well-formedness proofs.
+    fn evidence(
+        report: &FileCheckResult,
+        body: &crate::TypingResult,
+        normalized: &NormalizedCall,
+        selected: Option<FunctionId>,
+    ) -> Vec<CheckedEvidence> {
+        let Some(function) = selected else {
+            return Vec::new();
+        };
+        let signature = report
+            .function(function)
+            .expect("valid callable signature")
+            .signature;
+        let substitutions = body.instantiations().get(&normalized.instantiation);
+        let apply = |template: &crate::DeclaredType| {
+            let ty: Type = template.map_leaves(&mut crate::declared::unreachable_leaf, &mut |_| {
+                unreachable!("valid callable bound")
+            });
+            if let Some(substitutions) = substitutions {
+                compose_typeinfo::coherence::substitute(&ty, substitutions)
+            } else {
+                ty
+            }
+        };
+        let proofs = body
+            .evidence()
+            .get(&normalized.instantiation)
+            .map_or(&[][..], Vec::as_slice);
+        signature
+            .bounds
+            .iter()
+            .map(|(target, interface, mode)| {
+                let target = apply(target);
+                let interface = apply(interface);
+                proofs
+                    .iter()
+                    .find(|proof| {
+                        proof.target == target
+                            && proof.interface == interface
+                            && (*mode == compose_typeinfo::EvidenceMode::Dynamic
+                                || proof.mode == *mode)
+                    })
+                    .expect("valid callable requirement has selected evidence")
+                    .clone()
+            })
+            .collect()
+    }
+
+    /// Projects interface dispatch without changing the selected declaration or proof.
+    fn target(
+        report: &FileCheckResult,
+        normalized: &NormalizedCall,
+        selected: Option<FunctionId>,
+    ) -> CheckedCallTarget {
+        let Some(method) = selected else {
+            return CheckedCallTarget::Indirect;
+        };
+        let Some(interface) = report
+            .expressions()
+            .interface_dispatch()
+            .get(&normalized.callee)
+        else {
+            return CheckedCallTarget::Declaration(method);
+        };
+        let layout = &report.declarations().interfaces()[interface];
+        let slot = layout
+            .methods
+            .iter()
+            .position(|candidate| *candidate == method)
+            .expect("selected interface method belongs to its declaration");
+        let signature = report
+            .function(method)
+            .expect("selected method signature")
+            .signature;
+        let witness = signature.bounds.iter().position(|(target, applied, _)| {
+            matches!(target, crate::DeclaredType::Param(parameter) if Some(*parameter) == layout.self_parameter)
+                && matches!(applied, crate::DeclaredType::App(name, _) if name == interface)
+        }).expect("interface method declares its receiver witness");
+        CheckedCallTarget::Interface {
+            method,
+            slot: InterfaceMethodSlot::from_index(slot),
+            witness: EvidenceParameterSlot::from_index(witness),
+        }
     }
 
     /// Returns a checked decision when the expression denotes a normalized call.

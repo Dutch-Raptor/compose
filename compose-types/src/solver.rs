@@ -124,8 +124,43 @@ struct BodyOperations {
     captures: BTreeMap<ExprId, Vec<crate::TypedCapture>>,
     /// Complete proofs for interface requirements, including template substitutions.
     evidence: BTreeMap<ExprId, Vec<CheckedEvidence>>,
-    /// Existential conversions, their source type, and any selected implementation.
-    coercions: BTreeMap<ExprId, (Type, compose_typeinfo::TypeName, Option<ImplementationId>)>,
+    /// Complete conversion proofs, distinct from callable-bound requirements.
+    coercions: BTreeMap<ExprId, CheckedCoercion>,
+}
+
+/// A concrete-to-interface conversion with its selected construction proof.
+#[derive(Debug, Clone)]
+pub struct CheckedCoercion {
+    /// Proof of the source type's applied interface relationship.
+    evidence: CheckedEvidence,
+}
+
+impl CheckedCoercion {
+    /// Retains a dynamic proof whose source requires existential packing.
+    fn new(evidence: CheckedEvidence) -> Self {
+        assert_eq!(evidence.mode, compose_typeinfo::EvidenceMode::Dynamic);
+        assert_ne!(evidence.target, evidence.interface);
+        assert!(matches!(evidence.interface, Type::App(_, _)));
+        Self { evidence }
+    }
+
+    /// Returns the producer type before existential packing.
+    #[must_use]
+    pub const fn source(&self) -> &Type {
+        &self.evidence.target
+    }
+
+    /// Returns the applied interface type produced by packing.
+    #[must_use]
+    pub const fn interface(&self) -> &Type {
+        &self.evidence.interface
+    }
+
+    /// Returns the complete witness needed to pack the producer.
+    #[must_use]
+    pub const fn evidence(&self) -> &CheckedEvidence {
+        &self.evidence
+    }
 }
 
 /// A checked relationship retained for interpreter/backend lowering.
@@ -237,9 +272,7 @@ impl TypingResult {
 
     /// Returns coercions from this completed body without allowing mutation.
     #[must_use]
-    pub const fn coercions(
-        &self,
-    ) -> &BTreeMap<ExprId, (Type, compose_typeinfo::TypeName, Option<ImplementationId>)> {
+    pub const fn coercions(&self) -> &BTreeMap<ExprId, CheckedCoercion> {
         &self.operations.coercions
     }
 
@@ -362,7 +395,7 @@ struct FinalizedInterfaces {
     /// Proofs grouped by the expression that requested them.
     evidence: BTreeMap<ExprId, Vec<CheckedEvidence>>,
     /// Existential conversions grouped by their producer expression.
-    coercions: BTreeMap<ExprId, (Type, compose_typeinfo::TypeName, Option<ImplementationId>)>,
+    coercions: BTreeMap<ExprId, CheckedCoercion>,
 }
 
 /// One body, with requirements submitted in semantic source order.

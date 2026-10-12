@@ -97,8 +97,8 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
         for evidence in body.evidence().values().flatten() {
             lower_evidence(&mut lowerer, evidence)?;
         }
-        for (target, _, _) in body.coercions().values() {
-            lowerer.lower(target)?;
+        for conversion in body.coercions().values() {
+            lower_evidence(&mut lowerer, conversion.evidence())?;
         }
         for ty in body
             .expression_types()

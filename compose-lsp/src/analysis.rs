@@ -997,7 +997,8 @@ impl Document {
                     .values()
                     .find_map(|body| body.coercions().get(&expr))
             })
-            .map(|(_, interface, _)| {
+            .map(|conversion| {
+                let interface = conversion.interface();
                 format!("\n\nCoerced to `{interface}` using its implementation.")
             });
         match (&target.documentation, coercion) {

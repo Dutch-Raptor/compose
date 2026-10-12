@@ -471,23 +471,24 @@ impl TypeResolver {
             );
             if let Ok(witness) = proof {
                 let checked = self.checked_evidence(&witness);
-                let implementation = checked.implementation();
-                evidence
-                    .entry(obligation.origin.expression)
-                    .or_default()
-                    .push(checked);
-                if obligation.use_site == ObligationUse::Conversion {
-                    let Ty::App(name, _) = self.head(&obligation.goal.interface) else {
-                        unreachable!("interface application")
-                    };
-                    coercions.insert(
-                        obligation.origin.expression,
-                        (
-                            self.output(&obligation.goal.target, None),
-                            name,
-                            implementation,
-                        ),
-                    );
+                match obligation.use_site {
+                    ObligationUse::Proof => evidence
+                        .entry(obligation.origin.expression)
+                        .or_default()
+                        .push(checked),
+                    ObligationUse::Conversion => {
+                        if checked.target == checked.interface {
+                            continue;
+                        }
+                        let conversion = super::CheckedCoercion::new(checked);
+                        if let Some(previous) = coercions.get(&obligation.origin.expression) {
+                            let previous: &super::CheckedCoercion = previous;
+                            assert_eq!(previous.source(), conversion.source());
+                            assert_eq!(previous.interface(), conversion.interface());
+                        } else {
+                            coercions.insert(obligation.origin.expression, conversion);
+                        }
+                    }
                 }
             } else if self
                 .output(&obligation.goal.target, None)

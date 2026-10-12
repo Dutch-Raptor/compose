@@ -1,5 +1,6 @@
 //! Structural and type-reference verification for persistent IR.
 
+mod dispatch;
 mod evidence;
 
 use crate::{BlockId, NodeId, SourceId, TypeId, ValueId, hir, mir};
@@ -290,24 +291,7 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
             ));
         }
     }
-    for (index, interface) in program.interfaces.iter().enumerate() {
-        let path = format!("hir.interface[{index}]");
-        if !matches!(program.types.get(interface.ty), Some(crate::TypeKind::Nominal { arguments, .. }) if arguments == &interface.type_parameters)
-        {
-            return Err(Error::new(
-                &path,
-                "interface application differs from its declaration binders",
-            ));
-        }
-        for method in &interface.methods {
-            if !matches!(
-                program.types.get(*method),
-                Some(crate::TypeKind::Function { .. })
-            ) {
-                return Err(Error::new(&path, "interface slot is not callable"));
-            }
-        }
-    }
+    dispatch::catalogs(program)?;
     for (index, external) in program.externals.iter().enumerate() {
         let path = format!("hir.external[{index}]");
         if !matches!(
@@ -318,13 +302,6 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
         }
         verify_binder_uses(&program.types, &external.type_parameters, &path)?;
         for requirement in &external.evidence_parameters {
-            verify_requirement(&program.types, requirement, &path)?;
-        }
-    }
-    for (index, implementation) in program.implementations.iter().enumerate() {
-        let path = format!("hir.implementation[{index}]");
-        verify_requirement(&program.types, &implementation.provides, &path)?;
-        for requirement in &implementation.requirements {
             verify_requirement(&program.types, requirement, &path)?;
         }
     }
@@ -567,6 +544,70 @@ struct HirCallVerifier<'a> {
 }
 
 impl HirCallVerifier<'_> {
+    /// Verifies a generic callable's slots and result under supplied substitutions.
+    fn generic_signature(
+        &self,
+        arguments: &[hir::CallArgument],
+        signature: TypeId,
+        binders: &[TypeId],
+        substitutions: &[TypeId],
+        actual_result: TypeId,
+    ) -> Result<(), Error> {
+        if binders.len() != substitutions.len() {
+            return Err(Error::new(
+                self.path,
+                "call type argument count differs from its declaration",
+            ));
+        }
+        let Some(crate::TypeKind::Function { parameters, result }) = self.types.get(signature)
+        else {
+            return Err(Error::new(self.path, "call declaration is not callable"));
+        };
+        if arguments.len() != parameters.len() {
+            return Err(Error::new(
+                self.path,
+                "call argument count differs from its declaration",
+            ));
+        }
+        for (argument, parameter) in arguments.iter().zip(parameters) {
+            let values: &[NodeId] = match (argument, parameter.mode) {
+                (
+                    hir::CallArgument::Value(value),
+                    crate::ParameterMode::Positional | crate::ParameterMode::OptionalNamed,
+                ) => std::slice::from_ref(value),
+                (hir::CallArgument::Variadic(values), crate::ParameterMode::Variadic) => values,
+                (hir::CallArgument::Default, crate::ParameterMode::OptionalNamed) => &[],
+                _ => {
+                    return Err(Error::new(
+                        self.path,
+                        "call argument form differs from its parameter mode",
+                    ));
+                }
+            };
+            for value in values {
+                prior_node(*value, self.node_index, self.path)?;
+                require_substituted_type(
+                    self.types,
+                    self.region.nodes[value.index()].ty,
+                    parameter.ty,
+                    binders,
+                    substitutions,
+                    self.path,
+                    "call argument",
+                )?;
+            }
+        }
+        require_substituted_type(
+            self.types,
+            actual_result,
+            *result,
+            binders,
+            substitutions,
+            self.path,
+            "call result",
+        )
+    }
+
     /// Verifies one normalized argument against its parameter contract.
     fn argument(
         &self,
@@ -801,6 +842,27 @@ fn verify_hir_node(
                 .collect::<Result<Vec<_>, Error>>()?;
             verify_intrinsic(&program.types, *operation, &argument_types, node.ty, path)?;
         }
+        hir::NodeKind::PackInterface {
+            value,
+            evidence: proof,
+        } => {
+            prior_node(*value, node_index, path)?;
+            dispatch::interface(program, node.ty, path)?;
+            verify_evidence(program, function, proof, path)?;
+            evidence::verify_goal(
+                program,
+                function,
+                proof,
+                &hir::EvidenceRequirement {
+                    target: region.nodes[value.index()].ty,
+                    interface: node.ty,
+                    concrete: false,
+                },
+                &[],
+                &[],
+                path,
+            )?;
+        }
         hir::NodeKind::Call {
             target,
             type_arguments,
@@ -946,70 +1008,37 @@ fn verify_hir_node(
                     };
                     call.signature(arguments, parameters, *result, node.ty)?;
                 }
+                hir::CallTarget::Interface { interface, slot } => {
+                    let method = dispatch::method(program, *interface, *slot, path)?;
+                    call.generic_signature(
+                        arguments,
+                        method.signature,
+                        &method.type_parameters,
+                        type_arguments,
+                        node.ty,
+                    )?;
+                    let requirement = &method.evidence_parameters[method.witness.index()];
+                    require_substituted_type(
+                        &program.types,
+                        *interface,
+                        requirement.interface,
+                        &method.type_parameters,
+                        type_arguments,
+                        path,
+                        "selected interface application",
+                    )?;
+                }
                 hir::CallTarget::External { declaration } => {
                     let callee = program
                         .externals
                         .get(declaration.index())
                         .ok_or_else(|| Error::new(path, "external declaration is out of range"))?;
-                    if type_arguments.len() != callee.type_parameters.len() {
-                        return Err(Error::new(
-                            path,
-                            "external call type argument count differs from its declaration",
-                        ));
-                    }
-                    let Some(crate::TypeKind::Function { parameters, result }) =
-                        program.types.get(callee.signature)
-                    else {
-                        return Err(Error::new(path, "external call signature is not callable"));
-                    };
-                    if arguments.len() != parameters.len() {
-                        return Err(Error::new(
-                            path,
-                            "external call argument count differs from its declaration",
-                        ));
-                    }
-                    for (argument, parameter) in arguments.iter().zip(parameters) {
-                        let values: &[NodeId] = match (argument, parameter.mode) {
-                            (
-                                hir::CallArgument::Value(value),
-                                crate::ParameterMode::Positional
-                                | crate::ParameterMode::OptionalNamed,
-                            ) => std::slice::from_ref(value),
-                            (
-                                hir::CallArgument::Variadic(values),
-                                crate::ParameterMode::Variadic,
-                            ) => values,
-                            (hir::CallArgument::Default, crate::ParameterMode::OptionalNamed) => {
-                                &[]
-                            }
-                            _ => {
-                                return Err(Error::new(
-                                    path,
-                                    "external argument form differs from its parameter mode",
-                                ));
-                            }
-                        };
-                        for value in values {
-                            prior_node(*value, node_index, path)?;
-                            require_substituted_type(
-                                &program.types,
-                                region.nodes[value.index()].ty,
-                                parameter.ty,
-                                &callee.type_parameters,
-                                type_arguments,
-                                path,
-                                "external call argument",
-                            )?;
-                        }
-                    }
-                    require_substituted_type(
-                        &program.types,
-                        node.ty,
-                        *result,
+                    call.generic_signature(
+                        arguments,
+                        callee.signature,
                         &callee.type_parameters,
                         type_arguments,
-                        path,
-                        "external call result",
+                        node.ty,
                     )?;
                 }
             }
@@ -1023,6 +1052,10 @@ fn verify_hir_node(
                     &program.externals[declaration.index()].evidence_parameters,
                     &program.externals[declaration.index()].type_parameters,
                 ),
+                hir::CallTarget::Interface { interface, slot } => {
+                    let method = dispatch::method(program, *interface, *slot, path)?;
+                    (&method.evidence_parameters, &method.type_parameters)
+                }
                 hir::CallTarget::Indirect(_) | hir::CallTarget::Vtable { .. } => (&[], &[]),
             };
             if evidence.len() != requirements.len() {
@@ -1043,7 +1076,7 @@ fn verify_hir_node(
                 )?;
             }
             for plan in evidence {
-                verify_evidence(program, function, region, plan, node_index, path)?;
+                verify_evidence(program, function, plan, path)?;
             }
         }
         hir::NodeKind::If {
@@ -1155,9 +1188,7 @@ fn verify_hir_node(
 fn verify_evidence(
     program: &hir::Program,
     function: &hir::Function,
-    region: &hir::Region,
     plan: &hir::EvidencePlan,
-    node_index: usize,
     path: &str,
 ) -> Result<(), Error> {
     match plan {
@@ -1186,7 +1217,7 @@ fn verify_evidence(
                 ));
             }
             for (argument, requirement) in arguments.iter().zip(&contract.requirements) {
-                verify_evidence(program, function, region, argument, node_index, path)?;
+                verify_evidence(program, function, argument, path)?;
                 evidence::verify_goal(
                     program,
                     function,
@@ -1198,15 +1229,8 @@ fn verify_evidence(
                 )?;
             }
         }
-        hir::EvidencePlan::Dynamic { interface, value } => {
-            type_exists(&program.types, *interface, path)?;
-            prior_node(*value, node_index, path)?;
-            require_type(
-                region.nodes[value.index()].ty,
-                *interface,
-                path,
-                "dynamic evidence value",
-            )?;
+        hir::EvidencePlan::Dynamic { interface } => {
+            dispatch::interface(program, *interface, path)?;
         }
         hir::EvidencePlan::Parameter {
             index,

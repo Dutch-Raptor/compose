@@ -296,8 +296,8 @@ fn evidence_retains_bound_slots_and_nested_implementation_requirements() {
             .expressions()
             .bodies()
             .values()
-            .flat_map(|body| body.evidence().values())
-            .flatten()
+            .flat_map(|body| body.coercions().values())
+            .map(compose_types::CheckedCoercion::evidence)
             .any(|evidence| matches!(
                 &evidence.source,
                 EvidenceSource::Implementation { arguments, .. }
