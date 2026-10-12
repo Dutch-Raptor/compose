@@ -1,6 +1,7 @@
 //! Structural and type-reference verification for persistent IR.
 
 use crate::{BlockId, NodeId, SourceId, TypeId, ValueId, hir, mir};
+use std::collections::HashSet;
 use std::fmt;
 
 /// One verifier failure located within a textual IR path.
@@ -261,15 +262,23 @@ fn verify_sources(sources: &crate::source_map::SourceMap) -> Result<(), Error> {
 /// # Errors
 ///
 /// Returns the first structural invariant violation in stable traversal order.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the top-level traversal keeps invariant checks in their stable diagnostic order"
-)]
 pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
     verify_types(&program.types)?;
     verify_sources(&program.sources)?;
-    let mut generic_owners = std::collections::HashSet::new();
-    let mut class_declarations = std::collections::HashSet::new();
+    let mut generic_owners = HashSet::new();
+    verify_hir_classes(program, &mut generic_owners)?;
+    for (function_index, function) in program.functions.iter().enumerate() {
+        verify_hir_function(program, function, function_index, &mut generic_owners)?;
+    }
+    Ok(())
+}
+
+/// Verifies class layouts and records their generic identity domains.
+fn verify_hir_classes(
+    program: &hir::Program,
+    generic_owners: &mut HashSet<crate::BinderOwnerId>,
+) -> Result<(), Error> {
+    let mut declarations = HashSet::new();
     for (class_index, class) in program.classes.iter().enumerate() {
         let path = format!("hir.class[{class_index}]");
         source_exists(&program.sources, class.source, &path)?;
@@ -281,7 +290,7 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
         else {
             return Err(Error::new(&path, "class layout type is not nominal"));
         };
-        if !class_declarations.insert(*declaration) {
+        if !declarations.insert(*declaration) {
             return Err(Error::new(
                 &path,
                 "nominal declaration has more than one class layout",
@@ -293,148 +302,177 @@ pub fn verify_hir(program: &hir::Program) -> Result<(), Error> {
                 "class layout type arguments differ from its binders",
             ));
         }
-        let mut class_owner = None;
-        for (index, parameter) in class.type_parameters.iter().enumerate() {
-            match program.types.get(*parameter) {
-                Some(crate::TypeKind::Parameter {
-                    owner,
-                    index: binder_index,
-                    ..
-                }) if class_owner.get_or_insert(*owner) == owner
-                    && binder_index.index() == index => {}
-                Some(crate::TypeKind::Parameter { .. }) => {
-                    return Err(Error::new(
-                        &path,
-                        "class binder owner or index differs from its declaration position",
-                    ));
-                }
-                _ => return Err(Error::new(&path, "class binder is not a parameter type")),
-            }
-        }
-        if let Some(owner) = class_owner
-            && !generic_owners.insert(owner)
-        {
-            return Err(Error::new(
-                &path,
-                "generic binder owner is shared by multiple declarations",
-            ));
-        }
+        verify_generic_binders(
+            &program.types,
+            &class.type_parameters,
+            &path,
+            "class",
+            generic_owners,
+        )?;
         for (field_index, field) in class.fields.iter().enumerate() {
             let field_path = format!("{path}.field[{field_index}]");
             type_exists(&program.types, field.ty, &field_path)?;
             source_exists(&program.sources, field.source, &field_path)?;
         }
     }
-    for (function_index, function) in program.functions.iter().enumerate() {
-        let path = format!("hir.fn[{function_index}]");
-        type_exists(&program.types, function.result, &path)?;
-        source_exists(&program.sources, function.source, &path)?;
-        if function.entry.index() >= function.regions.len() {
-            return Err(Error::new(path, "entry region is out of range"));
+    Ok(())
+}
+
+/// Verifies one HIR function and all storage and regions it owns.
+fn verify_hir_function(
+    program: &hir::Program,
+    function: &hir::Function,
+    function_index: usize,
+    generic_owners: &mut HashSet<crate::BinderOwnerId>,
+) -> Result<(), Error> {
+    let path = format!("hir.fn[{function_index}]");
+    type_exists(&program.types, function.result, &path)?;
+    source_exists(&program.sources, function.source, &path)?;
+    if function.entry.index() >= function.regions.len() {
+        return Err(Error::new(&path, "entry region is out of range"));
+    }
+    verify_hir_parameters(program, function, &path)?;
+    for (local_index, local) in function.locals.iter().enumerate() {
+        let local_path = format!("{path}.local[{local_index}]");
+        type_exists(&program.types, local.ty, &local_path)?;
+        source_exists(&program.sources, local.source, &local_path)?;
+    }
+    verify_generic_binders(
+        &program.types,
+        &function.type_parameters,
+        &path,
+        "generic",
+        generic_owners,
+    )?;
+    verify_hir_regions(program, function, &path)
+}
+
+/// Verifies a function's parameter-to-local mapping and default regions.
+fn verify_hir_parameters(
+    program: &hir::Program,
+    function: &hir::Function,
+    path: &str,
+) -> Result<(), Error> {
+    let mut parameter_locals = vec![false; function.locals.len()];
+    for parameter in &function.parameters {
+        type_exists(&program.types, parameter.ty, path)?;
+        if parameter.local.index() >= function.locals.len() {
+            return Err(Error::new(path, "parameter local is out of range"));
         }
-        let mut parameter_locals = vec![false; function.locals.len()];
-        for parameter in &function.parameters {
-            type_exists(&program.types, parameter.ty, &path)?;
-            if parameter.local.index() >= function.locals.len() {
-                return Err(Error::new(&path, "parameter local is out of range"));
-            }
-            if std::mem::replace(&mut parameter_locals[parameter.local.index()], true) {
-                return Err(Error::new(&path, "parameter local occurs more than once"));
-            }
-            if parameter.mode != crate::ParameterMode::Variadic {
-                require_type(
-                    function.locals[parameter.local.index()].ty,
-                    parameter.ty,
-                    &path,
-                    "parameter local",
-                )?;
-            }
-            match (parameter.mode, parameter.default) {
-                (crate::ParameterMode::OptionalNamed, Some(default))
-                    if default.index() < function.regions.len() =>
-                {
-                    let region = &function.regions[default.index()];
-                    match region.terminator {
-                        hir::Terminator::Yield(value) if value.index() < region.nodes.len() => {
-                            require_type(
-                                region.nodes[value.index()].ty,
-                                parameter.ty,
-                                &path,
-                                "parameter default",
-                            )?;
-                        }
-                        hir::Terminator::Unreachable => {}
-                        _ => {
-                            return Err(Error::new(
-                                &path,
-                                "parameter default does not yield a value",
-                            ));
-                        }
-                    }
-                }
-                (crate::ParameterMode::OptionalNamed, Some(_)) => {
-                    return Err(Error::new(
-                        &path,
-                        "parameter default region is out of range",
-                    ));
-                }
-                (crate::ParameterMode::OptionalNamed, None) => {
-                    return Err(Error::new(
-                        &path,
-                        "optional parameter has no default region",
-                    ));
-                }
-                (_, Some(_)) => {
-                    return Err(Error::new(
-                        &path,
-                        "non-optional parameter has a default region",
-                    ));
-                }
-                (_, None) => {}
-            }
+        if std::mem::replace(&mut parameter_locals[parameter.local.index()], true) {
+            return Err(Error::new(path, "parameter local occurs more than once"));
         }
-        for (local_index, local) in function.locals.iter().enumerate() {
-            let local_path = format!("{path}.local[{local_index}]");
-            type_exists(&program.types, local.ty, &local_path)?;
-            source_exists(&program.sources, local.source, &local_path)?;
+        if parameter.mode != crate::ParameterMode::Variadic {
+            require_type(
+                function.locals[parameter.local.index()].ty,
+                parameter.ty,
+                path,
+                "parameter local",
+            )?;
         }
-        let mut function_owner = None;
-        for (index, parameter) in function.type_parameters.iter().enumerate() {
-            match program.types.get(*parameter) {
-                Some(crate::TypeKind::Parameter {
-                    owner,
-                    index: binder_index,
-                    ..
-                }) if function_owner.get_or_insert(*owner) == owner
-                    && binder_index.index() == index => {}
-                Some(crate::TypeKind::Parameter { .. }) => {
-                    return Err(Error::new(
-                        &path,
-                        "generic binder owner or index differs from its declaration position",
-                    ));
-                }
-                _ => return Err(Error::new(&path, "generic binder is not a parameter type")),
-            }
-        }
-        if let Some(owner) = function_owner
-            && !generic_owners.insert(owner)
+        verify_hir_default(function, parameter, path)?;
+    }
+    Ok(())
+}
+
+/// Verifies one HIR parameter's default-region contract.
+fn verify_hir_default(
+    function: &hir::Function,
+    parameter: &hir::Parameter,
+    path: &str,
+) -> Result<(), Error> {
+    match (parameter.mode, parameter.default) {
+        (crate::ParameterMode::OptionalNamed, Some(default))
+            if default.index() < function.regions.len() =>
         {
-            return Err(Error::new(
-                &path,
-                "generic binder owner is shared by multiple declarations",
-            ));
-        }
-        for (region_index, region) in function.regions.iter().enumerate() {
-            let region_path = format!("{path}.region[{region_index}]");
-            source_exists(&program.sources, region.source, &region_path)?;
-            for (node_index, node) in region.nodes.iter().enumerate() {
-                let node_path = format!("{region_path}.node[{node_index}]");
-                type_exists(&program.types, node.ty, &node_path)?;
-                source_exists(&program.sources, node.source, &node_path)?;
-                verify_hir_node(program, function, region, node, node_index, &node_path)?;
+            let region = &function.regions[default.index()];
+            match region.terminator {
+                hir::Terminator::Yield(value) if value.index() < region.nodes.len() => {
+                    require_type(
+                        region.nodes[value.index()].ty,
+                        parameter.ty,
+                        path,
+                        "parameter default",
+                    )
+                }
+                hir::Terminator::Unreachable => Ok(()),
+                _ => Err(Error::new(path, "parameter default does not yield a value")),
             }
-            verify_hir_terminator(&program.types, function, region, &region_path)?;
         }
+        (crate::ParameterMode::OptionalNamed, Some(_)) => {
+            Err(Error::new(path, "parameter default region is out of range"))
+        }
+        (crate::ParameterMode::OptionalNamed, None) => {
+            Err(Error::new(path, "optional parameter has no default region"))
+        }
+        (_, Some(_)) => Err(Error::new(
+            path,
+            "non-optional parameter has a default region",
+        )),
+        (_, None) => Ok(()),
+    }
+}
+
+/// Verifies ordered binders and reserves their declaration-owned identity domain.
+fn verify_generic_binders(
+    types: &crate::TypeTable,
+    parameters: &[TypeId],
+    path: &str,
+    subject: &str,
+    generic_owners: &mut HashSet<crate::BinderOwnerId>,
+) -> Result<(), Error> {
+    let mut declaration_owner = None;
+    for (index, parameter) in parameters.iter().enumerate() {
+        match types.get(*parameter) {
+            Some(crate::TypeKind::Parameter {
+                owner,
+                index: binder_index,
+                ..
+            }) if declaration_owner.get_or_insert(*owner) == owner
+                && binder_index.index() == index => {}
+            Some(crate::TypeKind::Parameter { .. }) => {
+                return Err(Error::new(
+                    path,
+                    format!(
+                        "{subject} binder owner or index differs from its declaration position"
+                    ),
+                ));
+            }
+            _ => {
+                return Err(Error::new(
+                    path,
+                    format!("{subject} binder is not a parameter type"),
+                ));
+            }
+        }
+    }
+    if let Some(owner) = declaration_owner
+        && !generic_owners.insert(owner)
+    {
+        return Err(Error::new(
+            path,
+            "generic binder owner is shared by multiple declarations",
+        ));
+    }
+    Ok(())
+}
+
+/// Verifies the region graph owned by one HIR function.
+fn verify_hir_regions(
+    program: &hir::Program,
+    function: &hir::Function,
+    path: &str,
+) -> Result<(), Error> {
+    for (region_index, region) in function.regions.iter().enumerate() {
+        let region_path = format!("{path}.region[{region_index}]");
+        source_exists(&program.sources, region.source, &region_path)?;
+        for (node_index, node) in region.nodes.iter().enumerate() {
+            let node_path = format!("{region_path}.node[{node_index}]");
+            type_exists(&program.types, node.ty, &node_path)?;
+            source_exists(&program.sources, node.source, &node_path)?;
+            verify_hir_node(program, function, region, node, node_index, &node_path)?;
+        }
+        verify_hir_terminator(&program.types, function, region, &region_path)?;
     }
     Ok(())
 }
@@ -1042,114 +1080,161 @@ fn verify_hir_terminator(
 /// # Errors
 ///
 /// Returns the first structural invariant violation in stable traversal order.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the top-level traversal keeps invariant checks in their stable diagnostic order"
-)]
 pub fn verify_mir(program: &mir::Program) -> Result<(), Error> {
     verify_types(&program.types)?;
     verify_sources(&program.sources)?;
     for (function_index, function) in program.functions.iter().enumerate() {
-        let path = format!("mir.fn[{function_index}]");
-        let total_values = function
-            .blocks
-            .iter()
-            .map(|block| block.operations.len())
-            .sum::<usize>();
-        type_exists(&program.types, function.result, &path)?;
-        source_exists(&program.sources, function.source, &path)?;
-        if function.entry.index() >= function.blocks.len() {
-            return Err(Error::new(&path, "entry block is out of range"));
+        verify_mir_function(program, function, function_index)?;
+    }
+    verify_mir_vtables(program)
+}
+
+/// Verifies one MIR function and all storage and blocks it owns.
+fn verify_mir_function(
+    program: &mir::Program,
+    function: &mir::Function,
+    function_index: usize,
+) -> Result<(), Error> {
+    let path = format!("mir.fn[{function_index}]");
+    let total_values = function
+        .blocks
+        .iter()
+        .map(|block| block.operations.len())
+        .sum::<usize>();
+    type_exists(&program.types, function.result, &path)?;
+    source_exists(&program.sources, function.source, &path)?;
+    if function.entry.index() >= function.blocks.len() {
+        return Err(Error::new(&path, "entry block is out of range"));
+    }
+    verify_mir_parameters(program, function, &path)?;
+    verify_mir_places(program, function, total_values, &path)?;
+    verify_mir_blocks(program, function, total_values, &path)
+}
+
+/// Verifies a function's parameter-to-place mapping and default functions.
+fn verify_mir_parameters(
+    program: &mir::Program,
+    function: &mir::Function,
+    path: &str,
+) -> Result<(), Error> {
+    let mut parameter_places = vec![false; function.places.len()];
+    for parameter in &function.parameters {
+        type_exists(&program.types, parameter.ty, path)?;
+        if parameter.place.index() >= function.places.len() {
+            return Err(Error::new(path, "parameter place is out of range"));
         }
-        let mut parameter_places = vec![false; function.places.len()];
-        for parameter in &function.parameters {
-            type_exists(&program.types, parameter.ty, &path)?;
-            if parameter.place.index() >= function.places.len() {
-                return Err(Error::new(&path, "parameter place is out of range"));
-            }
-            if std::mem::replace(&mut parameter_places[parameter.place.index()], true) {
-                return Err(Error::new(&path, "parameter place occurs more than once"));
-            }
-            if !matches!(
-                function.places[parameter.place.index()].kind,
-                mir::PlaceKind::Local
-            ) {
-                return Err(Error::new(&path, "parameter does not name local storage"));
-            }
-            if parameter.mode != crate::ParameterMode::Variadic {
-                require_type(
-                    function.places[parameter.place.index()].ty,
-                    parameter.ty,
-                    &path,
-                    "parameter place",
-                )?;
-            }
-            match (parameter.mode, parameter.default) {
-                (crate::ParameterMode::OptionalNamed, Some(default)) => {
-                    let Some(default) = program.functions.get(default.index()) else {
-                        return Err(Error::new(
-                            &path,
-                            "parameter default function is out of range",
-                        ));
-                    };
-                    require_type(default.result, parameter.ty, &path, "parameter default")?;
-                }
-                (crate::ParameterMode::OptionalNamed, None) => {
-                    return Err(Error::new(
-                        &path,
-                        "optional parameter has no default function",
-                    ));
-                }
-                (_, Some(_)) => {
-                    return Err(Error::new(
-                        &path,
-                        "non-optional parameter has a default function",
-                    ));
-                }
-                (_, None) => {}
-            }
+        if std::mem::replace(&mut parameter_places[parameter.place.index()], true) {
+            return Err(Error::new(path, "parameter place occurs more than once"));
         }
-        for (place_index, place) in function.places.iter().enumerate() {
-            let place_path = format!("{path}.place[{place_index}]");
-            type_exists(&program.types, place.ty, &place_path)?;
-            if let mir::PlaceKind::Field { receiver, .. } = place.kind
-                && receiver.index() >= total_values
-            {
-                return Err(Error::new(place_path, "field receiver is out of range"));
-            }
+        if !matches!(
+            function.places[parameter.place.index()].kind,
+            mir::PlaceKind::Local
+        ) {
+            return Err(Error::new(path, "parameter does not name local storage"));
         }
-        let mut value_index = 0;
-        let mut value_types = Vec::with_capacity(total_values);
-        for (block_index, block) in function.blocks.iter().enumerate() {
-            let block_path = format!("{path}.block[{block_index}]");
-            let block_start = value_index;
-            source_exists(&program.sources, block.source, &block_path)?;
-            for operation in &block.operations {
-                type_exists(&program.types, operation.ty, &block_path)?;
-                source_exists(&program.sources, operation.source, &block_path)?;
-                verify_mir_operation(
-                    program,
-                    function,
-                    operation,
-                    &value_types,
-                    block_start,
-                    value_index,
-                    &block_path,
-                )?;
-                value_types.push(operation.ty);
-                value_index += 1;
-            }
-            verify_mir_terminator(
+        if parameter.mode != crate::ParameterMode::Variadic {
+            require_type(
+                function.places[parameter.place.index()].ty,
+                parameter.ty,
+                path,
+                "parameter place",
+            )?;
+        }
+        verify_mir_default(program, parameter, path)?;
+    }
+    Ok(())
+}
+
+/// Verifies one MIR parameter's default-function contract.
+fn verify_mir_default(
+    program: &mir::Program,
+    parameter: &mir::Parameter,
+    path: &str,
+) -> Result<(), Error> {
+    match (parameter.mode, parameter.default) {
+        (crate::ParameterMode::OptionalNamed, Some(default)) => {
+            let Some(default) = program.functions.get(default.index()) else {
+                return Err(Error::new(
+                    path,
+                    "parameter default function is out of range",
+                ));
+            };
+            require_type(default.result, parameter.ty, path, "parameter default")
+        }
+        (crate::ParameterMode::OptionalNamed, None) => Err(Error::new(
+            path,
+            "optional parameter has no default function",
+        )),
+        (_, Some(_)) => Err(Error::new(
+            path,
+            "non-optional parameter has a default function",
+        )),
+        (_, None) => Ok(()),
+    }
+}
+
+/// Verifies the addressable storage declared by one MIR function.
+fn verify_mir_places(
+    program: &mir::Program,
+    function: &mir::Function,
+    total_values: usize,
+    path: &str,
+) -> Result<(), Error> {
+    for (place_index, place) in function.places.iter().enumerate() {
+        let place_path = format!("{path}.place[{place_index}]");
+        type_exists(&program.types, place.ty, &place_path)?;
+        if let mir::PlaceKind::Field { receiver, .. } = place.kind
+            && receiver.index() >= total_values
+        {
+            return Err(Error::new(place_path, "field receiver is out of range"));
+        }
+    }
+    Ok(())
+}
+
+/// Verifies the ordered block and value graph owned by one MIR function.
+fn verify_mir_blocks(
+    program: &mir::Program,
+    function: &mir::Function,
+    total_values: usize,
+    path: &str,
+) -> Result<(), Error> {
+    let mut value_index = 0;
+    let mut value_types = Vec::with_capacity(total_values);
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        let block_path = format!("{path}.block[{block_index}]");
+        let block_start = value_index;
+        source_exists(&program.sources, block.source, &block_path)?;
+        for operation in &block.operations {
+            type_exists(&program.types, operation.ty, &block_path)?;
+            source_exists(&program.sources, operation.source, &block_path)?;
+            verify_mir_operation(
+                program,
                 function,
-                &block.terminator,
-                &program.types,
+                operation,
                 &value_types,
                 block_start,
                 value_index,
                 &block_path,
             )?;
+            value_types.push(operation.ty);
+            value_index += 1;
         }
+        verify_mir_terminator(
+            function,
+            &block.terminator,
+            &program.types,
+            &value_types,
+            block_start,
+            value_index,
+            &block_path,
+        )?;
     }
+    Ok(())
+}
+
+/// Verifies program-wide virtual method tables.
+fn verify_mir_vtables(program: &mir::Program) -> Result<(), Error> {
     for (index, table) in program.vtables.iter().enumerate() {
         let path = format!("mir.vtable[{index}]");
         type_exists(&program.types, table.interface, &path)?;
