@@ -20,6 +20,11 @@ use std::sync::LazyLock;
 
 type DeclarationResult<T> = Result<T, Vec<DeclarationError>>;
 
+compose_utils::define_dense_id! {
+    /// Position of a requirement in a method's declared bound list.
+    struct MethodBoundIndex;
+}
+
 fn invalid(interface: &T, message: impl Into<String>) -> Vec<DeclarationError> {
     vec![DeclarationError {
         export: interface.to_string(),
@@ -210,7 +215,7 @@ fn bind_implementation_target(
     identity: &TypeName,
     target: &T,
     substitutions: &mut BTreeMap<TypeParameterId, T>,
-) -> Option<usize> {
+) -> Option<MethodBoundIndex> {
     method
         .signature
         .bounds
@@ -222,7 +227,7 @@ fn bind_implementation_target(
             };
             (name == identity).then(|| {
                 substitutions.insert(*parameter, target.clone());
-                index
+                MethodBoundIndex::from_index(index)
             })
         })
 }
@@ -263,7 +268,7 @@ fn validate_adapter_signature(
     actual: &CallableSignature,
     implementation: &InterfaceImplementation,
     substitutions: &BTreeMap<TypeParameterId, T>,
-    own_bound: Option<usize>,
+    own_bound: Option<MethodBoundIndex>,
 ) -> DeclarationResult<()> {
     let substitute = |ty: &T| compose_typeinfo::coherence::substitute(ty, substitutions);
     let expected_type = T::Fn(
@@ -291,7 +296,7 @@ fn validate_adapter_signature(
         .bounds
         .iter()
         .enumerate()
-        .filter(|(index, _)| Some(*index) != own_bound)
+        .filter(|(index, _)| Some(MethodBoundIndex::from_index(*index)) != own_bound)
         .map(|(_, (target, interface, mode))| (substitute(target), substitute(interface), *mode))
         .collect();
     expected_bounds.extend(implementation.bounds.clone());
