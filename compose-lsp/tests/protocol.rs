@@ -1,4 +1,9 @@
-#![allow(clippy::panic)] // Unexpected wire messages should fail these protocol tests.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "short fixture offsets and closed wire messages fail immediately when setup is invalid"
+)]
 
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use serde_json::{Value, json};
@@ -14,19 +19,19 @@ struct Client {
 
 impl Client {
     fn new() -> Self {
-        Self::with_workspace(Value::Null)
+        Self::with_workspace(&Value::Null)
     }
 
-    fn with_workspace(workspace_folders: Value) -> Self {
+    fn with_workspace(workspace_folders: &Value) -> Self {
         Self::with_capabilities(workspace_folders, true)
     }
 
-    fn with_capabilities(workspace_folders: Value, versioned_edits: bool) -> Self {
+    fn with_capabilities(workspace_folders: &Value, versioned_edits: bool) -> Self {
         Self::with_rename_capabilities(workspace_folders, versioned_edits, true)
     }
 
     fn with_rename_capabilities(
-        workspace_folders: Value,
+        workspace_folders: &Value,
         versioned_edits: bool,
         resource_renames: bool,
     ) -> Self {
@@ -472,7 +477,7 @@ fn module_resource_rename_rejects_collisions_and_missing_client_support() {
     assert!(error.message.contains("already exists"));
     client.close();
     for (versioned, resources) in [(false, true), (true, false)] {
-        let mut client = Client::with_rename_capabilities(Value::Null, versioned, resources);
+        let mut client = Client::with_rename_capabilities(&Value::Null, versioned, resources);
         client.open(&root_uri, root);
         let mut params = at(&root_uri, 0, 5);
         params["newName"] = json!("renamed");
@@ -642,7 +647,7 @@ fn resource_rename_notifications_preserve_unsaved_module_buffers() {
 #[test]
 fn rename_uses_utf16_ranges_and_current_versions_with_both_edit_formats() {
     for versioned in [false, true] {
-        let mut client = Client::with_capabilities(Value::Null, versioned);
+        let mut client = Client::with_capabilities(&Value::Null, versioned);
         let text = "fn main() {\r\n// 😀\r\nlet café = 1; { let café = 2; café; }; café;\r\n}";
         client.open(URI, "fn main() { let old = 1; }");
         client.notify(
@@ -702,6 +707,10 @@ fn rename_uses_utf16_ranges_and_current_versions_with_both_edit_formats() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one end-to-end scenario keeps linked rename state and assertions visible together"
+)]
 fn rename_linked_symbols_preserves_explicit_aliases_and_edits_closed_modules() {
     let directory = std::env::temp_dir().join(format!(
         "compose-lsp-rename-{}-{}",
@@ -900,7 +909,8 @@ fn package_modules_use_linked_analysis_and_unsaved_imports() {
     };
     let root_uri = uri(&directory.join("main.cmps"));
     let child_uri = uri(&directory.join("child.cmps"));
-    let mut client = Client::with_workspace(json!([{ "uri": uri(&directory), "name": "modules" }]));
+    let mut client =
+        Client::with_workspace(&json!([{ "uri": uri(&directory), "name": "modules" }]));
     assert_eq!(client.open(&root_uri, root_text)["diagnostics"], json!([]));
     let offset = root_text.rfind("value()").unwrap() as u32;
     let definition = client.request("textDocument/definition", at(&root_uri, 0, offset));

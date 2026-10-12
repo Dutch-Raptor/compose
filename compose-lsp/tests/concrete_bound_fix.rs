@@ -1,3 +1,9 @@
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "wire-protocol fixtures fail immediately when their closed setup assumptions break"
+)]
+
 use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
 use std::time::Duration;
