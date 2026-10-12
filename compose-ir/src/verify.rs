@@ -1183,13 +1183,13 @@ fn verify_mir_blocks(
     total_values: usize,
     path: &str,
 ) -> Result<(), Error> {
-    let mut value_index = 0;
     let mut value_types = Vec::with_capacity(total_values);
     for (block_index, block) in function.blocks.iter().enumerate() {
         let block_path = format!("{path}.block[{block_index}]");
-        let block_start = value_index;
+        let block_start = ValueId::from_index(value_types.len());
         source_exists(&program.sources, block.source, &block_path)?;
         for operation in &block.operations {
+            let current = ValueId::from_index(value_types.len());
             type_exists(&program.types, operation.ty, &block_path)?;
             source_exists(&program.sources, operation.source, &block_path)?;
             verify_mir_operation(
@@ -1198,11 +1198,10 @@ fn verify_mir_blocks(
                 operation,
                 &value_types,
                 block_start,
-                value_index,
+                current,
                 &block_path,
             )?;
             value_types.push(operation.ty);
-            value_index += 1;
         }
         verify_mir_terminator(
             function,
@@ -1210,7 +1209,7 @@ fn verify_mir_blocks(
             &program.types,
             &value_types,
             block_start,
-            value_index,
+            ValueId::from_index(value_types.len()),
             &block_path,
         )?;
     }
@@ -1237,11 +1236,11 @@ fn verify_mir_vtables(program: &mir::Program) -> Result<(), Error> {
 
 fn prior_value(
     value: ValueId,
-    block_start: usize,
-    current: usize,
+    block_start: ValueId,
+    current: ValueId,
     path: &str,
 ) -> Result<(), Error> {
-    if (block_start..current).contains(&value.index()) {
+    if (block_start.index()..current.index()).contains(&value.index()) {
         Ok(())
     } else {
         Err(Error::new(
@@ -1255,8 +1254,8 @@ fn prior_value(
 struct MirCallVerifier<'a> {
     types: &'a crate::TypeTable,
     value_types: &'a [TypeId],
-    block_start: usize,
-    current: usize,
+    block_start: ValueId,
+    current: ValueId,
     path: &'a str,
 }
 
@@ -1330,8 +1329,8 @@ impl MirCallVerifier<'_> {
 
 fn verify_untyped_mir_argument(
     argument: &mir::CallArgument,
-    block_start: usize,
-    current: usize,
+    block_start: ValueId,
+    current: ValueId,
     path: &str,
 ) -> Result<(), Error> {
     match argument {
@@ -1355,8 +1354,8 @@ fn verify_mir_operation(
     function: &mir::Function,
     operation: &mir::Operation,
     value_types: &[TypeId],
-    block_start: usize,
-    current: usize,
+    block_start: ValueId,
+    current: ValueId,
     path: &str,
 ) -> Result<(), Error> {
     let call = MirCallVerifier {
@@ -1597,8 +1596,8 @@ fn verify_mir_terminator(
     terminator: &mir::Terminator,
     types: &crate::TypeTable,
     value_types: &[TypeId],
-    block_start: usize,
-    value_count: usize,
+    block_start: ValueId,
+    current: ValueId,
     path: &str,
 ) -> Result<(), Error> {
     let block = |block: BlockId| {
@@ -1615,7 +1614,7 @@ fn verify_mir_terminator(
             then_block,
             else_block,
         } => {
-            prior_value(*condition, block_start, value_count, path)?;
+            prior_value(*condition, block_start, current, path)?;
             require_kind(
                 types,
                 value_types[condition.index()],
@@ -1627,7 +1626,7 @@ fn verify_mir_terminator(
             block(*else_block)
         }
         mir::Terminator::Return(Some(value)) => {
-            prior_value(*value, block_start, value_count, path)?;
+            prior_value(*value, block_start, current, path)?;
             require_type(
                 value_types[value.index()],
                 function.result,
