@@ -963,11 +963,12 @@ impl Checker<'_> {
         let mut result = Vec::new();
         for bound in bounds {
             let subject = self.annotation_with_self(bound.subject(), generics, self_ty);
-            for (interface, concrete) in bound.requirements() {
+            for requirement in bound.requirements() {
+                let interface = requirement.interface;
                 match self.annotation_with_self(interface, generics, self_ty) {
                     DeclaredType::App(name, args) if self.interfaces.contains(&name) => {
                         let applied = DeclaredType::App(name, args);
-                        if !concrete {
+                        if !requirement.is_concrete {
                             self.ordinary_bound_sites.push((
                                 subject.clone(),
                                 applied.clone(),
@@ -977,7 +978,7 @@ impl Checker<'_> {
                         result.push((
                             subject.clone(),
                             applied,
-                            if concrete {
+                            if requirement.is_concrete {
                                 compose_typeinfo::EvidenceMode::Concrete
                             } else {
                                 compose_typeinfo::EvidenceMode::Dynamic

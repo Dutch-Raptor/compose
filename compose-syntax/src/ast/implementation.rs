@@ -81,16 +81,24 @@ impl<'a> Bounds<'a> {
 }
 
 node! { struct Bound }
+
+/// One applied interface required by a `where` bound.
+#[derive(Debug, Clone, Copy)]
+pub struct BoundRequirement<'a> {
+    pub interface: Type<'a>,
+    pub is_concrete: bool,
+}
+
 impl<'a> Bound<'a> {
     pub fn subject(self) -> Type<'a> {
         self.0.cast_first()
     }
     pub fn interfaces(self) -> impl Iterator<Item = Type<'a>> {
-        self.requirements().map(|(ty, _)| ty)
+        self.requirements().map(|requirement| requirement.interface)
     }
 
     /// Each qualifier belongs to the following applied interface, not the subject.
-    pub fn requirements(self) -> impl Iterator<Item = (Type<'a>, bool)> {
+    pub fn requirements(self) -> impl Iterator<Item = BoundRequirement<'a>> {
         let mut subject = true;
         let mut concrete = false;
         self.0.children().filter_map(move |node| {
@@ -102,7 +110,10 @@ impl<'a> Bound<'a> {
                 subject = false;
                 return None;
             }
-            Some((ty, std::mem::take(&mut concrete)))
+            Some(BoundRequirement {
+                interface: ty,
+                is_concrete: std::mem::take(&mut concrete),
+            })
         })
     }
 }
@@ -138,13 +149,19 @@ mod tests {
         assert_eq!(interface.type_args().unwrap().items().count(), 1);
         let requirements: Vec<_> = interface.bounds()[0].requirements().collect();
         assert_eq!(requirements.len(), 2);
-        assert!(!requirements[0].1);
-        assert!(requirements[1].1);
-        assert_eq!(requirements[1].0.ident().as_str(), "From");
+        assert!(!requirements[0].is_concrete);
+        assert!(requirements[1].is_concrete);
+        assert_eq!(requirements[1].interface.ident().as_str(), "From");
         let methods: Vec<_> = interface.methods().collect();
         assert!(!methods[0].is_concrete());
         assert!(methods[1].is_concrete());
-        assert!(methods[2].bounds()[0].requirements().next().unwrap().1);
+        assert!(
+            methods[2].bounds()[0]
+                .requirements()
+                .next()
+                .unwrap()
+                .is_concrete
+        );
         assert!(
             code.implementations()
                 .next()
