@@ -2,7 +2,7 @@
 //! copies of declarations; aliases never create new nominal/callable identities.
 use crate::scope::ScopeSource;
 use crate::symbol::{SymbolKind, SymbolOrigin};
-use crate::{NameResolver, ProgramResolution, ResolutionResult, Symbol, SymbolUsage};
+use crate::{NameResolver, ProgramResolution, ResolutionResult, Symbol};
 use compose_project::{ModuleGraph, ModuleId, ProjectDiagnostic};
 use compose_syntax::ast::{
     AstNode, ClassDecl, FnItem, ImportPath, InterfaceDecl, ModuleDecl, UseDecl,
@@ -177,21 +177,23 @@ impl ProgramResolution {
 }
 
 impl NameResolver<'_, '_> {
+    /// Returns linked-program state after program preparation has installed it.
     const fn program_resolution(&self) -> &ProgramResolution {
-        self.program
-            .as_ref()
+        self.modules
+            .program()
             .expect("operation requires linked program resolution")
     }
 
+    /// Returns mutable linked-program state after program preparation has installed it.
     const fn program_resolution_mut(&mut self) -> &mut ProgramResolution {
-        self.program
-            .as_mut()
+        self.modules
+            .program_mut()
             .expect("operation requires linked program resolution")
     }
 
+    /// Returns the project module paired with the active resolver module.
     const fn current_graph_module(&self) -> ModuleId {
-        self.graph_module
-            .expect("operation requires a current project module")
+        self.modules.graph()
     }
 
     pub(crate) fn bind_linked_ident(
@@ -200,18 +202,16 @@ impl NameResolver<'_, '_> {
         symbol: crate::SymbolId,
     ) {
         if matches!(
-            self.frames.current().source(),
+            self.scopes.current().source(),
             ScopeSource::ModuleRoot { .. }
-        ) && self.program.as_ref().is_some_and(|program| {
-            self.graph_module.is_some_and(|module| {
-                program.index.modules[module.index()]
-                    .ambiguous
-                    .contains(name.as_str())
-            })
+        ) && self.modules.program().is_some_and(|program| {
+            program.index.modules[self.modules.graph().index()]
+                .ambiguous
+                .contains(name.as_str())
         }) {
             return;
         }
-        self.frames.bind_lexical(name.get().clone(), symbol);
+        self.scopes.bind_lexical(name.get().clone(), symbol);
     }
     /// Resolve one declared tree against pre-collected declaration identities.
     /// All graph sources must already be indexed in the resolver's `ExprIdTable`.
@@ -231,7 +231,7 @@ impl NameResolver<'_, '_> {
         let symbols = self.declare_program_symbols(graph, &index, &resolver_modules);
         let alias_symbols = self.declare_alias_symbols(&index, &symbols, &resolver_modules);
         self.link_alias_chains(&index, &alias_symbols);
-        self.program = Some(ProgramResolution {
+        self.modules.set_program(ProgramResolution {
             index,
             symbols,
             alias_symbols,
@@ -241,17 +241,7 @@ impl NameResolver<'_, '_> {
         for (module_id, module) in graph.modules() {
             self.resolve_program_module(module_id, module);
         }
-        ResolutionResult {
-            program: self.program.clone(),
-            modules: self.modules.clone(),
-            symbol_table: self.symbol_table.clone(),
-            sink: self.sink.clone(),
-            usages: self.symbol_usage.clone(),
-            unresolved_symbols: self.unresolved_symbols.clone(),
-            scopes: self.frames.to_scopes(),
-            expr_to_symbol: self.expr_to_symbol.clone(),
-            lambda_captures: self.lambda_captures.clone(),
-        }
+        self.result()
     }
 
     fn prepare_program_modules(
@@ -262,20 +252,13 @@ impl NameResolver<'_, '_> {
         fxhash::FxHashMap<crate::module::ModuleId, ModuleId>,
         fxhash::FxHashMap<ModuleId, crate::module::ModuleId>,
     ) {
-        self.modules
-            .iter_mut()
-            .find(|module| module.id == self.current_module)
-            .expect("standalone root module should exist")
-            .name = "root".into();
+        self.modules.rename_current("root".into());
         for module in index.modules.iter().skip(1) {
-            self.modules.push(crate::module::Module {
-                name: module.path.clone().into(),
-                id: self.module_ids.allocate(),
-            });
+            self.modules.push(module.path.clone().into());
         }
         let graph_modules: fxhash::FxHashMap<_, _> = graph
             .modules()
-            .zip(self.modules.iter().skip(1))
+            .zip(self.modules.entries().iter().skip(1))
             .map(|((graph_id, _), module)| (module.id, graph_id))
             .collect();
         let resolver_modules = graph_modules
@@ -293,7 +276,7 @@ impl NameResolver<'_, '_> {
     ) -> BTreeMap<DeclarationId, crate::SymbolId> {
         let mut symbols = BTreeMap::new();
         for (declaration_id, declaration) in index.declarations.iter() {
-            let id = self.symbol_ids.allocate();
+            let id = self.symbols.allocate();
             let origin = if declaration_id == index.root_declaration() {
                 SymbolOrigin::Implicit
             } else {
@@ -316,10 +299,10 @@ impl NameResolver<'_, '_> {
                     symbol.definition_location = Some((source.id(), 0..0));
                 }
             }
-            self.symbol_table.insert(symbol);
+            self.symbols.insert(symbol);
             if declaration_id != index.root_declaration() {
-                self.expr_to_symbol
-                    .insert(self.expr_id(declaration.name_span), id);
+                self.symbols
+                    .bind_expression(self.expr_id(declaration.name_span), id);
             }
             symbols.insert(declaration_id, id);
         }
@@ -336,7 +319,7 @@ impl NameResolver<'_, '_> {
         for module in &index.modules {
             for (name, binding) in &module.bindings {
                 if binding.explicit_alias {
-                    let id = self.symbol_ids.allocate();
+                    let id = self.symbols.allocate();
                     let target = symbols[&binding.declaration];
                     let mut alias = Symbol::new(
                         name.clone().into(),
@@ -347,7 +330,7 @@ impl NameResolver<'_, '_> {
                     alias
                         .with_kind(self.symbol(target).symbol_kind)
                         .alias_of(target);
-                    self.symbol_table.insert(alias);
+                    self.symbols.insert(alias);
                     alias_symbols.insert(binding.span, id);
                 }
             }
@@ -370,7 +353,7 @@ impl NameResolver<'_, '_> {
                     .target_binding
                     .and_then(|span| alias_symbols.get(&span))
                 {
-                    self.symbol_table
+                    self.symbols
                         .get_mut(alias_symbols[&binding.span])
                         .expect("explicit alias symbol should be declared")
                         .alias_of(*target);
@@ -384,16 +367,14 @@ impl NameResolver<'_, '_> {
         module_id: ModuleId,
         module: &compose_project::ModuleNode,
     ) {
-        self.graph_module = Some(module_id);
-        self.current_module = self
-            .program
-            .as_ref()
+        let resolver_module = self
+            .modules
+            .program()
             .and_then(|program| program.resolver_module(module_id))
             .expect("linked graph module should have a resolver module");
-        self.frames.enter_frame(
-            self.scope_ids.allocate(),
-            ScopeSource::module(self.current_module_id()),
-        );
+        self.modules.select_linked(module_id, resolver_module);
+        self.scopes
+            .enter_frame(ScopeSource::module(self.modules.current()));
         let body = module.body_node();
         let imports: Vec<_> = body.children().filter_map(SyntaxNode::cast).collect();
         self.resolve_code(
@@ -404,7 +385,7 @@ impl NameResolver<'_, '_> {
             body.children().filter_map(SyntaxNode::cast).collect(),
             &imports,
         );
-        self.frames.exit_frame();
+        self.scopes.exit_frame();
     }
 
     fn source_path(&self, components: &[&str]) -> Result<DeclarationId, PathError> {
@@ -417,7 +398,7 @@ impl NameResolver<'_, '_> {
             && let Some(symbol) = self.get(head)
         {
             let declaration = program
-                .declaration_for_symbol(self.symbol_table.canonical(symbol))
+                .declaration_for_symbol(self.symbols.canonical(symbol))
                 .ok_or_else(|| PathError::NotModule {
                     name: (*head).into(),
                 })?;
@@ -450,7 +431,7 @@ impl NameResolver<'_, '_> {
     }
 
     pub(crate) fn resolve_imports(&mut self, imports: &[UseDecl<'_>]) {
-        if self.program.is_none() {
+        if self.modules.program().is_none() {
             return;
         }
         let mut pending: Vec<_> = imports.iter().flat_map(|import| import.paths()).collect();
@@ -471,7 +452,7 @@ impl NameResolver<'_, '_> {
                             .or_else(|| path.components.last())
                             .expect("nonempty import leaf");
                         if matches!(
-                            self.frames.current().source(),
+                            self.scopes.current().source(),
                             ScopeSource::ModuleRoot { .. }
                         ) && self.program_resolution().index.modules
                             [self.current_graph_module().index()]
@@ -480,9 +461,8 @@ impl NameResolver<'_, '_> {
                         {
                             continue;
                         }
-                        if self.frames.current().get(name).is_some_and(|existing| {
-                            self.symbol_table.canonical(existing)
-                                != self.symbol_table.canonical(target)
+                        if self.scopes.current().get(name).is_some_and(|existing| {
+                            self.symbols.canonical(existing) != self.symbols.canonical(target)
                         }) {
                             self.sink.error(compose_library::SourceDiagnostic::error(
                                 *span,
@@ -494,11 +474,7 @@ impl NameResolver<'_, '_> {
                         for (position, (_, source_span)) in path.components.iter().enumerate() {
                             if let Ok(symbol) = self.source_symbol(&components[..=position]) {
                                 let expr_id = self.expr_id(*source_span);
-                                self.expr_to_symbol.insert(expr_id, symbol);
-                                self.symbol_usage.push(SymbolUsage {
-                                    symbol_id: symbol,
-                                    expr_id,
-                                });
+                                self.symbols.record_usage(expr_id, symbol);
                             }
                         }
                         let symbol = if path.alias.is_some() {
@@ -506,17 +482,17 @@ impl NameResolver<'_, '_> {
                             {
                                 *symbol
                             } else {
-                                let id = self.symbol_ids.allocate();
+                                let id = self.symbols.allocate();
                                 let mut alias = Symbol::new(
                                     name.clone(),
                                     id,
-                                    self.current_module_id(),
+                                    self.modules.current(),
                                     SymbolOrigin::Import(self.expr_id(*span)),
                                 );
                                 alias
                                     .with_kind(self.symbol(target).symbol_kind)
                                     .alias_of(target);
-                                self.symbol_table.insert(alias);
+                                self.symbols.insert(alias);
                                 self.program_resolution_mut()
                                     .alias_symbols
                                     .insert(*span, id);
@@ -525,8 +501,8 @@ impl NameResolver<'_, '_> {
                         } else {
                             target
                         };
-                        self.frames.bind_lexical(name.clone(), symbol);
-                        self.expr_to_symbol.insert(self.expr_id(*span), symbol);
+                        self.scopes.bind_lexical(name.clone(), symbol);
+                        self.symbols.bind_expression(self.expr_id(*span), symbol);
                     }
                     Err(PathError::Missing { .. }) => deferred.push(path),
                     Err(error) => self.sink.error(compose_library::SourceDiagnostic::error(
@@ -556,11 +532,7 @@ impl NameResolver<'_, '_> {
         for (position, name) in names.iter().enumerate().take(names.len().saturating_sub(1)) {
             if let Ok(symbol) = self.source_symbol(&components[..=position]) {
                 let expr_id = self.expr_id(name.span());
-                self.expr_to_symbol.insert(expr_id, symbol);
-                self.symbol_usage.push(SymbolUsage {
-                    symbol_id: symbol,
-                    expr_id,
-                });
+                self.symbols.record_usage(expr_id, symbol);
             }
         }
         match self.source_path(&components) {
@@ -570,11 +542,7 @@ impl NameResolver<'_, '_> {
                     .unwrap_or_else(|_| self.program_resolution().symbol(declaration));
                 let name = names.last().expect("nonempty type path");
                 let expr_id = self.expr_id(name.span());
-                self.expr_to_symbol.insert(expr_id, symbol);
-                self.symbol_usage.push(SymbolUsage {
-                    symbol_id: symbol,
-                    expr_id,
-                });
+                self.symbols.record_usage(expr_id, symbol);
                 if self.symbol(symbol).symbol_kind != SymbolKind::Type {
                     self.sink.error(compose_library::SourceDiagnostic::error(
                         name.span(),
@@ -590,11 +558,14 @@ impl NameResolver<'_, '_> {
     }
 
     pub(crate) fn resolve_module_member(&mut self, path: compose_syntax::ast::PathAccess<'_>) {
-        let Some(program) = &self.program else { return };
-        let Some(target) = self.expr_to_symbol.get(&self.expr_id(path.target().span())) else {
+        let target_expression = self.expr_id(path.target().span());
+        let Some(target) = self.symbols.expression(target_expression) else {
             return;
         };
-        let target = self.symbol_table.canonical(*target);
+        let target = self.symbols.canonical(target);
+        let Some(program) = self.modules.program() else {
+            return;
+        };
         let Some(declaration) = program.declaration_for_symbol(target) else {
             return;
         };
@@ -610,14 +581,10 @@ impl NameResolver<'_, '_> {
                 let symbol = program
                     .binding_symbol(owner, path.member().as_str())
                     .unwrap_or_else(|| program.symbol(declaration));
-                self.expr_to_symbol
-                    .insert(self.expr_id(path.span()), symbol);
+                self.symbols
+                    .bind_expression(self.expr_id(path.span()), symbol);
                 let expr_id = self.expr_id(path.member().span());
-                self.expr_to_symbol.insert(expr_id, symbol);
-                self.symbol_usage.push(SymbolUsage {
-                    symbol_id: symbol,
-                    expr_id,
-                });
+                self.symbols.record_usage(expr_id, symbol);
             }
             Err(error) => self.sink.error(compose_library::SourceDiagnostic::error(
                 path.member().span(),
@@ -630,7 +597,7 @@ impl NameResolver<'_, '_> {
         let compose_syntax::ast::Expr::Ident(name) = target else {
             return false;
         };
-        if !matches!(name.as_str(), "root" | "self" | "super") || self.program.is_none() {
+        if !matches!(name.as_str(), "root" | "self" | "super") || self.modules.program().is_none() {
             return false;
         }
         match self
@@ -641,11 +608,7 @@ impl NameResolver<'_, '_> {
             Ok(declaration) => {
                 let symbol = self.program_resolution().symbol(declaration);
                 let expr_id = self.expr_id(name.span());
-                self.expr_to_symbol.insert(expr_id, symbol);
-                self.symbol_usage.push(SymbolUsage {
-                    symbol_id: symbol,
-                    expr_id,
-                });
+                self.symbols.record_usage(expr_id, symbol);
             }
             Err(error) => self.sink.error(compose_library::SourceDiagnostic::error(
                 name.span(),

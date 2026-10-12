@@ -5,10 +5,11 @@
 //! not depend on its bookkeeping.
 
 pub mod program;
+mod state;
 
 use crate::expr_id::{ExprId, ExprIdTable};
 use crate::module::{Module, ModuleId};
-use crate::scope::{Frames, Scope, ScopeId, ScopeSource};
+use crate::scope::{Scope, ScopeSource};
 use crate::symbol::{Symbol, SymbolUsage};
 use crate::symbol::{SymbolKind, SymbolOrigin, SymbolTable, UnresolvedSymbol};
 use compose_library::sink::Sink;
@@ -21,11 +22,12 @@ use compose_syntax::ast::{
 };
 use compose_syntax::{Label, Span};
 use compose_typeinfo::SymbolId;
-use compose_utils::id::IdAllocator;
 use compose_utils::{defer, trace_fn, trace_log};
 use ecow::eco_format;
-use fxhash::{FxHashMap, FxHashSet};
+use fxhash::FxHashMap;
 use std::ops::DerefMut;
+
+use state::{Captures, Modules, Scopes, Symbols};
 
 /// Partial or complete output of name resolution.
 ///
@@ -67,61 +69,22 @@ pub struct ProgramResolution {
     resolver_modules: FxHashMap<compose_project::ModuleId, ModuleId>,
 }
 
-struct LambdaFrame {
-    /// Lambda expression that owns captures introduced in this frame.
-    expression: ExprId,
-    /// Lexical scope where synthetic capture bindings are installed.
-    scope: ScopeId,
-    /// Parameters, locals, and transitive captures owned by this lambda.
-    locals: FxHashSet<SymbolId>,
-    /// Synthetic binding already allocated for each captured source binding.
-    captures: FxHashMap<SymbolId, SymbolId>,
-}
-
 /// Stateful resolver for one expression table and world snapshot.
 pub struct NameResolver<'a, 'w> {
-    /// Metadata for every binding allocated during this traversal.
-    symbol_table: SymbolTable,
     /// Preallocated syntax identities shared with downstream semantic phases.
     expr_id_table: &'a ExprIdTable,
     /// Source and library snapshot whose entrypoint is being resolved.
     world: &'w dyn World,
-    /// Active lexical and flow scopes, retained as completed output.
-    frames: Frames,
-    /// Allocator for resolver-owned binding identities.
-    symbol_ids: IdAllocator<SymbolId>,
-    /// Binding selected for each successfully resolved expression.
-    expr_to_symbol: FxHashMap<ExprId, SymbolId>,
-    /// Resolver-local module metadata, with the global module first.
-    modules: Vec<Module>,
-    /// Allocator for resolver-local module identities.
-    module_ids: IdAllocator<ModuleId>,
-    /// Allocator for lexical and flow scope identities.
-    scope_ids: IdAllocator<ScopeId>,
-    /// Module containing library globals and checker-provided builtins.
-    global_module: ModuleId,
-    /// Module whose syntax the traversal is currently resolving.
-    current_module: ModuleId,
-    /// Scope containing library globals and checker-provided builtins.
-    global: Scope,
-    /// Failed lookups retained independently of emitted diagnostics.
-    unresolved_symbols: Vec<UnresolvedSymbol>,
-    /// Successful source uses retained for references and debug diagnostics.
-    symbol_usage: Vec<SymbolUsage>,
+    /// Resolver-owned binding identities and lookup results.
+    symbols: Symbols,
+    /// Lexical and flow scopes with their identity allocation.
+    scopes: Scopes,
+    /// Resolver-local and linked-program module context.
+    modules: Modules,
+    /// Contextual `Self` and nested callable captures.
+    captures: Captures,
     /// Resolution errors and warnings that belong to this traversal.
     sink: Sink,
-    /// Innermost-first lookup stack for the contextual `Self` type.
-    self_types: Vec<SymbolId>,
-    /// Active lambda boundaries used to synthesize transitive captures.
-    lambda_frames: Vec<LambdaFrame>,
-    /// Final capture bindings grouped by their owning lambda expression.
-    lambda_captures: FxHashMap<ExprId, Vec<SymbolId>>,
-    /// Lambda-stack depths below which named functions must not capture.
-    capture_floors: Vec<usize>,
-    /// Linked-program routes and predeclared symbols, when resolving a graph.
-    program: Option<ProgramResolution>,
-    /// Project module corresponding to `current_module` in linked mode.
-    graph_module: Option<compose_project::ModuleId>,
 }
 
 impl<'a, 'w> NameResolver<'a, 'w> {
@@ -130,59 +93,28 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     /// Every syntax node that will be resolved must already have an identity in
     /// `expr_id_table`.
     pub fn new(expr_id_table: &'a ExprIdTable, world: &'w dyn World) -> Self {
-        let mut module_ids = IdAllocator::new();
-        let mut scope_ids = IdAllocator::new();
-
-        let first_module_id = module_ids.allocate();
-
         let library = world.library();
-        let global_module = Module {
-            name: library.global.name().clone(),
-            id: first_module_id,
-        };
-
-        let module = Module {
-            name: "main".into(),
-            id: module_ids.allocate(),
-        };
-        let current_module = module.id;
+        let modules = Modules::new(library.global.name().clone());
+        let global_module = modules.global();
 
         let mut instance = Self {
-            symbol_table: SymbolTable::new(),
             expr_id_table,
             world,
-            global: Scope::new_lexical(
-                scope_ids.allocate(),
-                ScopeSource::module(first_module_id),
-                None,
-            ),
-            scope_ids,
-            frames: Frames::new(),
-            symbol_ids: IdAllocator::new(),
-            module_ids,
-            unresolved_symbols: vec![],
-            global_module: first_module_id,
-            current_module,
-            modules: vec![global_module, module],
-            symbol_usage: vec![],
+            symbols: Symbols::new(),
+            scopes: Scopes::new(global_module),
+            modules,
+            captures: Captures::new(),
             sink: Sink::default(),
-            expr_to_symbol: FxHashMap::default(),
-            self_types: Vec::new(),
-            lambda_frames: Vec::new(),
-            lambda_captures: FxHashMap::default(),
-            capture_floors: vec![0],
-            program: None,
-            graph_module: None,
         };
 
         // build the global scope
         for (name, binding) in library.global.scope().bindings() {
-            let symbol_id = instance.symbol_ids.allocate();
+            let symbol_id = instance.symbols.allocate();
             let value = binding.read();
             let mut symbol = Symbol::new(
                 name.clone(),
                 symbol_id,
-                first_module_id,
+                global_module,
                 SymbolOrigin::Implicit,
             );
             symbol.with_kind(match value {
@@ -202,8 +134,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 Value::Module(_) => SymbolKind::Module,
             });
 
-            instance.global.bind(name.clone(), symbol_id);
-            instance.symbol_table.insert(symbol);
+            instance.scopes.bind_global(name.clone(), symbol_id);
+            instance.symbols.insert(symbol);
         }
 
         for name in ["Int", "int", "Bool", "bool", "String", "Unit", "unit"] {
@@ -215,20 +147,30 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     /// Register a checker-provided builtin in the global namespace, returning
     /// the same resolved identity that its uses will carry.
     pub fn register_builtin(&mut self, name: &str, kind: SymbolKind) -> SymbolId {
-        let id = self.symbol_ids.allocate();
-        let mut symbol = Symbol::new(name.into(), id, self.global_module, SymbolOrigin::Implicit);
+        let id = self.symbols.allocate();
+        let mut symbol = Symbol::new(
+            name.into(),
+            id,
+            self.modules.global(),
+            SymbolOrigin::Implicit,
+        );
         symbol.with_kind(kind);
-        self.global.bind(name.into(), id);
-        self.symbol_table.insert(symbol);
+        self.scopes.bind_global(name.into(), id);
+        self.symbols.insert(symbol);
         id
     }
 
     /// Allocate a builtin's generic binder without exposing it as a global type.
     pub fn register_builtin_parameter(&mut self, name: &str) -> compose_typeinfo::TypeParameterId {
-        let id = self.symbol_ids.allocate();
-        let mut symbol = Symbol::new(name.into(), id, self.global_module, SymbolOrigin::Implicit);
+        let id = self.symbols.allocate();
+        let mut symbol = Symbol::new(
+            name.into(),
+            id,
+            self.modules.global(),
+            SymbolOrigin::Implicit,
+        );
         symbol.with_type_parameter();
-        self.symbol_table.insert(symbol);
+        self.symbols.insert(symbol);
         compose_typeinfo::TypeParameterId::from_symbol(id)
     }
 
@@ -239,9 +181,14 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         name: &str,
     ) {
         let id = parameter.symbol();
-        let mut symbol = Symbol::new(name.into(), id, self.global_module, SymbolOrigin::Implicit);
+        let mut symbol = Symbol::new(
+            name.into(),
+            id,
+            self.modules.global(),
+            SymbolOrigin::Implicit,
+        );
         symbol.with_type_parameter();
-        self.symbol_table.insert(symbol);
+        self.symbols.insert(symbol);
     }
 
     /// Register a global native callable with its function identity.
@@ -251,15 +198,20 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
     /// Allocate a native callable member without exposing it as a global name.
     pub fn register_builtin_member(&mut self, name: &str) -> compose_typeinfo::FunctionId {
-        let id = self.symbol_ids.allocate();
-        let mut symbol = Symbol::new(name.into(), id, self.global_module, SymbolOrigin::Implicit);
+        let id = self.symbols.allocate();
+        let mut symbol = Symbol::new(
+            name.into(),
+            id,
+            self.modules.global(),
+            SymbolOrigin::Implicit,
+        );
         symbol.with_kind(SymbolKind::Function);
-        self.symbol_table.insert(symbol);
+        self.symbols.insert(symbol);
         compose_typeinfo::FunctionId::from_symbol(id)
     }
 
     const fn current_module_id(&self) -> ModuleId {
-        self.current_module
+        self.modules.current()
     }
 
     fn expr_id(&self, span: Span) -> ExprId {
@@ -273,8 +225,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
         let symbol = Symbol::new(
             name.clone(),
-            self.symbol_ids.allocate(),
-            self.current_module_id(),
+            self.symbols.allocate(),
+            self.modules.current(),
             origin,
         );
         self.bind_symbol_lexical(symbol)
@@ -283,19 +235,15 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     fn bind_symbol_lexical(&mut self, symbol: Symbol) -> &mut Symbol {
         trace_log!("binding symbol {symbol:?} in lexical scope");
 
-        if self.lambda_frames.len() > *self.capture_floors.last().unwrap_or(&0)
-            && let Some(frame) = self.lambda_frames.last_mut()
-        {
-            frame.locals.insert(symbol.symbol_id);
-        }
+        self.captures.record_local(symbol.symbol_id);
 
         if let Some(expr_id) = symbol.symbol_origin.expr_id() {
-            self.expr_to_symbol.insert(expr_id, symbol.symbol_id);
+            self.symbols.bind_expression(expr_id, symbol.symbol_id);
         }
 
-        self.frames
+        self.scopes
             .bind_lexical(symbol.name.clone(), symbol.symbol_id);
-        self.symbol_table.insert(symbol)
+        self.symbols.insert(symbol)
     }
 
     fn declare_member(
@@ -307,23 +255,23 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         let expr_id = self.expr_id(ident.span());
         let mut symbol = Symbol::new(
             ident.get().clone(),
-            self.symbol_ids.allocate(),
-            self.current_module_id(),
+            self.symbols.allocate(),
+            self.modules.current(),
             SymbolOrigin::Local(expr_id),
         );
         symbol.with_kind(kind).with_documentation(documentation);
-        self.expr_to_symbol.insert(expr_id, symbol.symbol_id);
-        self.symbol_table.insert(symbol);
+        self.symbols.bind_expression(expr_id, symbol.symbol_id);
+        self.symbols.insert(symbol);
     }
 
     fn get(&self, name: impl AsRef<str>) -> Option<SymbolId> {
         let name = name.as_ref();
 
-        self.frames
+        self.scopes
             .get(name)
             .or_else(|| {
-                let program = self.program.as_ref()?;
-                let module = self.graph_module?;
+                let program = self.modules.program()?;
+                let module = self.modules.graph();
                 let declaration = program.index.resolve_path(module, &[name]).ok()?;
                 Some(
                     program
@@ -331,11 +279,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                         .unwrap_or_else(|| program.symbol(declaration)),
                 )
             })
-            .or_else(|| self.global.get(name))
+            .or_else(|| self.scopes.get_global(name))
     }
 
     fn symbol(&self, id: SymbolId) -> &Symbol {
-        self.symbol_table.get(id).expect("symbol must exist")
+        self.symbols.get(id).expect("symbol must exist")
     }
 
     fn bind_ident_flow(&mut self, ident: Ident<'_>) -> &mut Symbol {
@@ -347,8 +295,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
         let symbol = Symbol::new(
             name.clone(),
-            self.symbol_ids.allocate(),
-            self.current_module_id(),
+            self.symbols.allocate(),
+            self.modules.current(),
             SymbolOrigin::Flow(expr_id),
         );
 
@@ -358,70 +306,25 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     fn bind_symbol_flow(&mut self, symbol: Symbol) -> &mut Symbol {
         trace_log!("binding symbol {symbol:?} in flow");
 
-        if self.lambda_frames.len() > *self.capture_floors.last().unwrap_or(&0)
-            && let Some(frame) = self.lambda_frames.last_mut()
-        {
-            frame.locals.insert(symbol.symbol_id);
-        }
+        self.captures.record_local(symbol.symbol_id);
 
         if let Some(expr_id) = symbol.symbol_origin.expr_id() {
-            self.expr_to_symbol.insert(expr_id, symbol.symbol_id);
+            self.symbols.bind_expression(expr_id, symbol.symbol_id);
         }
 
-        self.frames
-            .bind_flow(symbol.name.clone(), symbol.symbol_id)
-            .expect("must be in flow scope when calling bind_symbol_flow");
+        self.scopes.bind_flow(symbol.name.clone(), symbol.symbol_id);
 
-        self.symbol_table.insert(symbol)
+        self.symbols.insert(symbol)
     }
 
-    fn capture_symbol(&mut self, mut source: SymbolId, name: &ecow::EcoString) -> SymbolId {
-        let floor = *self.capture_floors.last().unwrap_or(&0);
-        // A symbol declared by a lambda only crosses the lambda boundaries
-        // nested inside its owner. A symbol declared outside all active lambdas
-        // crosses every boundary. Starting after the owning frame avoids the
-        // impossible case where an outer lambda tries to capture an inner param.
-        let start = self.lambda_frames[floor..]
-            .iter()
-            .rposition(|frame| frame.locals.contains(&source))
-            .map_or(floor, |owner| floor + owner + 1);
-        for index in start..self.lambda_frames.len() {
-            let capturable = self.symbol_table.get(source).is_some_and(|symbol| {
-                symbol.symbol_origin.should_capture()
-                    && matches!(symbol.symbol_kind, SymbolKind::Local | SymbolKind::Param)
-            });
-            if !capturable {
-                continue;
-            }
-            if let Some(existing) = self.lambda_frames[index].captures.get(&source).copied() {
-                source = existing;
-                continue;
-            }
-
-            let capture = self.symbol_ids.allocate();
-            let expression = self.lambda_frames[index].expression;
-            let scope = self.lambda_frames[index].scope;
-            let symbol = Symbol::new(
-                name.clone(),
-                capture,
-                self.current_module_id(),
-                SymbolOrigin::Capture {
-                    capture_decl: expression,
-                    source,
-                },
-            );
-            self.frames
-                .bind_in_lexical(scope, name.clone(), symbol.symbol_id);
-            self.symbol_table.insert(symbol);
-            self.lambda_frames[index].captures.insert(source, capture);
-            self.lambda_frames[index].locals.insert(capture);
-            self.lambda_captures
-                .entry(expression)
-                .or_default()
-                .push(capture);
-            source = capture;
-        }
-        source
+    fn capture_symbol(&mut self, source: SymbolId, name: &ecow::EcoString) -> SymbolId {
+        self.captures.capture(
+            source,
+            name,
+            self.modules.current(),
+            &mut self.symbols,
+            &mut self.scopes,
+        )
     }
 
     fn record_usage(&mut self, ident: Ident<'_>) -> Result<&Symbol, &mut UnresolvedSymbol> {
@@ -433,32 +336,25 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .expect("span to exist in exprId table");
 
         let resolved = if name.as_str() == "Self" {
-            self.self_types.last().copied()
+            self.captures.self_type()
         } else {
             self.get(name)
         };
         match resolved {
             Some(id) => {
                 let id = self.capture_symbol(id, name);
-                self.symbol_usage.push(SymbolUsage {
-                    symbol_id: id,
-                    expr_id,
-                });
-                self.expr_to_symbol.insert(expr_id, id);
+                self.symbols.record_usage(expr_id, id);
                 trace_log!("usage of symbol {id:?} {name} in {expr_id:?}");
                 Ok(self.symbol(id))
             }
             None => {
-                self.unresolved_symbols.push(UnresolvedSymbol::new(
+                let unresolved = self.symbols.record_unresolved(
                     name.clone(),
                     expr_id,
-                    *self.frames.current().source(),
-                ));
+                    *self.scopes.current().source(),
+                );
                 trace_log!("unresolved symbol {name} in {expr_id:?}");
-                Err(self
-                    .unresolved_symbols
-                    .last_mut()
-                    .expect("was just inserted"))
+                Err(unresolved)
             }
         }
     }
@@ -479,10 +375,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .cast::<ModuleContents<'_>>()
             .expect("Root node must be a code node");
 
-        self.frames.enter_frame(
-            self.scope_ids.allocate(),
-            ScopeSource::module(self.current_module_id()),
-        );
+        self.scopes
+            .enter_frame(ScopeSource::module(self.modules.current()));
 
         let imports: Vec<_> = code.imports().collect();
         self.resolve_code(
@@ -494,45 +388,50 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             &imports,
         );
 
-        self.frames.exit_frame();
+        self.scopes.exit_frame();
 
+        self.result()
+    }
+
+    /// Snapshots partial resolution output without exposing traversal bookkeeping.
+    fn result(&self) -> ResolutionResult {
         ResolutionResult {
-            program: self.program.clone(),
-            modules: self.modules.clone(),
-            symbol_table: self.symbol_table.clone(),
+            program: self.modules.program().cloned(),
+            modules: self.modules.entries().to_vec(),
+            symbol_table: self.symbols.table().clone(),
             sink: self.sink.clone(),
-            usages: self.symbol_usage.clone(),
-            unresolved_symbols: self.unresolved_symbols.clone(),
-            scopes: self.frames.to_scopes(),
-            expr_to_symbol: self.expr_to_symbol.clone(),
-            lambda_captures: self.lambda_captures.clone(),
+            usages: self.symbols.usages().to_vec(),
+            unresolved_symbols: self.symbols.unresolved().to_vec(),
+            scopes: self.scopes.completed(),
+            expr_to_symbol: self.symbols.expressions().clone(),
+            lambda_captures: self.captures.by_lambda().clone(),
         }
     }
 
     fn in_flow_guard(&mut self, source: ScopeSource) -> impl DerefMut<Target = Self> {
-        let open_flow = !self.frames.in_flow();
+        let open_flow = !self.scopes.in_flow();
         if open_flow {
-            self.frames.enter_flow(source, self.scope_ids.allocate());
+            self.scopes.enter_flow(source);
         }
 
         defer(self, move |this| {
             if open_flow {
-                this.frames.exit_flow();
+                this.scopes.exit_flow();
             }
         })
     }
 
     fn new_flow_guard(&mut self, source: ScopeSource) -> impl DerefMut<Target = Self> {
-        self.frames.enter_flow(source, self.scope_ids.allocate());
+        self.scopes.enter_flow(source);
         defer(self, |this| {
-            this.frames.exit_flow();
+            this.scopes.exit_flow();
         })
     }
 
     fn new_lexical_guard(&mut self, source: ScopeSource) -> impl DerefMut<Target = Self> {
-        self.frames.enter_lexical(source, self.scope_ids.allocate());
+        self.scopes.enter_lexical(source);
         defer(self, |this| {
-            this.frames.exit_lexical();
+            this.scopes.exit_lexical();
         })
     }
 
@@ -543,25 +442,20 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .get_expr_id(ident.span())
             .expect("span to exist in exprId table");
         let symbol_id = self
-            .self_types
-            .last()
-            .copied()
+            .captures
+            .self_type()
             .filter(|_| name.as_str() == "Self")
             .or_else(|| self.get(name.as_str()))
             .or_else(|| primitive_type_alias(name.as_str()).and_then(|alias| self.get(alias)));
 
         let Some(symbol_id) = symbol_id else {
-            self.unresolved_symbols.push(UnresolvedSymbol::new(
-                name.clone(),
-                expr_id,
-                *self.frames.current().source(),
-            ));
+            self.symbols
+                .record_unresolved(name.clone(), expr_id, *self.scopes.current().source());
             trace_log!("unresolved type symbol {name} in {expr_id:?}");
             return;
         };
 
-        self.symbol_usage.push(SymbolUsage { symbol_id, expr_id });
-        self.expr_to_symbol.insert(expr_id, symbol_id);
+        self.symbols.record_usage(expr_id, symbol_id);
         trace_log!("usage of type symbol {symbol_id:?} {name} in {expr_id:?}");
 
         let symbol = self.symbol(symbol_id);
@@ -591,7 +485,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         match annotation.form() {
             TypeForm::Named { name, arguments } => {
                 let path: Vec<_> = annotation.path().collect();
-                if self.program.is_some() && path.len() > 1 {
+                if self.modules.program().is_some() && path.len() > 1 {
                     self.resolve_type_path(&path);
                 } else {
                     self.resolve_type(name);
@@ -669,7 +563,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             Expr::Binary(bin) => {
                 // if not already in a flow scope, enter one now
                 let mut self_ = self.in_flow_guard(ScopeSource::expr(
-                    self.current_module_id(),
+                    self.modules.current(),
                     self.expr_id(bin.span()),
                 ));
 
@@ -679,7 +573,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             Expr::CodeBlock(code) => {
                 let imports: Vec<_> = code.imports().collect();
                 let mut self_ = self.new_lexical_guard(ScopeSource::expr(
-                    self.current_module_id(),
+                    self.modules.current(),
                     self.expr_id(code.span()),
                 ));
                 self_.resolve_code(
@@ -755,7 +649,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     fn resolve_conditional(&mut self, conditional: Conditional<'_>) {
         {
             let source = ScopeSource::expr(
-                self.current_module_id(),
+                self.modules.current(),
                 self.expr_id(conditional.condition().span()),
             );
             let mut resolver = self.new_flow_guard(source);
@@ -774,7 +668,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
         for alternate in conditional.cond_alternates() {
             let source = ScopeSource::expr(
-                self.current_module_id(),
+                self.modules.current(),
                 self.expr_id(alternate.condition().span()),
             );
             let mut resolver = self.new_flow_guard(source);
@@ -793,7 +687,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
         if let Some(otherwise) = conditional.cond_else() {
             let source = ScopeSource::expr(
-                self.current_module_id(),
+                self.modules.current(),
                 self.expr_id(otherwise.consequent().span()),
             );
             let mut resolver = self.new_lexical_guard(source);
@@ -807,7 +701,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     fn resolve_while_loop(&mut self, while_loop: WhileLoop<'_>) {
-        let source = ScopeSource::expr(self.current_module_id(), self.expr_id(while_loop.span()));
+        let source = ScopeSource::expr(self.modules.current(), self.expr_id(while_loop.span()));
         let mut resolver = self.new_flow_guard(source);
         resolver.resolve_expression(while_loop.condition().expr());
         let source = ScopeSource::expr(
@@ -824,7 +718,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     fn resolve_for_loop(&mut self, for_loop: ForLoop<'_>) {
-        let source = ScopeSource::expr(self.current_module_id(), self.expr_id(for_loop.span()));
+        let source = ScopeSource::expr(self.modules.current(), self.expr_id(for_loop.span()));
         let mut resolver = self.new_flow_guard(source);
         resolver.resolve_expression(for_loop.iterable());
         let source = ScopeSource::expr(
@@ -846,15 +740,9 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
     fn resolve_lambda(&mut self, lambda: Lambda<'_>) {
         let expression = self.expr_id(lambda.span());
-        let source = ScopeSource::expr(self.current_module_id(), expression);
-        let scope = self.scope_ids.allocate();
-        self.frames.enter_lexical(source, scope);
-        self.lambda_frames.push(LambdaFrame {
-            expression,
-            scope,
-            locals: FxHashSet::default(),
-            captures: FxHashMap::default(),
-        });
+        let source = ScopeSource::expr(self.modules.current(), expression);
+        let scope = self.scopes.enter_lexical(source);
+        self.captures.enter_lambda(expression, scope);
         // Defaults capture the enclosing scope before any callable parameter is bound.
         for param in lambda.params().children() {
             if let Some(annotation) = param.type_annotation() {
@@ -887,13 +775,13 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             lambda.statements().collect(),
             &imports,
         );
-        self.lambda_frames.pop();
-        self.frames.exit_lexical();
+        self.captures.exit_lambda();
+        self.scopes.exit_lexical();
     }
 
     fn resolve_match(&mut self, match_expression: MatchExpression<'_>) {
         let source = ScopeSource::expr(
-            self.current_module_id(),
+            self.modules.current(),
             self.expr_id(match_expression.span()),
         );
         let mut resolver = self.new_flow_guard(source);
@@ -931,10 +819,10 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             return;
         };
         let function_expr_id = self.expr_id(name.span());
-        if self.program.is_some()
-            && let Some(symbol) = self.expr_to_symbol.get(&function_expr_id).copied()
+        if self.modules.program().is_some()
+            && let Some(symbol) = self.symbols.expression(function_expr_id)
         {
-            self.symbol_table
+            self.symbols
                 .get_mut(symbol)
                 .expect("predeclared function")
                 .with_documentation(item.documentation());
@@ -950,8 +838,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         for class in classes {
             let name = class.name();
             let id = self.expr_id(name.span());
-            if self.program.is_some()
-                && let Some(symbol) = self.expr_to_symbol.get(&id).copied()
+            if self.modules.program().is_some()
+                && let Some(symbol) = self.symbols.expression(id)
             {
                 self.bind_linked_ident(name, symbol);
                 continue;
@@ -975,8 +863,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         for interface in &interfaces {
             let name = interface.name();
             let id = self.expr_id(name.span());
-            if self.program.is_some()
-                && let Some(symbol) = self.expr_to_symbol.get(&id).copied()
+            if self.modules.program().is_some()
+                && let Some(symbol) = self.symbols.expression(id)
             {
                 self.bind_linked_ident(name, symbol);
                 continue;
@@ -986,20 +874,22 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
         self.resolve_imports(imports);
         for interface in interfaces {
-            let owner = self.expr_to_symbol[&self.expr_id(interface.name().span())];
-            self.symbol_table
+            let owner = self
+                .symbols
+                .expression(self.expr_id(interface.name().span()))
+                .expect("declared interface must retain its symbol");
+            self.symbols
                 .get_mut(owner)
                 .expect("declared interface")
                 .with_type_parameter();
-            let source =
-                ScopeSource::expr(self.current_module_id(), self.expr_id(interface.span()));
+            let source = ScopeSource::expr(self.modules.current(), self.expr_id(interface.span()));
             let mut scope = self.new_lexical_guard(source);
             if let Some(parameters) = interface.type_args() {
                 for parameter in parameters.items() {
                     scope.bind_type_param(parameter);
                 }
             }
-            scope.self_types.push(owner);
+            scope.captures.push_self_type(owner);
             for bound in interface.bounds() {
                 scope.resolve_type_annotation(bound.subject());
                 for applied in bound.interfaces() {
@@ -1011,7 +901,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             for method in methods {
                 scope.resolve_fn_item(method);
             }
-            scope.self_types.pop();
+            scope.captures.pop_self_type();
         }
 
         for item in items {
@@ -1035,10 +925,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     fn resolve_impl(&mut self, implementation: ImplBlock<'_>) {
-        let source = ScopeSource::expr(
-            self.current_module_id(),
-            self.expr_id(implementation.span()),
-        );
+        let source = ScopeSource::expr(self.modules.current(), self.expr_id(implementation.span()));
         let mut self_ = self.new_lexical_guard(source);
         if let Some(parameters) = implementation.type_args() {
             for parameter in parameters.items() {
@@ -1056,24 +943,20 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             }
         }
         let target = implementation.target().ident();
-        let Some(owner) = self_
-            .expr_to_symbol
-            .get(&self_.expr_id(target.span()))
-            .copied()
-        else {
+        let Some(owner) = self_.symbols.expression(self_.expr_id(target.span())) else {
             return;
         };
-        self_.self_types.push(owner);
+        self_.captures.push_self_type(owner);
         let methods: Vec<_> = implementation.methods().collect();
         self_.declare_fn_items(&methods);
         for method in methods {
             self_.resolve_fn_item(method);
         }
-        self_.self_types.pop();
+        self_.captures.pop_self_type();
     }
 
     fn resolve_class(&mut self, class: ClassDecl<'_>) {
-        let source = ScopeSource::expr(self.current_module_id(), self.expr_id(class.span()));
+        let source = ScopeSource::expr(self.modules.current(), self.expr_id(class.span()));
         let mut self_ = self.new_lexical_guard(source);
         if let Some(parameters) = class.type_args() {
             for parameter in parameters.items() {
@@ -1087,8 +970,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     fn resolve_fn_item(&mut self, item: FnItem<'_>) {
-        self.capture_floors.push(self.lambda_frames.len());
-        let source = ScopeSource::expr(self.current_module_id(), self.expr_id(item.span()));
+        self.captures.enter_named_function();
+        let source = ScopeSource::expr(self.modules.current(), self.expr_id(item.span()));
         let mut self_ = self.new_lexical_guard(source);
 
         for ty in item.type_args().items() {
@@ -1141,7 +1024,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 &imports,
             );
         }
-        self_.capture_floors.pop();
+        self_.captures.exit_named_function();
     }
 
     /// Resolves declarations and expressions contained in one statement.
@@ -1310,17 +1193,19 @@ mod tests {
         let native = compose_typeinfo::TypeParameterId::fresh();
         resolver.register_native_parameter(native, "U");
         let member = resolver.register_builtin_member("native::method");
-        assert!(resolver.symbol_table.get(builtin).is_some());
-        assert!(resolver.symbol_table.get(native).is_some());
+        assert!(resolver.symbols.table().get(builtin).is_some());
+        assert!(resolver.symbols.table().get(native).is_some());
         assert!(
             resolver
-                .symbol_table
+                .symbols
+                .table()
                 .type_parameter_id(member.symbol())
                 .is_none()
         );
         assert_eq!(
             resolver
-                .symbol_table
+                .symbols
+                .table()
                 .get(member)
                 .map(|s| s.metadata().symbol_kind),
             Some(SymbolKind::Function),
