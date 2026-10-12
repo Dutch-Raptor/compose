@@ -6,8 +6,10 @@
 )]
 use std::cell::RefCell;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+
+use crate::id::AtomicIdAllocator;
 
 /// Global toggle to enable or disable tracing.
 pub static ENABLE_TRACE: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(false));
@@ -16,7 +18,13 @@ thread_local! {
     static INDENT: RefCell<usize> = const { RefCell::new(0) };
 }
 
-static CALL_ID_COUNTER: AtomicUsize = AtomicUsize::new(1);
+crate::define_id! {
+    /// Correlates one traced function entry with its matching exit event.
+    struct TraceCallId;
+}
+
+/// Allocates trace-call identities across all threads in this process.
+static TRACE_CALL_IDS: AtomicIdAllocator<TraceCallId> = AtomicIdAllocator::new();
 
 /// Formats and prints one trace line using the calling thread's indentation.
 ///
@@ -42,7 +50,7 @@ pub struct TraceFnGuard {
     name: &'static str,
     enabled: bool,
     start_time: Option<Instant>,
-    call_number: usize,
+    call_id: TraceCallId,
 }
 
 impl TraceFnGuard {
@@ -53,14 +61,14 @@ impl TraceFnGuard {
     pub fn new(name: &'static str, message: Option<&str>) -> Self {
         let enabled = ENABLE_TRACE.load(Ordering::Relaxed);
         let start_time = if enabled { Some(Instant::now()) } else { None };
-        let call_number = CALL_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let call_id = TRACE_CALL_IDS.allocate();
 
         if enabled {
             with_indent(|i| {
                 format!(
                     "{}[#{}]↳ Enter: {} {}",
                     "  ".repeat(i),
-                    call_number,
+                    call_id,
                     name,
                     message.unwrap_or("")
                 )
@@ -72,7 +80,7 @@ impl TraceFnGuard {
             name,
             enabled,
             start_time,
-            call_number,
+            call_id,
         }
     }
 }
@@ -87,7 +95,7 @@ impl Drop for TraceFnGuard {
                     format!(
                         "{}[#{}]↳ Exit:  {} (took {:.2?})",
                         "  ".repeat(i),
-                        self.call_number,
+                        self.call_id,
                         self.name,
                         duration
                     )
