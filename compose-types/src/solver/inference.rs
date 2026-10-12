@@ -20,7 +20,9 @@ pub(super) struct InferenceState {
 
 /// Rollback point for mutations performed by one atomic equality.
 pub(super) struct InferenceCheckpoint {
+    /// Complete variable graph before the tentative equality began.
     variables: IdStore<TyVarId, Variable>,
+    /// Length to which the committed-binding notification queue is restored.
     committed_bindings: usize,
 }
 

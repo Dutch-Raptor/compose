@@ -206,7 +206,9 @@ impl TypingResult {
 /// structural/alias transfers reuse it instead of recording traversal history.
 #[derive(Clone, Default)]
 struct Provenance {
+    /// Earliest source requirement that established this exact component.
     establishment: Option<OriginId>,
+    /// Provenance for structural children keyed by their route from this component.
     components: BTreeMap<TypePath, Self>,
 }
 
