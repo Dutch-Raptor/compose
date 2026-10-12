@@ -90,215 +90,219 @@ where
         // snippets of source code.
         let mut outer_padding = 0;
 
-        // Group labels by file
         for label in labels {
-            let start_line_index = files.line_index(label.file_id, label.range.start)?;
-            let start_line_number = files.line_number(label.file_id, start_line_index)?;
-            let start_line_range = files.line_range(label.file_id, start_line_index)?;
-            let end_line_index = files.line_index(label.file_id, label.range.end)?;
-            let end_line_number = files.line_number(label.file_id, end_line_index)?;
-            let end_line_range = files.line_range(label.file_id, end_line_index)?;
+            self.layout_label(files, label, &mut labeled_files, &mut outer_padding)?;
+        }
+        Ok((outer_padding, labeled_files))
+    }
 
-            outer_padding = std::cmp::max(outer_padding, count_digits(start_line_number));
-            outer_padding = std::cmp::max(outer_padding, count_digits(end_line_number));
+    /// Adds one label and its configured context lines to the file layout.
+    fn layout_label<'files>(
+        &self,
+        files: &'files impl Files<'files, FileId = FileId>,
+        label: &'diagnostic Label<FileId>,
+        labeled_files: &mut Vec<LabeledFile<'diagnostic, FileId>>,
+        outer_padding: &mut usize,
+    ) -> Result<(), Error> {
+        let start_line_index = files.line_index(label.file_id, label.range.start)?;
+        let start_line_number = files.line_number(label.file_id, start_line_index)?;
+        let start_line_range = files.line_range(label.file_id, start_line_index)?;
+        let end_line_index = files.line_index(label.file_id, label.range.end)?;
+        let end_line_number = files.line_number(label.file_id, end_line_index)?;
+        let end_line_range = files.line_range(label.file_id, end_line_index)?;
 
-            // NOTE: This could be made more efficient by using an associative
-            // data structure like a hashmap or B-tree,  but we use a vector to
-            // preserve the order that unique files appear in the list of labels.
-            let labeled_file = match labeled_files
-                .iter_mut()
-                .find(|labeled_file| label.file_id == labeled_file.file_id)
-            {
-                Some(labeled_file) => {
-                    // another diagnostic also referenced this file
-                    if labeled_file.max_label_style > label.style
-                        || (labeled_file.max_label_style == label.style
-                            && labeled_file.start > label.range.start)
-                    {
-                        // this label has a higher style or has the same style but starts earlier
-                        labeled_file.start = label.range.start;
-                        labeled_file.location = files.location(label.file_id, label.range.start)?;
-                        labeled_file.max_label_style = label.style;
-                    }
-                    labeled_file
+        *outer_padding = std::cmp::max(*outer_padding, count_digits(start_line_number));
+        *outer_padding = std::cmp::max(*outer_padding, count_digits(end_line_number));
+
+        // NOTE: This could be made more efficient by using an associative
+        // data structure like a hashmap or B-tree,  but we use a vector to
+        // preserve the order that unique files appear in the list of labels.
+        let labeled_file = match labeled_files
+            .iter_mut()
+            .find(|labeled_file| label.file_id == labeled_file.file_id)
+        {
+            Some(labeled_file) => {
+                // another diagnostic also referenced this file
+                if labeled_file.max_label_style > label.style
+                    || (labeled_file.max_label_style == label.style
+                        && labeled_file.start > label.range.start)
+                {
+                    // this label has a higher style or has the same style but starts earlier
+                    labeled_file.start = label.range.start;
+                    labeled_file.location = files.location(label.file_id, label.range.start)?;
+                    labeled_file.max_label_style = label.style;
                 }
-                None => {
-                    // no other diagnostic referenced this file yet
-                    labeled_files.push(LabeledFile {
-                        file_id: label.file_id,
-                        start: label.range.start,
-                        name: files.name(label.file_id)?.to_string(),
-                        location: files.location(label.file_id, label.range.start)?,
-                        multi_label_columns: DenseIdAllocator::new(),
-                        lines: BTreeMap::new(),
-                        max_label_style: label.style,
-                    });
-                    // this unwrap should never fail because we just pushed an element
-                    labeled_files
-                        .last_mut()
-                        .expect("just pushed an element that disappeared")
-                }
+                labeled_file
+            }
+            None => {
+                // no other diagnostic referenced this file yet
+                labeled_files.push(LabeledFile {
+                    file_id: label.file_id,
+                    start: label.range.start,
+                    name: files.name(label.file_id)?.to_string(),
+                    location: files.location(label.file_id, label.range.start)?,
+                    multi_label_columns: DenseIdAllocator::new(),
+                    lines: BTreeMap::new(),
+                    max_label_style: label.style,
+                });
+                // this unwrap should never fail because we just pushed an element
+                labeled_files
+                    .last_mut()
+                    .expect("just pushed an element that disappeared")
+            }
+        };
+
+        // insert context lines before label
+        // start from 1 because 0 would be the start of the label itself
+        for offset in 1..self.config.before_label_lines + 1 {
+            let index = if let Some(index) = start_line_index.checked_sub(offset) {
+                index
+            } else {
+                // we are going from smallest to largest offset, so if
+                // the offset can not be subtracted from the start we
+                // reached the first line
+                break;
             };
 
-            // insert context lines before label
-            // start from 1 because 0 would be the start of the label itself
-            for offset in 1..self.config.before_label_lines + 1 {
-                let index = if let Some(index) = start_line_index.checked_sub(offset) {
-                    index
-                } else {
-                    // we are going from smallest to largest offset, so if
-                    // the offset can not be subtracted from the start we
-                    // reached the first line
-                    break;
-                };
-
-                if let Ok(range) = files.line_range(label.file_id, index) {
-                    let line =
-                        labeled_file.get_or_insert_line(index, range, start_line_number - offset);
-                    line.must_render = true;
-                } else {
-                    break;
-                }
-            }
-
-            // insert context lines after label
-            // start from 1 because 0 would be the end of the label itself
-            for offset in 1..self.config.after_label_lines + 1 {
-                let index = end_line_index
-                    .checked_add(offset)
-                    .expect("line index too big");
-
-                if let Ok(range) = files.line_range(label.file_id, index) {
-                    let line =
-                        labeled_file.get_or_insert_line(index, range, end_line_number + offset);
-                    line.must_render = true;
-                } else {
-                    break;
-                }
-            }
-
-            if start_line_index == end_line_index {
-                // Single line
-                //
-                // ```text
-                // 2 │ (+ test "")
-                //   │         ^^ expected `Int` but found `String`
-                // ```
-                let label_start = label.range.start - start_line_range.start;
-                // Ensure that we print at least one caret, even when we
-                // have a zero-length source range.
-                let label_end =
-                    usize::max(label.range.end - start_line_range.start, label_start + 1);
-
-                let line = labeled_file.get_or_insert_line(
-                    start_line_index,
-                    start_line_range,
-                    start_line_number,
-                );
-
-                // Ensure that the single line labels are lexicographically
-                // sorted by the range of source code that they cover.
-                let index = match line.single_labels.binary_search_by(|(_, range, _)| {
-                    // `Range<usize>` doesn't implement `Ord`, so convert to `(usize, usize)`
-                    // to piggyback off its lexicographic comparison implementation.
-                    (range.start, range.end).cmp(&(label_start, label_end))
-                }) {
-                    // If the ranges are the same, order the labels in reverse
-                    // to how they were originally specified in the diagnostic.
-                    // This helps with printing in the renderer.
-                    Ok(index) | Err(index) => index,
-                };
-
-                line.single_labels
-                    .insert(index, (label.style, label_start..label_end, &label.message));
-
-                // If this line is not rendered, the SingleLabel is not visible.
+            if let Ok(range) = files.line_range(label.file_id, index) {
+                let line =
+                    labeled_file.get_or_insert_line(index, range, start_line_number - offset);
                 line.must_render = true;
             } else {
-                // Multiple lines
-                //
-                // ```text
-                // 4 │   fizz₁ num = case (mod num 5) (mod num 3) of
-                //   │ ╭─────────────^
-                // 5 │ │     0 0 => "FizzBuzz"
-                // 6 │ │     0 _ => "Fizz"
-                // 7 │ │     _ 0 => "Buzz"
-                // 8 │ │     _ _ => num
-                //   │ ╰──────────────^ `case` clauses have incompatible types
-                // ```
+                break;
+            }
+        }
 
-                let label_column = labeled_file.multi_label_columns.allocate();
+        // insert context lines after label
+        // start from 1 because 0 would be the end of the label itself
+        for offset in 1..self.config.after_label_lines + 1 {
+            let index = end_line_index
+                .checked_add(offset)
+                .expect("line index too big");
 
-                // First labeled line
-                let label_start = label.range.start - start_line_range.start;
+            if let Ok(range) = files.line_range(label.file_id, index) {
+                let line = labeled_file.get_or_insert_line(index, range, end_line_number + offset);
+                line.must_render = true;
+            } else {
+                break;
+            }
+        }
 
-                let start_line = labeled_file.get_or_insert_line(
-                    start_line_index,
-                    start_line_range.clone(),
-                    start_line_number,
-                );
+        if start_line_index == end_line_index {
+            // Single line
+            //
+            // ```text
+            // 2 │ (+ test "")
+            //   │         ^^ expected `Int` but found `String`
+            // ```
+            let label_start = label.range.start - start_line_range.start;
+            // Ensure that we print at least one caret, even when we
+            // have a zero-length source range.
+            let label_end = usize::max(label.range.end - start_line_range.start, label_start + 1);
 
-                start_line.multi_labels.push((
-                    label_column,
-                    label.style,
-                    MultiLabel::Top(label_start),
-                ));
+            let line = labeled_file.get_or_insert_line(
+                start_line_index,
+                start_line_range,
+                start_line_number,
+            );
 
-                // The first line has to be rendered so the start of the label is visible.
-                start_line.must_render = true;
+            // Ensure that the single line labels are lexicographically
+            // sorted by the range of source code that they cover.
+            let index = match line.single_labels.binary_search_by(|(_, range, _)| {
+                // `Range<usize>` doesn't implement `Ord`, so convert to `(usize, usize)`
+                // to piggyback off its lexicographic comparison implementation.
+                (range.start, range.end).cmp(&(label_start, label_end))
+            }) {
+                // If the ranges are the same, order the labels in reverse
+                // to how they were originally specified in the diagnostic.
+                // This helps with printing in the renderer.
+                Ok(index) | Err(index) => index,
+            };
 
-                // Marked lines
-                //
-                // ```text
-                // 5 │ │     0 0 => "FizzBuzz"
-                // 6 │ │     0 _ => "Fizz"
-                // 7 │ │     _ 0 => "Buzz"
-                // ```
-                for line_index in (start_line_index + 1)..end_line_index {
-                    let line_range = files.line_range(label.file_id, line_index)?;
-                    let line_number = files.line_number(label.file_id, line_index)?;
+            line.single_labels
+                .insert(index, (label.style, label_start..label_end, &label.message));
 
-                    outer_padding = std::cmp::max(outer_padding, count_digits(line_number));
+            // If this line is not rendered, the SingleLabel is not visible.
+            line.must_render = true;
+        } else {
+            // Multiple lines
+            //
+            // ```text
+            // 4 │   fizz₁ num = case (mod num 5) (mod num 3) of
+            //   │ ╭─────────────^
+            // 5 │ │     0 0 => "FizzBuzz"
+            // 6 │ │     0 _ => "Fizz"
+            // 7 │ │     _ 0 => "Buzz"
+            // 8 │ │     _ _ => num
+            //   │ ╰──────────────^ `case` clauses have incompatible types
+            // ```
 
-                    let line = labeled_file.get_or_insert_line(line_index, line_range, line_number);
+            let label_column = labeled_file.multi_label_columns.allocate();
 
-                    line.multi_labels
-                        .push((label_column, label.style, MultiLabel::Left));
+            // First labeled line
+            let label_start = label.range.start - start_line_range.start;
 
-                    // The line should be rendered to match the configuration of how much context to show.
-                    line.must_render |=
+            let start_line = labeled_file.get_or_insert_line(
+                start_line_index,
+                start_line_range.clone(),
+                start_line_number,
+            );
+
+            start_line
+                .multi_labels
+                .push((label_column, label.style, MultiLabel::Top(label_start)));
+
+            // The first line has to be rendered so the start of the label is visible.
+            start_line.must_render = true;
+
+            // Marked lines
+            //
+            // ```text
+            // 5 │ │     0 0 => "FizzBuzz"
+            // 6 │ │     0 _ => "Fizz"
+            // 7 │ │     _ 0 => "Buzz"
+            // ```
+            for line_index in (start_line_index + 1)..end_line_index {
+                let line_range = files.line_range(label.file_id, line_index)?;
+                let line_number = files.line_number(label.file_id, line_index)?;
+
+                *outer_padding = std::cmp::max(*outer_padding, count_digits(line_number));
+
+                let line = labeled_file.get_or_insert_line(line_index, line_range, line_number);
+
+                line.multi_labels
+                    .push((label_column, label.style, MultiLabel::Left));
+
+                // The line should be rendered to match the configuration of how much context to show.
+                line.must_render |=
                         // Is this line part of the context after the start of the label?
                         line_index - start_line_index <= self.config.start_context_lines
                         ||
                         // Is this line part of the context before the end of the label?
                         end_line_index - line_index <= self.config.end_context_lines;
-                }
-
-                // Last labeled line
-                //
-                // ```text
-                // 8 │ │     _ _ => num
-                //   │ ╰──────────────^ `case` clauses have incompatible types
-                // ```
-                let label_end = label.range.end - end_line_range.start;
-
-                let end_line = labeled_file.get_or_insert_line(
-                    end_line_index,
-                    end_line_range,
-                    end_line_number,
-                );
-
-                end_line.multi_labels.push((
-                    label_column,
-                    label.style,
-                    MultiLabel::Bottom(label_end, &label.message),
-                ));
-
-                // The last line has to be rendered so the end of the label is visible.
-                end_line.must_render = true;
             }
+
+            // Last labeled line
+            //
+            // ```text
+            // 8 │ │     _ _ => num
+            //   │ ╰──────────────^ `case` clauses have incompatible types
+            // ```
+            let label_end = label.range.end - end_line_range.start;
+
+            let end_line =
+                labeled_file.get_or_insert_line(end_line_index, end_line_range, end_line_number);
+
+            end_line.multi_labels.push((
+                label_column,
+                label.style,
+                MultiLabel::Bottom(label_end, &label.message),
+            ));
+
+            // The last line has to be rendered so the end of the label is visible.
+            end_line.must_render = true;
         }
-        Ok((outer_padding, labeled_files))
+        Ok(())
     }
 
     /// Source snippets
