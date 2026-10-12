@@ -197,6 +197,7 @@ pub struct HtmlEscapeWriter<W> {
 }
 
 impl<W> HtmlEscapeWriter<W> {
+    /// Wraps a writer with HTML escaping for diagnostic text.
     pub fn new(upstream: W) -> HtmlEscapeWriter<W> {
         HtmlEscapeWriter { upstream }
     }
@@ -239,12 +240,14 @@ impl<W: WriteColor> WriteColor for HtmlEscapeWriter<W> {
     }
 }
 
+/// Converts terminal color changes into span classes for the preview SVG.
 pub struct SvgWriter<W> {
     upstream: W,
     color: ColorSpec,
 }
 
 impl<W> SvgWriter<W> {
+    /// Wraps the output destination with no active color span.
     pub fn new(upstream: W) -> SvgWriter<W> {
         SvgWriter {
             upstream,
@@ -276,19 +279,17 @@ impl<W: Write> WriteColor for SvgWriter<W> {
 
         if self.color == *spec {
             return Ok(());
-        } else {
-            if !self.color.is_none() {
-                write!(self, "</span>")?;
-            }
-            self.color = spec.clone();
         }
 
-        if spec.is_none() {
+        if !self.color.is_none() {
             write!(self, "</span>")?;
-            return Ok(());
-        } else {
-            write!(self, "<span class=\"")?;
         }
+        self.color = spec.clone();
+
+        if spec.is_none() {
+            return Ok(());
+        }
+        write!(self, "<span class=\"")?;
 
         let mut first = true;
 
@@ -311,7 +312,7 @@ impl<W: Write> WriteColor for SvgWriter<W> {
                 Color::Yellow => write!(writer, "yellow"),
                 Color::White => write!(writer, "white"),
                 // The preview intentionally maps unsupported terminal colors to black.
-                _ => Ok(()),
+                _ => write!(writer, "black"),
             }
         }
 
@@ -356,5 +357,42 @@ impl<W: Write> WriteColor for SvgWriter<W> {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SvgWriter;
+    use std::io::Write;
+    use termcolor::{Color, ColorSpec, WriteColor};
+
+    #[test]
+    fn clearing_a_color_closes_exactly_one_span() {
+        let mut output = Vec::new();
+        let mut writer = SvgWriter::new(&mut output);
+        let red = ColorSpec::new().set_fg(Some(Color::Red)).clone();
+
+        writer.set_color(&red).unwrap();
+        write!(writer, "error").unwrap();
+        writer.set_color(&ColorSpec::new()).unwrap();
+
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "<span class=\"fg red\">error</span>"
+        );
+    }
+
+    #[test]
+    fn unsupported_terminal_colors_use_the_documented_black_fallback() {
+        let mut output = Vec::new();
+        let mut writer = SvgWriter::new(&mut output);
+        let indexed = ColorSpec::new().set_fg(Some(Color::Ansi256(42))).clone();
+
+        writer.set_color(&indexed).unwrap();
+
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "<span class=\"fg black\">"
+        );
     }
 }
