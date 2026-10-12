@@ -1,3 +1,10 @@
+#![allow(
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::unwrap_used,
+    reason = "IR fixtures fail immediately on setup errors and remain inline so each invariant is visible in one test"
+)]
+
 use compose_ir::emit::TypeLowerer;
 use compose_ir::hir;
 use compose_ir::mir;
