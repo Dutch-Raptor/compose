@@ -104,8 +104,9 @@ unaccounted-for holes, preserving the distinct identities of those holes.
 `finish` always returns `TypingResult`: expression and binding type tables,
 non-completing expression IDs, and structured diagnostics. Output `Type` contains
 no live inference variables. `is_valid` distinguishes successful checking from
-partial results; downstream IR can consume either, while executable compilation
-requires validity. Typed IR construction remains outside this crate.
+partial results; downstream analysis can consume either, while executable
+compilation requires validity. The `compose-ir` crate constructs typed IR from a
+valid checked program.
 
 Each known type component retains its first establishment. Copying that fact or
 checking a compatible requirement reuses its origin; unresolved aliases add no
@@ -158,7 +159,7 @@ occurrences of the same missing type use linked placeholders. Placeholders copy 
 or `T`), falling back to `{unknown}` for unnamed holes. Inferred-type labels
 still use `{unknown}`. `to_lsp_snippet()` encodes selection, escaping, and tab stops. These
 fixes require user input and must not be treated as complete automatic repairs.
-There is no LSP server in this repository yet. A future adapter must negotiate
+The LSP adapter negotiates
 [`workspace.workspaceEdit.snippetEditSupport`](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.18/types/textDocumentEdit.md)
 before sending a `SnippetTextEdit`; unsupported clients can show the plain suggestion
 without promising cursor selection. Interactive snippets only operate in the active
@@ -189,7 +190,8 @@ without manually calculating byte ranges or expression IDs.
 Internally, variable, origin, and diagnostic stores use distinct ID types with
 typed indexing. Only the storage module converts IDs to offsets. Source-order
 precedence is carried by `OriginId`; integer expression IDs never decide blame.
-Counts and positional argument/branch indices remain documented `usize` values.
+Semantic argument, parameter, type-argument, and branch positions use distinct
+slot newtypes; raw offsets remain inside the modules that own their storage.
 
 ## Source checking and CLI
 
@@ -234,5 +236,6 @@ unconditional `loop`, and valued breaks are deferred.
 See [the integration specification](../docs/ast-typing-integration-spec.md) and
 [the example guide](../examples/type_inference/README.md). `tests/ast.rs` tests
 actual source through the complete pipeline; CLI integration tests exercise files,
-rendered diagnostics and exit status. Typed IR construction, interfaces, numeric
-families, user-defined types and general extension discovery remain deferred.
+rendered diagnostics and exit status. Typed IR construction, interfaces, and
+user-defined types are integrated; broader numeric families and general extension
+discovery remain future work.
