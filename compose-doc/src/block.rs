@@ -26,167 +26,212 @@ pub(crate) struct BlockHeader {
 /// Returns an error for duplicate options, invalid source-context combinations,
 /// incomplete recovery contracts, or unexpected tokens.
 pub(crate) fn parse_block_header(header: &str) -> Result<BlockHeader, String> {
-    let mut tokens = tokenize(header);
-    let mut lang = None;
-    let mut expected_errors = Vec::new();
-    let mut expected_warnings = Vec::new();
-    let mut stdout = false;
-    let mut example = None;
-    let mut entrypoint = None;
-    let mut file = None;
-    let mut module = false;
-    let mut returns = None;
-    let mut target = Stage::Run;
-    let mut stage_seen = false;
-    let mut upstream = Vec::new();
-    let mut recovery = false;
+    HeaderParser::new(header).parse()
+}
 
-    while let Some(token) = tokens.pop_front() {
-        match token.as_str() {
-            "example" | "entrypoint" | "file" | "stage" => {
-                let values =
-                    parse_code_list(&mut tokens).ok_or("expected one parenthesized value")?;
-                if values.len() != 1 {
-                    return Err(format!("{token} needs one value"));
-                }
-                let value = values[0].clone();
-                match token.as_str() {
-                    "example" => {
-                        if example.replace(value).is_some() {
-                            return Err("duplicate example".into());
-                        }
-                    }
-                    "entrypoint" => {
-                        if entrypoint.replace(value).is_some() {
-                            return Err("duplicate entrypoint".into());
-                        }
-                    }
-                    "file" => {
-                        if file.replace(value).is_some() {
-                            return Err("duplicate file".into());
-                        }
-                    }
-                    "stage" => {
-                        if stage_seen {
-                            return Err("duplicate stage".into());
-                        }
-                        stage_seen = true;
-                        target = Stage::parse(&value).ok_or("unknown analysis stage")?;
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            "returns" => {
-                if tokens.pop_front().as_deref() != Some("(") {
-                    return Err("returns needs a parenthesized type".into());
-                }
-                let mut depth = 1;
-                let mut ty = Vec::new();
-                while let Some(part) = tokens.pop_front() {
-                    if part == "(" {
-                        depth += 1;
-                    }
-                    if part == ")" {
-                        depth -= 1;
-                    }
-                    if depth == 0 {
-                        break;
-                    }
-                    ty.push(part);
-                }
-                if depth != 0 || ty.is_empty() || returns.replace(ty.join(" ")).is_some() {
-                    return Err("invalid or duplicate return type".into());
-                }
-            }
-            "module" => {
-                if module {
-                    return Err("duplicate module marker".into());
-                }
-                module = true;
-            }
-            "recovery" => {
-                if recovery {
-                    return Err("duplicate recovery marker".into());
-                }
-                recovery = true;
-            }
-            "upstream" => {
-                let values =
-                    parse_code_list(&mut tokens).ok_or("upstream needs (stage,codes...)")?;
-                let stage = values
-                    .first()
-                    .and_then(|v| Stage::parse(v))
-                    .ok_or("upstream needs an analysis stage")?;
-                upstream.push((stage, values[1..].to_vec()));
-            }
+/// Mutable parse state for one fenced-block info string.
+struct HeaderParser {
+    tokens: VecDeque<String>,
+    lang: Option<String>,
+    expected_errors: Vec<String>,
+    expected_warnings: Vec<String>,
+    stdout: bool,
+    example: Option<String>,
+    entrypoint: Option<String>,
+    file: Option<String>,
+    module: bool,
+    returns: Option<String>,
+    target: Stage,
+    stage_seen: bool,
+    upstream: Vec<(Stage, Vec<String>)>,
+    recovery: bool,
+}
+
+impl HeaderParser {
+    /// Tokenizes `header` and initializes the default run-stage contract.
+    fn new(header: &str) -> Self {
+        Self {
+            tokens: tokenize(header),
+            lang: None,
+            expected_errors: vec![],
+            expected_warnings: vec![],
+            stdout: false,
+            example: None,
+            entrypoint: None,
+            file: None,
+            module: false,
+            returns: None,
+            target: Stage::Run,
+            stage_seen: false,
+            upstream: vec![],
+            recovery: false,
+        }
+    }
+
+    /// Parses all directives before validating their combined contract.
+    fn parse(mut self) -> Result<BlockHeader, String> {
+        while let Some(token) = self.tokens.pop_front() {
+            self.parse_token(&token)?;
+        }
+        self.finish()
+    }
+
+    /// Applies one leading token and consumes any arguments it owns.
+    fn parse_token(&mut self, token: &str) -> Result<(), String> {
+        match token {
+            "example" | "entrypoint" | "file" | "stage" => self.parse_named(token),
+            "returns" => self.parse_return_type(),
+            "module" => mark_once(&mut self.module, "duplicate module marker"),
+            "recovery" => mark_once(&mut self.recovery, "duplicate recovery marker"),
+            "upstream" => self.parse_upstream(),
             "error" => {
-                let codes = parse_code_list(&mut tokens).ok_or("expected (...) after `error`")?;
-                expected_errors.extend(codes);
+                self.expected_errors.extend(
+                    parse_code_list(&mut self.tokens).ok_or("expected (...) after `error`")?,
+                );
+                Ok(())
             }
             "warn" => {
-                let codes = parse_code_list(&mut tokens).ok_or("expected (...) after `warn`")?;
-                expected_warnings.extend(codes);
+                self.expected_warnings.extend(
+                    parse_code_list(&mut self.tokens).ok_or("expected (...) after `warn`")?,
+                );
+                Ok(())
             }
-            "stdout" => {
-                if stdout {
-                    return Err("`stdout` specified twice".into());
-                }
-                stdout = true;
+            "stdout" => mark_once(&mut self.stdout, "`stdout` specified twice"),
+            other if self.lang.is_none() => {
+                self.lang = Some(other.to_string());
+                Ok(())
             }
-            other => {
-                if lang.is_none() {
-                    lang = Some(other.to_string());
-                } else {
-                    return Err(format!("unexpected token `{other}`"));
-                }
-            }
+            other => Err(format!("unexpected token `{other}`")),
         }
     }
 
-    if entrypoint.is_some() && file.is_some() {
-        return Err("a fence cannot be both entrypoint and file".into());
-    }
-    if file.is_some() && example.is_none() {
-        return Err("file fences need an example identifier".into());
-    }
-    if file.is_some()
-        && (returns.is_some()
-            || stage_seen
-            || recovery
-            || !upstream.is_empty()
-            || !expected_errors.is_empty()
-            || !expected_warnings.is_empty()
-            || stdout)
-    {
-        return Err(
-            "file fences contain module source; place expectations on the entrypoint".into(),
-        );
-    }
-    if module && returns.is_some() {
-        return Err("module source declares its own return types".into());
-    }
-    if recovery != !upstream.is_empty() {
-        return Err("recovery requires explicit upstream expectations".into());
-    }
-    let mut contract = AnalysisContract::ordinary(target);
-    for (stage, codes) in upstream {
-        if stage >= target || target == Stage::Run || contract.upstream.contains_key(&stage) {
-            return Err("invalid recovery stage".into());
+    /// Parses a directive that accepts exactly one parenthesized value.
+    fn parse_named(&mut self, name: &str) -> Result<(), String> {
+        let values = parse_code_list(&mut self.tokens).ok_or("expected one parenthesized value")?;
+        if values.len() != 1 {
+            return Err(format!("{name} needs one value"));
         }
-        contract = contract.recovering(stage, codes);
+        let value = values.into_iter().next().expect("length checked above");
+        let slot = match name {
+            "example" => &mut self.example,
+            "entrypoint" => &mut self.entrypoint,
+            "file" => &mut self.file,
+            "stage" => {
+                if self.stage_seen {
+                    return Err("duplicate stage".into());
+                }
+                self.stage_seen = true;
+                self.target = Stage::parse(&value).ok_or("unknown analysis stage")?;
+                return Ok(());
+            }
+            _ => unreachable!("caller restricts named directives"),
+        };
+        if slot.replace(value).is_some() {
+            return Err(format!("duplicate {name}"));
+        }
+        Ok(())
     }
-    Ok(BlockHeader {
-        example,
-        entrypoint,
-        file,
-        module,
-        returns,
-        contract,
-        lang: lang.unwrap_or_else(|| "text".into()),
-        expected_errors,
-        expected_warnings,
-        stdout,
-    })
+
+    /// Parses a possibly nested type expression from `returns(...)`.
+    fn parse_return_type(&mut self) -> Result<(), String> {
+        if self.tokens.pop_front().as_deref() != Some("(") {
+            return Err("returns needs a parenthesized type".into());
+        }
+        let mut depth = 1;
+        let mut ty = Vec::new();
+        while let Some(part) = self.tokens.pop_front() {
+            depth += usize::from(part == "(");
+            depth -= usize::from(part == ")");
+            if depth == 0 {
+                break;
+            }
+            ty.push(part);
+        }
+        if depth != 0 || ty.is_empty() || self.returns.replace(ty.join(" ")).is_some() {
+            return Err("invalid or duplicate return type".into());
+        }
+        Ok(())
+    }
+
+    /// Parses one upstream recovery-stage expectation.
+    fn parse_upstream(&mut self) -> Result<(), String> {
+        let values = parse_code_list(&mut self.tokens).ok_or("upstream needs (stage,codes...)")?;
+        let stage = values
+            .first()
+            .and_then(|value| Stage::parse(value))
+            .ok_or("upstream needs an analysis stage")?;
+        self.upstream.push((stage, values[1..].to_vec()));
+        Ok(())
+    }
+
+    /// Validates cross-directive invariants and builds the consumer contract.
+    fn finish(self) -> Result<BlockHeader, String> {
+        if self.entrypoint.is_some() && self.file.is_some() {
+            return Err("a fence cannot be both entrypoint and file".into());
+        }
+        if self.file.is_some() && self.example.is_none() {
+            return Err("file fences need an example identifier".into());
+        }
+        if self.file.is_some() && self.file_has_expectations() {
+            return Err(
+                "file fences contain module source; place expectations on the entrypoint".into(),
+            );
+        }
+        if self.module && self.returns.is_some() {
+            return Err("module source declares its own return types".into());
+        }
+        if self.recovery == self.upstream.is_empty() {
+            return Err("recovery requires explicit upstream expectations".into());
+        }
+        let contract = self.analysis_contract()?;
+        Ok(BlockHeader {
+            example: self.example,
+            entrypoint: self.entrypoint,
+            file: self.file,
+            module: self.module,
+            returns: self.returns,
+            contract,
+            lang: self.lang.unwrap_or_else(|| "text".into()),
+            expected_errors: self.expected_errors,
+            expected_warnings: self.expected_warnings,
+            stdout: self.stdout,
+        })
+    }
+
+    /// Reports whether a file-only fence contains entrypoint expectations.
+    fn file_has_expectations(&self) -> bool {
+        self.returns.is_some()
+            || self.stage_seen
+            || self.recovery
+            || !self.upstream.is_empty()
+            || !self.expected_errors.is_empty()
+            || !self.expected_warnings.is_empty()
+            || self.stdout
+    }
+
+    /// Builds the ordered stage contract after validating recovery stages.
+    fn analysis_contract(&self) -> Result<AnalysisContract, String> {
+        let mut contract = AnalysisContract::ordinary(self.target);
+        for (stage, codes) in &self.upstream {
+            if *stage >= self.target
+                || self.target == Stage::Run
+                || contract.upstream.contains_key(stage)
+            {
+                return Err("invalid recovery stage".into());
+            }
+            contract = contract.recovering(*stage, codes.clone());
+        }
+        Ok(contract)
+    }
+}
+
+/// Sets a marker once and reports a directive-specific duplicate error.
+fn mark_once(marker: &mut bool, duplicate: &str) -> Result<(), String> {
+    if *marker {
+        return Err(duplicate.into());
+    }
+    *marker = true;
+    Ok(())
 }
 
 fn tokenize(header: &str) -> VecDeque<String> {
@@ -227,7 +272,7 @@ fn parse_code_list(tokens: &mut VecDeque<String>) -> Option<Vec<String>> {
     while let Some(tok) = tokens.pop_front() {
         match tok.as_str() {
             ")" => return Some(codes),
-            "," => continue,
+            "," => {}
             code => codes.push(code.to_string()),
         }
     }
