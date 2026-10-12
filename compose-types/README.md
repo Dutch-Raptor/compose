@@ -48,7 +48,7 @@ body.check_return(&vector, source(3, 23..33, OriginKind::Return));
 
 let result = body.finish();
 assert!(result.is_valid());
-assert_eq!(result.expression_types[&ExprId::new(2)], vector_type(Type::Int));
+assert_eq!(result.expression_types()[&ExprId::new(2)], vector_type(Type::Int));
 ```
 
 ## Producer contract

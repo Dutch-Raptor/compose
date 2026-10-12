@@ -40,8 +40,8 @@ fn later_constraints_resolve_earlier_aliases() {
     body.equal(&a, &b, origin(3));
     body.equal(&a, &Ty::Int, origin(4));
     let result = body.finish();
-    assert_eq!(result.expression_types[&ExprId::new(1)], Type::Int);
-    assert_eq!(result.expression_types[&ExprId::new(2)], Type::Int);
+    assert_eq!(result.expression_types()[&ExprId::new(1)], Type::Int);
+    assert_eq!(result.expression_types()[&ExprId::new(2)], Type::Int);
     assert!(result.is_valid());
 }
 
@@ -62,9 +62,9 @@ fn conflict_blames_the_later_assignment_and_preserves_earlier_inference() {
     );
     body.record_expression(ExprId::new(3), c);
     let result = body.finish();
-    assert_eq!(result.expression_types[&ExprId::new(3)], Type::Int);
+    assert_eq!(result.expression_types()[&ExprId::new(3)], Type::Int);
     assert!(!result.is_valid());
-    let error = &result.diagnostics.as_slice()[0];
+    let error = &result.diagnostics().as_slice()[0];
     assert_eq!(error.origin, assignment);
     assert_eq!(
         error.payload,
@@ -100,12 +100,12 @@ fn a_failed_function_match_rolls_back_nested_parameter_inference() {
     body.record_expression(ExprId::new(1), vector_type(element));
     let result = body.finish();
     assert_eq!(
-        result.expression_types[&ExprId::new(1)],
+        result.expression_types()[&ExprId::new(1)],
         vector_type(Type::Bool)
     );
-    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics().len(), 1);
     assert_eq!(
-        result.diagnostics.as_slice()[0].path,
+        result.diagnostics().as_slice()[0].path,
         vec![compose_types::TypePath::Return]
     );
 }
@@ -123,9 +123,9 @@ fn recursive_types_are_rejected_without_corrupting_later_inference() {
     body.equal(&b, &Ty::Int, origin(5));
     body.record_expression(ExprId::new(2), b);
     let result = body.finish();
-    assert_eq!(result.expression_types[&ExprId::new(2)], Type::Int);
+    assert_eq!(result.expression_types()[&ExprId::new(2)], Type::Int);
     assert_eq!(
-        result.diagnostics.as_slice()[0].kind(),
+        result.diagnostics().as_slice()[0].kind(),
         compose_types::DiagnosticKind::InfiniteType
     );
 }
@@ -140,14 +140,14 @@ fn missing_types_are_owned_by_the_earliest_definition_without_equating_distinct_
     body.record_expression(ExprId::new(1), Ty::function(vec![first], independent));
     body.record_expression(ExprId::new(2), vector_type(second));
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 1);
-    assert_eq!(result.diagnostics.as_slice()[0].origin, origin(90));
+    assert_eq!(result.diagnostics().len(), 1);
+    assert_eq!(result.diagnostics().as_slice()[0].origin, origin(90));
     assert_eq!(
-        result.diagnostics.as_slice()[0].kind(),
+        result.diagnostics().as_slice()[0].kind(),
         compose_types::DiagnosticKind::CannotInfer { holes: 2 }
     );
-    assert!(result.diagnostics.as_slice()[0].inference.is_none());
-    let Type::Fn(parameters, ret) = &result.expression_types[&ExprId::new(1)] else {
+    assert!(result.diagnostics().as_slice()[0].inference.is_none());
+    let Type::Fn(parameters, ret) = &result.expression_types()[&ExprId::new(1)] else {
         panic!("function shape lost")
     };
     let Type::Unknown(parameter) = &parameters[0].ty else {
@@ -159,7 +159,7 @@ fn missing_types_are_owned_by_the_earliest_definition_without_equating_distinct_
     assert_ne!(parameter, ret);
     assert_eq!(parameter.causes(), ret.causes());
     assert_eq!(
-        result.expression_types[&ExprId::new(2)],
+        result.expression_types()[&ExprId::new(2)],
         vector_type(parameters[0].ty.clone())
     );
 }
@@ -196,16 +196,16 @@ fn generic_references_are_fresh_but_a_bound_constructor_is_monomorphic() {
     );
     body.record_expression(ExprId::new(10), value);
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 2);
+    assert_eq!(result.diagnostics().len(), 2);
     assert_eq!(
-        result.binding_types[&symbol(2)],
+        result.binding_types()[&symbol(2)],
         Type::Fn(vec![], Box::new(vector_type(Type::Int)))
     );
     assert_eq!(
-        result.expression_types[&ExprId::new(7)],
+        result.expression_types()[&ExprId::new(7)],
         vector_type(Type::Bool)
     );
-    assert_eq!(result.expression_types[&ExprId::new(10)], Type::Int);
+    assert_eq!(result.expression_types()[&ExprId::new(10)], Type::Int);
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn unused_generic_bodies_are_checked_with_rigid_parameters() {
     let result = good.finish();
     assert!(result.is_valid());
     assert_eq!(
-        result.expression_types[&ExprId::new(1)],
+        result.expression_types()[&ExprId::new(1)],
         vector_type(Type::Param(parameter(20)))
     );
     let mut bad = TypeResolver::for_function(&Signature::new(vec![parameter(20)], vec![], t));
@@ -254,13 +254,16 @@ fn an_error_dependency_does_not_freeze_a_generic_result() {
     let z = body.call(&identity, &[Argument::new(bad, origin(3))], &origin(4));
     body.equal(&Ty::Int, &z, origin(5));
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics().len(), 1);
     assert_eq!(
-        result.diagnostics.as_slice()[0].kind(),
+        result.diagnostics().as_slice()[0].kind(),
         compose_types::DiagnosticKind::NotCallable
     );
-    assert!(matches!(result.binding_types[&symbol(1)], Type::Unknown(_)));
-    assert_eq!(result.expression_types[&ExprId::new(4)], Type::Int);
+    assert!(matches!(
+        result.binding_types()[&symbol(1)],
+        Type::Unknown(_)
+    ));
+    assert_eq!(result.expression_types()[&ExprId::new(4)], Type::Int);
 }
 
 #[test]
@@ -281,13 +284,13 @@ fn nested_unavailable_components_remain_inferable_in_either_constraint_order() {
         }
         body.record_expression(ExprId::new(2), result);
         let result = body.finish();
-        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics().len(), 1);
         assert_eq!(
-            result.expression_types[&ExprId::new(2)],
+            result.expression_types()[&ExprId::new(2)],
             vector_type(vector_type(Type::Int))
         );
         assert!(matches!(
-            result.expression_types[&ExprId::new(1)],
+            result.expression_types()[&ExprId::new(1)],
             Type::Unknown(_)
         ));
     }
@@ -305,14 +308,14 @@ fn branch_joins_use_equality_with_branch_provenance() {
     );
     assert!(matches!(joined, Completion::Value(_)));
     let result = body.finish();
-    assert_eq!(result.expression_types[&ExprId::new(4)], Type::Int);
-    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.expression_types()[&ExprId::new(4)], Type::Int);
+    assert_eq!(result.diagnostics().len(), 1);
     assert_eq!(
-        result.diagnostics.as_slice()[0].origin.expression,
+        result.diagnostics().as_slice()[0].origin.expression,
         ExprId::new(3)
     );
     assert_eq!(
-        result.diagnostics.as_slice()[0].origin.kind,
+        result.diagnostics().as_slice()[0].origin.kind,
         OriginKind::branch_result(
             ExprId::new(4),
             compose_types::ConditionalBranchSlot::from_index(1),
@@ -320,7 +323,7 @@ fn branch_joins_use_equality_with_branch_provenance() {
         )
     );
     assert_eq!(
-        result.diagnostics.as_slice()[0]
+        result.diagnostics().as_slice()[0]
             .inference
             .as_ref()
             .expect("branch establishment")
@@ -335,15 +338,15 @@ fn wrong_arity_reports_counts_and_retains_the_declared_return_type() {
     let mut body = TypeResolver::new();
     body.call(&Ty::function(vec![Ty::Bool], Ty::Int), &[], &origin(1));
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics().len(), 1);
     assert_eq!(
-        result.diagnostics.as_slice()[0].kind(),
+        result.diagnostics().as_slice()[0].kind(),
         compose_types::DiagnosticKind::Arity {
             expected: 1,
             actual: 0
         }
     );
-    assert_eq!(result.expression_types[&ExprId::new(1)], Type::Int);
+    assert_eq!(result.expression_types()[&ExprId::new(1)], Type::Int);
 }
 
 #[test]
@@ -366,15 +369,15 @@ fn blocked_components_preserve_sibling_inference_but_conflicts_rollback_dependen
         let result = body.finish();
         if conflict {
             assert_eq!(outcome, compose_types::Outcome::Conflicting);
-            assert_eq!(result.diagnostics.len(), 4); // root, mismatch, two independent missing definitions
+            assert_eq!(result.diagnostics().len(), 4); // root, mismatch, two independent missing definitions
             assert!(matches!(
-                result.expression_types[&ExprId::new(3)],
+                result.expression_types()[&ExprId::new(3)],
                 Type::Unknown(_)
             ));
         } else {
             assert_eq!(outcome, compose_types::Outcome::Blocked);
-            assert_eq!(result.diagnostics.len(), 1);
-            assert_eq!(result.expression_types[&ExprId::new(3)], Type::Int);
+            assert_eq!(result.diagnostics().len(), 1);
+            assert_eq!(result.expression_types()[&ExprId::new(3)], Type::Int);
         }
     }
 }
@@ -415,24 +418,24 @@ fn a_missing_else_requires_unit_and_returning_branches_have_no_join_type() {
     );
     assert_eq!(both, Completion::UnreachableValue(Ty::Never));
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics().len(), 1);
     assert_eq!(
-        result.diagnostics.as_slice()[0].origin.expression,
+        result.diagnostics().as_slice()[0].origin.expression,
         ExprId::new(2)
     );
     assert_eq!(
-        result.diagnostics.as_slice()[0].payload,
+        result.diagnostics().as_slice()[0].payload,
         compose_types::DiagnosticPayload::Mismatch {
             expected: Type::Unit,
             actual: Type::Int,
         }
     );
     for id in [3, 6, 17] {
-        assert_eq!(result.expression_types[&ExprId::new(id)], Type::Unit);
+        assert_eq!(result.expression_types()[&ExprId::new(id)], Type::Unit);
     }
-    assert_eq!(result.expression_types[&ExprId::new(10)], Type::Int);
-    assert_eq!(result.expression_types[&ExprId::new(14)], Type::Never);
-    assert!(result.non_completing.contains(&ExprId::new(14)));
+    assert_eq!(result.expression_types()[&ExprId::new(10)], Type::Int);
+    assert_eq!(result.expression_types()[&ExprId::new(14)], Type::Never);
+    assert!(result.non_completing().contains(&ExprId::new(14)));
 }
 
 #[test]
@@ -455,13 +458,13 @@ fn unknown_branches_are_isolated_and_conditions_are_checked_independently() {
             &origin(5),
         );
         let result = body.finish();
-        assert_eq!(result.diagnostics.len(), 2);
+        assert_eq!(result.diagnostics().len(), 2);
         assert_eq!(
-            result.diagnostics.as_slice()[1].origin.kind,
+            result.diagnostics().as_slice()[1].origin.kind,
             OriginKind::Condition
         );
         assert_eq!(
-            result.expression_types[&ExprId::new(5)],
+            result.expression_types()[&ExprId::new(5)],
             vector_type(Type::Int)
         );
     }
@@ -487,13 +490,13 @@ fn early_and_final_returns_obey_the_same_constraint_precedence() {
         }
         body.record_expression(ExprId::new(1), vector_type(element));
         let result = body.finish();
-        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics().len(), 1);
         assert_eq!(
-            result.diagnostics.as_slice()[0].origin,
+            result.diagnostics().as_slice()[0].origin,
             if early { push } else { ret }
         );
         assert_eq!(
-            result.expression_types[&ExprId::new(1)],
+            result.expression_types()[&ExprId::new(1)],
             vector_type(if early { Type::Bool } else { Type::Int })
         );
     }
@@ -525,11 +528,11 @@ fn constructor_return_inference_and_cross_branch_inference_fill_blanks() {
     let result = body.finish();
     assert!(result.is_valid());
     assert_eq!(
-        result.expression_types[&ExprId::new(2)],
+        result.expression_types()[&ExprId::new(2)],
         vector_type(Type::Int)
     );
     assert_eq!(
-        result.expression_types[&ExprId::new(8)],
+        result.expression_types()[&ExprId::new(8)],
         vector_type(Type::Bool)
     );
 }
@@ -555,13 +558,13 @@ fn ordinary_calls_establish_types_in_order_and_keep_successful_arguments() {
     );
     body.record_expression(ExprId::new(2), vector_type(vector));
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics().len(), 1);
     assert_eq!(
-        result.diagnostics.as_slice()[0].origin.expression,
+        result.diagnostics().as_slice()[0].origin.expression,
         ExprId::new(5)
     );
     assert_eq!(
-        result.expression_types[&ExprId::new(2)],
+        result.expression_types()[&ExprId::new(2)],
         vector_type(Type::Int)
     );
 }
@@ -586,8 +589,8 @@ fn unresolved_error_dependencies_propagate_without_annotation_cascades() {
     let wrap = body.reference(symbol(1), &origin(5));
     body.call(&wrap, &[Argument::new(first, origin(6))], &origin(7));
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 1);
-    let Type::App(_, outer) = &result.expression_types[&ExprId::new(7)] else {
+    assert_eq!(result.diagnostics().len(), 1);
+    let Type::App(_, outer) = &result.expression_types()[&ExprId::new(7)] else {
         panic!("outer shape lost")
     };
     let Type::App(_, inner) = &outer[0] else {
@@ -596,7 +599,7 @@ fn unresolved_error_dependencies_propagate_without_annotation_cascades() {
     let Type::Unknown(hole) = &inner[0] else {
         panic!("missing hole")
     };
-    assert_eq!(hole.causes(), &[result.diagnostics.as_slice()[0].id]);
+    assert_eq!(hole.causes(), &[result.diagnostics().as_slice()[0].id]);
 }
 
 #[test]
@@ -618,13 +621,13 @@ fn direct_recursive_types_and_distinct_abstract_parameters_are_rejected() {
         origin(4),
     );
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 2);
+    assert_eq!(result.diagnostics().len(), 2);
     assert_eq!(
-        result.diagnostics.as_slice()[0].kind(),
+        result.diagnostics().as_slice()[0].kind(),
         compose_types::DiagnosticKind::InfiniteType
     );
     assert_eq!(
-        result.diagnostics.as_slice()[1].payload,
+        result.diagnostics().as_slice()[1].payload,
         compose_types::DiagnosticPayload::Mismatch {
             expected: Type::Param(parameter(1)),
             actual: Type::Param(parameter(2)),
@@ -646,7 +649,7 @@ fn reversing_an_alias_equality_does_not_change_diagnostic_evidence() {
         body.equal(&b, &Ty::Int, origin(4));
         body.equal(&b, &Ty::Bool, origin(5));
         body.finish()
-            .diagnostics
+            .diagnostics()
             .iter()
             .map(|error| {
                 (
@@ -694,9 +697,9 @@ fn call_diagnostics_retain_the_evidence_for_an_inferred_callee() {
             &origin(4),
         );
         let result = body.finish();
-        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics().len(), 1);
         assert_eq!(
-            result.diagnostics.as_slice()[0]
+            result.diagnostics().as_slice()[0]
                 .inference
                 .as_ref()
                 .map(|fact| &fact.origin),
@@ -717,23 +720,23 @@ fn rejected_function_value_leaves_its_hole_unresolved_at_the_definition() {
         &origin(3),
     );
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 2);
+    assert_eq!(result.diagnostics().len(), 2);
     assert_eq!(
-        result.diagnostics.as_slice()[0].kind(),
+        result.diagnostics().as_slice()[0].kind(),
         compose_types::DiagnosticKind::Mismatch
     );
     assert_eq!(
-        result.diagnostics.as_slice()[1].kind(),
+        result.diagnostics().as_slice()[1].kind(),
         compose_types::DiagnosticKind::CannotInfer { holes: 1 }
     );
-    assert_eq!(result.diagnostics.as_slice()[1].origin, origin(1));
-    assert!(result.diagnostics.as_slice()[1].inference.is_none());
-    let Type::Fn(parameters, ret) = &result.binding_types[&symbol(1)] else {
+    assert_eq!(result.diagnostics().as_slice()[1].origin, origin(1));
+    assert!(result.diagnostics().as_slice()[1].inference.is_none());
+    let Type::Fn(parameters, ret) = &result.binding_types()[&symbol(1)] else {
         panic!("function structure should survive");
     };
     assert!(matches!(parameters[0].ty, Type::Unknown(_)));
     assert_eq!(**ret, Type::Bool);
-    assert_eq!(result.expression_types[&ExprId::new(3)], Type::Int);
+    assert_eq!(result.expression_types()[&ExprId::new(3)], Type::Int);
 }
 
 #[test]
@@ -756,7 +759,7 @@ fn a_generic_apply_body_checks_without_concrete_usages() {
     let result = body.finish();
     assert!(result.is_valid());
     assert_eq!(
-        result.expression_types[&ExprId::new(2)],
+        result.expression_types()[&ExprId::new(2)],
         Type::Param(parameter(2))
     );
 }
@@ -767,13 +770,13 @@ fn unknown_causes_index_their_diagnostic_collection_directly() {
     let missing = body.fresh(origin(1));
     body.bind_symbol(symbol(1), missing);
     let result = body.finish();
-    let Type::Unknown(unknown) = &result.binding_types[&symbol(1)] else {
+    let Type::Unknown(unknown) = &result.binding_types()[&symbol(1)] else {
         panic!("unresolved type should be unavailable");
     };
     let [cause] = unknown.causes() else {
         panic!("one definition should have one cause");
     };
-    assert_eq!(result.diagnostics[*cause].origin, origin(1));
+    assert_eq!(result.diagnostics()[*cause].origin, origin(1));
 }
 
 #[test]
@@ -786,8 +789,8 @@ fn diagnostic_ids_cannot_silently_cross_body_boundaries() {
     };
     let first = result();
     let second = result();
-    let foreign = first.diagnostics.as_slice()[0].id;
-    let _ = &second.diagnostics[foreign];
+    let foreign = first.diagnostics().as_slice()[0].id;
+    let _ = &second.diagnostics()[foreign];
 }
 
 #[test]
@@ -795,7 +798,7 @@ fn imported_errors_keep_the_original_cause_without_body_diagnostic_cascades() {
     let mut declaration = TypeResolver::new();
     declaration.equal(&Ty::Int, &Ty::Bool, origin(1));
     let declaration = declaration.finish();
-    let cause = declaration.diagnostics.as_slice()[0].id;
+    let cause = declaration.diagnostics().as_slice()[0].id;
     let mut body = TypeResolver::new();
     let unknown = body.import_error(cause, origin(2));
     let slot = body.fresh(origin(3));
@@ -803,9 +806,9 @@ fn imported_errors_keep_the_original_cause_without_body_diagnostic_cascades() {
     body.bind_symbol(symbol(1), vector_type(slot));
     let result = body.finish();
     assert!(!result.is_valid());
-    assert!(result.diagnostics.is_empty());
-    assert!(result.external_errors.contains(&cause));
-    let Type::App(_, element) = &result.binding_types[&symbol(1)] else {
+    assert!(result.diagnostics().is_empty());
+    assert!(result.external_errors().contains(&cause));
+    let Type::App(_, element) = &result.binding_types()[&symbol(1)] else {
         unreachable!()
     };
     let Type::Unknown(hole) = &element[0] else {
@@ -843,7 +846,7 @@ fn nominal_arguments_share_inference_without_equating_distinct_declarations() {
     );
     body.record_expression(ExprId::new(5), actual);
     assert_eq!(
-        body.finish().expression_types[&ExprId::new(5)],
+        body.finish().expression_types()[&ExprId::new(5)],
         Type::App(pair, vec![Type::Int, Type::Bool])
     );
 }

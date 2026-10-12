@@ -33,9 +33,8 @@ fn collect_lambdas<'a>(
             continue;
         }
         if let Some(lambda) = child.cast::<Lambda<'_>>() {
-            let expression = report
-                .source
-                .expression_ids
+            let expression = report.source()
+                .expression_ids()
                 .get_expr_id(lambda.span())
                 .ok_or(Error::MissingFact {
                     span: lambda.span(),
@@ -55,16 +54,16 @@ pub(super) fn emit_lambda(
 ) -> Result<hir::Function, Error> {
     let typing = program
         .report
-        .expressions
-        .bodies
+        .expressions()
+        .bodies()
         .values()
-        .find(|typing| typing.expression_types.contains_key(&expression))
+        .find(|typing| typing.expression_types().contains_key(&expression))
         .ok_or(Error::MissingFact {
             span: lambda.span(),
             fact: "lambda body types",
         })?;
     let signature = typing
-        .expression_types
+        .expression_types()
         .get(&expression)
         .ok_or(Error::MissingFact {
             span: lambda.span(),
@@ -83,12 +82,11 @@ pub(super) fn emit_lambda(
         });
     }
     let mut emitter = program.body_emitter(typing);
-    for capture in typing.captures.get(&expression).into_iter().flatten() {
+    for capture in typing.captures().get(&expression).into_iter().flatten() {
         let name = emitter
-            .report
-            .source
-            .resolution
-            .symbol_table
+            .report.source()
+            .resolution()
+            .symbol_table()
             .get(capture.binding)
             .map(|symbol| symbol.name.clone());
         let ty = emitter.types.lower(&capture.ty)?;
@@ -142,7 +140,7 @@ fn emit_parameters(
         let symbol = emitter.symbol(name.span())?;
         let local_ty = emitter
             .typing
-            .binding_types
+            .binding_types()
             .get(&symbol)
             .ok_or(Error::MissingFact {
                 span: name.span(),

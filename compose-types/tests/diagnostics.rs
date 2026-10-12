@@ -249,15 +249,15 @@ fn annotation_shapes_only_mark_holes_owned_by_that_request() {
     );
     body.record_expression(second_origin.expression, second);
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 3);
-    let first = result.diagnostics.as_slice()[1].to_source_diagnostic();
+    assert_eq!(result.diagnostics().len(), 3);
+    let first = result.diagnostics().as_slice()[1].to_source_diagnostic();
     assert_eq!(
         first.label_message.as_deref(),
         Some("partially inferred type: `Fn(?T1, Unknown) -> Unknown`")
     );
     assert_eq!(first.hints[0], "add a type annotation at this definition");
     assert!(first.notes.is_empty());
-    let second = result.diagnostics.as_slice()[2].to_source_diagnostic();
+    let second = result.diagnostics().as_slice()[2].to_source_diagnostic();
     assert_eq!(
         second.label_message.as_deref(),
         Some("partially inferred type: `?T1`")
@@ -368,9 +368,9 @@ fn full_mismatch_types_are_frozen_before_rollback_and_later_inference() {
         fixture.origin("later", OriginKind::Annotation),
     );
     let result = body.finish();
-    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics().len(), 1);
     assert_eq!(
-        result.diagnostics.as_slice()[0].payload,
+        result.diagnostics().as_slice()[0].payload,
         DiagnosticPayload::Mismatch {
             expected: Type::Fn(
                 vec![compose_typeinfo::FunctionParameter::positional(Type::Int)],
@@ -494,7 +494,7 @@ fn structured_mismatch_renders_with_primary_and_supporting_source_labels() {
 
     let result = body.finish();
     assert_eq!(
-        result.diagnostics.as_slice()[0].payload,
+        result.diagnostics().as_slice()[0].payload,
         DiagnosticPayload::Mismatch {
             expected: Type::Int,
             actual: Type::Bool,
@@ -554,7 +554,7 @@ fn call_failures_carry_the_data_the_renderer_needs() {
         let mut body = TypeResolver::new();
         body.call(&callee, &[], &fixture.origin("call", OriginKind::Call));
         let result = body.finish();
-        assert_eq!(result.diagnostics.as_slice()[0].payload, payload);
+        assert_eq!(result.diagnostics().as_slice()[0].payload, payload);
         let diagnostic = only_diagnostic(&result);
         fixture.assert_labels(&diagnostic, "call", &[]);
         let rendered = fixture.render(diagnostic);
@@ -578,7 +578,7 @@ fn infinite_type_payload_keeps_the_rejected_types_after_later_inference() {
         fixture.origin("definition", OriginKind::Annotation),
     );
     let result = body.finish();
-    let error = &result.diagnostics.as_slice()[0];
+    let error = &result.diagnostics().as_slice()[0];
     let DiagnosticPayload::InfiniteType {
         expected: Type::Unknown(hole),
         actual,
@@ -766,7 +766,7 @@ fn rejected_function_equality_does_not_establish_a_parameter_type() {
         fixture.origin("bad", OriginKind::Assignment),
     );
     let result = body.finish();
-    let errors = result.diagnostics.as_slice();
+    let errors = result.diagnostics().as_slice();
     assert_eq!(errors.len(), 2);
     fixture.assert_labels(&errors[0].to_source_diagnostic(), "rejected", &[]);
     fixture.assert_labels(&errors[1].to_source_diagnostic(), "bad", &["accepted"]);

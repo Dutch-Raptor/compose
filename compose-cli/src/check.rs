@@ -19,7 +19,7 @@ pub(crate) fn check(args: FileArgs, show_types: bool) -> Result<(), CliError> {
     crate::print_diagnostics(
         &world,
         &report.source_diagnostics(),
-        &report.messages.warnings,
+        report.messages().warnings(),
     )?;
     if show_types {
         crate::print_diagnostics(&world, &inferred_type_notes(&report), &[])?;
@@ -34,14 +34,14 @@ pub(crate) fn check(args: FileArgs, show_types: bool) -> Result<(), CliError> {
 /// Projects inferred expression types into source-ordered informational notes.
 fn inferred_type_notes(report: &FileCheckResult) -> Vec<SourceDiagnostic> {
     let mut entries: Vec<_> = report
-        .expressions
-        .bodies
+        .expressions()
+        .bodies()
         .values()
-        .flat_map(|body| &body.expression_types)
+        .flat_map(compose_types::TypingResult::expression_types)
         .filter_map(|(id, ty)| {
             report
-                .source
-                .expression_ids
+                .source()
+                .expression_ids()
                 .get_span(*id)
                 .map(|span| (span, ty))
         })
@@ -54,7 +54,7 @@ fn inferred_type_notes(report: &FileCheckResult) -> Vec<SourceDiagnostic> {
                 span,
                 format!(
                     "type `{}`",
-                    ty.display_with_symbols(Some(&report.source.resolution.symbol_table))
+                    ty.display_with_symbols(Some(report.source().resolution().symbol_table()))
                 ),
             )
         })

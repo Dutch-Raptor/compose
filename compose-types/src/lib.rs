@@ -7,7 +7,10 @@ mod solver;
 mod storage;
 
 pub use diagnostics::Diagnostics;
-pub use facts::{NormalizedArgument, NormalizedCall, PlaceCapability, TypedCapture};
+pub use facts::{
+    GenericBinder, GenericOwnerId, InterfaceLayout, NormalizedArgument, NormalizedCall,
+    PlaceCapability, TypedCapture,
+};
 pub use model::{
     AnnotationSite, AnnotationSuggestion, Argument, Branch, CallArgumentSlot, CallSite,
     CallableKind, Completion, ConditionalBranchSlot, DiagnosticKind, DiagnosticPayload,
@@ -25,5 +28,7 @@ pub use check::{
     CheckDiagnostic, ClassFieldLayout, ClassLayout, FieldInfo, FileCheckResult, FileDeclarations,
     FileDiagnostics, FileExpressions, FileSource, FunctionInfo, Member, check_file, check_program,
 };
-pub use checked::{CheckedProgram, InvalidProgram, check_checked_program};
+pub use checked::{
+    CheckedCall, CheckedCallTarget, CheckedProgram, InvalidProgram, check_checked_program,
+};
 pub use declared::{DeclaredSignature, DeclaredType};

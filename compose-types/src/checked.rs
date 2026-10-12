@@ -5,6 +5,9 @@ use compose_library::World;
 use compose_library::diag::FileResult;
 use compose_project::ModuleGraph;
 
+mod calls;
+pub use calls::{CheckedCall, CheckedCallTarget};
+
 /// A complete, valid static-analysis result paired with its source snapshot.
 ///
 /// `CheckedProgram` can only be constructed by [`check_checked_program`]. Its
@@ -14,9 +17,16 @@ use compose_project::ModuleGraph;
 pub struct CheckedProgram {
     graph: ModuleGraph,
     report: FileCheckResult,
+    /// Complete call decisions, constructed only after the report is valid.
+    calls: calls::CheckedCalls,
 }
 
 impl CheckedProgram {
+    /// Returns complete lowering facts for a checked callable expression.
+    #[must_use]
+    pub fn call(&self, expression: compose_resolve::ExprId) -> Option<&CheckedCall> {
+        self.calls.get(expression)
+    }
     /// Returns the exact module graph and source snapshots that were checked.
     #[must_use]
     pub const fn graph(&self) -> &ModuleGraph {
@@ -81,7 +91,12 @@ pub fn check_checked_program(
 ) -> FileResult<Result<CheckedProgram, InvalidProgram>> {
     let report = check_program(world, &graph)?;
     if report.is_valid() {
-        Ok(Ok(CheckedProgram { graph, report }))
+        let calls = calls::CheckedCalls::new(&report);
+        Ok(Ok(CheckedProgram {
+            graph,
+            report,
+            calls,
+        }))
     } else {
         Ok(Err(InvalidProgram { graph, report }))
     }

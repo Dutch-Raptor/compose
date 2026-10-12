@@ -37,6 +37,11 @@ pub(super) struct Symbols {
 }
 
 impl Symbols {
+    /// Transfers the symbol table and every identity-indexed traversal fact together.
+    pub(super) fn finish(self) -> super::result::SymbolFacts {
+        super::result::SymbolFacts::new(self.table, self.usages, self.unresolved, self.expressions)
+    }
+
     /// Creates empty symbol storage for one resolver traversal.
     pub(super) fn new() -> Self {
         Self {
@@ -104,26 +109,6 @@ impl Symbols {
         self.unresolved
             .last_mut()
             .expect("unresolved symbol inserted")
-    }
-
-    /// Returns the accumulated symbol metadata.
-    pub(super) const fn table(&self) -> &SymbolTable {
-        &self.table
-    }
-
-    /// Returns the accumulated expression bindings.
-    pub(super) const fn expressions(&self) -> &FxHashMap<ExprId, SymbolId> {
-        &self.expressions
-    }
-
-    /// Returns the accumulated successful uses.
-    pub(super) fn usages(&self) -> &[SymbolUsage] {
-        &self.usages
-    }
-
-    /// Returns the accumulated failed lookups.
-    pub(super) fn unresolved(&self) -> &[UnresolvedSymbol] {
-        &self.unresolved
     }
 }
 
@@ -222,9 +207,9 @@ impl Scopes {
         self.frames.bind_in_lexical(scope, name, symbol);
     }
 
-    /// Returns completed scopes in traversal order.
-    pub(super) fn completed(&self) -> Vec<Scope> {
-        self.frames.to_scopes()
+    /// Transfers active and exited scopes from the consumed traversal.
+    pub(super) fn completed(self) -> Vec<Scope> {
+        self.frames.into_scopes()
     }
 }
 
@@ -297,15 +282,33 @@ impl Modules {
 
     /// Installs linked-program context after declarations and aliases are allocated.
     pub(super) fn set_program(&mut self, program: ProgramResolution) {
+        assert!(self.program.is_none(), "linked program already installed");
+        assert_eq!(
+            program.resolver_modules.len(),
+            program.graph_modules.len(),
+            "module routes must be bijective"
+        );
+        for (graph, resolver) in &program.resolver_modules {
+            assert_eq!(
+                program.graph_modules.get(resolver),
+                Some(graph),
+                "module route directions must agree"
+            );
+            assert!(
+                self.entries.iter().any(|module| module.id == *resolver),
+                "module route must name a stored module"
+            );
+        }
         self.program = Some(program);
     }
 
     /// Selects the project and resolver module traversed next.
-    pub(super) const fn select_linked(
-        &mut self,
-        graph: compose_project::ModuleId,
-        resolver: ModuleId,
-    ) {
+    pub(super) fn select_linked(&mut self, graph: compose_project::ModuleId) {
+        let resolver = self
+            .program
+            .as_ref()
+            .and_then(|program| program.resolver_module(graph))
+            .expect("linked graph module must have a resolver route");
         self.graph = Some(graph);
         self.current = resolver;
     }
@@ -326,9 +329,9 @@ impl Modules {
         id
     }
 
-    /// Returns resolver-local module metadata.
-    pub(super) fn entries(&self) -> &[Module] {
-        &self.entries
+    /// Transfers namespace metadata and its matching linked-program routes.
+    pub(super) fn finish(self) -> (Vec<Module>, Option<ProgramResolution>) {
+        (self.entries, self.program)
     }
 }
 
@@ -455,8 +458,8 @@ impl Captures {
         source
     }
 
-    /// Returns finalized capture bindings by lambda expression.
-    pub(super) const fn by_lambda(&self) -> &FxHashMap<ExprId, Vec<SymbolId>> {
-        &self.by_lambda
+    /// Transfers finalized captures from the consumed traversal.
+    pub(super) fn finish(self) -> FxHashMap<ExprId, Vec<SymbolId>> {
+        self.by_lambda
     }
 }

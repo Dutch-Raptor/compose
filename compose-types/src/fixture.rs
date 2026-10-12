@@ -62,7 +62,7 @@ pub fn check_fixture(world: &TestWorld, contract: &AnalysisContract) -> FileResu
             })
         })
         .collect();
-    for warning in &report.messages.warnings {
+    for warning in report.messages().warnings() {
         if !frontend.warnings.contains(warning) {
             frontend.warnings.push(warning.clone());
         }

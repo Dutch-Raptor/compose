@@ -24,7 +24,7 @@ pub(crate) fn print_resolution(
     expression_ids: &ExprIdTable,
     resolution: &ResolutionResult,
 ) -> Result<(), compose_codespan_reporting::files::Error> {
-    for unresolved in &resolution.unresolved_symbols {
+    for unresolved in resolution.unresolved_symbols() {
         let span = expression_ids
             .get_span(unresolved.expr_id)
             .expect("resolved expression must retain its source span");
@@ -33,13 +33,17 @@ pub(crate) fn print_resolution(
         crate::print_diagnostics(world, &[diagnostic], &[])?;
     }
 
-    crate::print_diagnostics(world, resolution.sink.errors(), resolution.sink.warnings())?;
+    crate::print_diagnostics(
+        world,
+        resolution.sink().errors(),
+        resolution.sink().warnings(),
+    )?;
 
-    let mut symbols = resolution.symbol_table.iter().collect::<Vec<_>>();
+    let mut symbols = resolution.symbol_table().iter().collect::<Vec<_>>();
     symbols.sort_by_key(|(id, _)| *id);
     for (id, symbol) in symbols {
         let usages = resolution
-            .usages
+            .usages()
             .iter()
             .filter(|usage| usage.symbol_id == *id)
             .collect::<Vec<_>>();

@@ -130,9 +130,9 @@ impl Fixture {
 
 /// Require exactly one emitted error and convert it through the real adapter.
 pub(crate) fn only_diagnostic(result: &TypingResult) -> SourceDiagnostic {
-    assert_eq!(result.diagnostics.len(), 1, "{:#?}", result.diagnostics);
+    assert_eq!(result.diagnostics().len(), 1, "{:#?}", result.diagnostics());
     result
-        .diagnostics
+        .diagnostics()
         .as_slice()
         .first()
         .expect("one diagnostic")

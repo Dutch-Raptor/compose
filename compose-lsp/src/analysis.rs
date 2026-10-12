@@ -76,9 +76,15 @@ fn enclosing_bounds(
     if let Some(item) = node.cast::<FnItem<'_>>()
         && let Some(signature) = item
             .try_name()
-            .and_then(|name| report.source.expression_ids.get_expr_id(name.span()))
-            .and_then(|expr| report.source.resolution.expr_to_symbol.get(&expr))
-            .and_then(|symbol| report.source.resolution.symbol_table.function_id(*symbol))
+            .and_then(|name| report.source().expression_ids().get_expr_id(name.span()))
+            .and_then(|expr| report.source().resolution().expr_to_symbol().get(&expr))
+            .and_then(|symbol| {
+                report
+                    .source()
+                    .resolution()
+                    .symbol_table()
+                    .function_id(*symbol)
+            })
             .and_then(|id| report.function(id))
             .map(|function| function.signature)
     {
@@ -161,12 +167,12 @@ impl Document {
             return vec![];
         }
         let receiver = report
-            .expressions
-            .bodies
+            .expressions()
+            .bodies()
             .values()
-            .flat_map(|body| &body.expression_types)
+            .flat_map(compose_types::TypingResult::expression_types)
             .filter_map(|(expr, ty)| {
-                let span = report.source.expression_ids.get_span(*expr)?;
+                let span = report.source().expression_ids().get_span(*expr)?;
                 let range = span.range()?;
                 (span.id() == Some(self.source.id()) && range.end == dot).then_some((
                     range.len(),
@@ -215,7 +221,7 @@ impl Document {
         };
         let report = compose_types::check_file(&world)?;
         let mut diagnostics = report.source_diagnostics();
-        diagnostics.extend(report.messages.warnings.iter().cloned());
+        diagnostics.extend(report.messages().warnings().iter().cloned());
         Ok(Self {
             uri,
             version,
@@ -247,7 +253,7 @@ impl Document {
         };
         let report = compose_types::check_program(&world, graph)?;
         let mut diagnostics = report.source_diagnostics();
-        diagnostics.extend(report.messages.warnings.iter().cloned());
+        diagnostics.extend(report.messages().warnings().iter().cloned());
         Ok(Self {
             uri,
             version,
@@ -345,13 +351,13 @@ impl Document {
         let offset = positions::offset(&self.text, position)?;
         let report = self.report.as_ref()?;
         report
-            .source
-            .resolution
-            .expr_to_symbol
+            .source()
+            .resolution()
+            .expr_to_symbol()
             .iter()
-            .chain(report.expressions.members.iter())
+            .chain(report.expressions().members().iter())
             .filter_map(|(expr, symbol)| {
-                let span = report.source.expression_ids.get_span(*expr)?;
+                let span = report.source().expression_ids().get_span(*expr)?;
                 if span.id()? != self.source.id() {
                     return None;
                 }
@@ -369,7 +375,7 @@ impl Document {
     /// Finds the declaration location of a resolved symbol.
     fn definition_of(&self, symbol: SymbolId) -> Option<Location> {
         let report = self.report.as_ref()?;
-        let symbol = report.source.resolution.symbol_table.get(symbol)?;
+        let symbol = report.source().resolution().symbol_table().get(symbol)?;
         if let Some((file, range)) = &symbol.definition_location {
             let source = if *file == self.source.id() {
                 &self.source
@@ -389,7 +395,7 @@ impl Document {
             ));
         }
         let origin = symbol.symbol_origin.expr_id()?;
-        self.location(report.source.expression_ids.get_span(origin)?)
+        self.location(report.source().expression_ids().get_span(origin)?)
     }
 
     /// Resolves go-to-definition at the requested position.
@@ -401,7 +407,7 @@ impl Document {
     /// aliases, in contrast, have their own spelling and must remain independent.
     /// Normalizes aliases and capture identities for coordinated rename.
     fn rename_identity(&self, mut id: SymbolId) -> Option<SymbolId> {
-        let symbols = &self.report.as_ref()?.source.resolution.symbol_table;
+        let symbols = self.report.as_ref()?.source().resolution().symbol_table();
         for _ in 0..=symbols.iter().count() {
             match symbols.get(id)?.symbol_origin {
                 SymbolOrigin::Capture { source, .. } => id = source,
@@ -445,20 +451,22 @@ impl Document {
         let report = self.report.as_ref()?;
         let (expr, symbol) = self.symbol_at(position)?;
         let symbol = self.rename_identity(symbol)?;
-        let binding = report.source.resolution.symbol_table.get(symbol)?;
+        let binding = report.source().resolution().symbol_table().get(symbol)?;
         let origin = binding.symbol_origin.expr_id()?;
-        let origin_span = report.source.expression_ids.get_span(origin)?;
+        let origin_span = report.source().expression_ids().get_span(origin)?;
         self.name_location(origin_span, &binding.name)?;
-        let location =
-            self.name_location(report.source.expression_ids.get_span(expr)?, &binding.name)?;
+        let location = self.name_location(
+            report.source().expression_ids().get_span(expr)?,
+            &binding.name,
+        )?;
         // A source implementation of a builtin contract cannot rename that
         // contract. Every member in a rename family must have a source name.
         for member in self.rename_family(symbol) {
-            let member = report.source.resolution.symbol_table.get(member)?;
+            let member = report.source().resolution().symbol_table().get(member)?;
             self.name_location(
                 report
-                    .source
-                    .expression_ids
+                    .source()
+                    .expression_ids()
                     .get_span(member.symbol_origin.expr_id()?)?,
                 &member.name,
             )?;
@@ -472,26 +480,26 @@ impl Document {
             return vec![symbol];
         };
         let contract = report
-            .declarations
-            .implementation_members
+            .declarations()
+            .implementation_members()
             .iter()
             .find(|(_, member)| member.symbol() == symbol)
             .and_then(|((index, name), _)| {
                 let DeclaredType::App(interface, _) = &report
-                    .declarations
-                    .implementations
+                    .declarations()
+                    .implementations()
                     .get(index.index())?
                     .interface
                 else {
                     return None;
                 };
-                report.declarations.declared_members.iter().find(|member| member.name == *name
+                report.declarations().declared_members().iter().find(|member| member.name == *name
                     && matches!(&member.owner, DeclaredType::App(owner, _) if owner == interface))
             })
             .or_else(|| {
                 report
-                    .declarations
-                    .declared_members
+                    .declarations()
+                    .declared_members()
                     .iter()
                     .find(|member| member.symbol.symbol() == symbol)
             });
@@ -504,12 +512,11 @@ impl Document {
         let mut family = vec![contract.symbol.symbol()];
         family.extend(
             report
-                .declarations
-                .implementation_members
+                .declarations().implementation_members()
                 .iter()
                 .filter_map(|((index, name), member)| {
                     (name == &contract.name
-                        && matches!(&report.declarations.implementations.get(index.index())?.interface,
+                        && matches!(&report.declarations().implementations().get(index.index())?.interface,
                 DeclaredType::App(interface, _) if interface == owner))
                     .then_some(member.symbol())
                 }),
@@ -532,17 +539,17 @@ impl Document {
         let family = self.rename_family(symbol);
         let report = self.report.as_ref()?;
         let mut locations: Vec<_> = report
-            .source
-            .resolution
-            .expr_to_symbol
+            .source()
+            .resolution()
+            .expr_to_symbol()
             .iter()
-            .chain(report.expressions.members.iter())
+            .chain(report.expressions().members().iter())
             .map(|(expr, id)| (*expr, *id))
             .chain(
                 report
-                    .source
-                    .resolution
-                    .usages
+                    .source()
+                    .resolution()
+                    .usages()
                     .iter()
                     .map(|usage| (usage.expr_id, usage.symbol_id)),
             )
@@ -551,19 +558,20 @@ impl Document {
                     .is_some_and(|id| family.contains(&id))
             })
             .filter_map(|(expr, _)| {
-                self.name_location(report.source.expression_ids.get_span(expr)?, &name)
+                self.name_location(report.source().expression_ids().get_span(expr)?, &name)
             })
             .collect();
         for member in family {
             let origin = report
-                .source
-                .resolution
-                .symbol_table
+                .source()
+                .resolution()
+                .symbol_table()
                 .get(member)?
                 .symbol_origin
                 .expr_id()?;
-            locations
-                .push(self.name_location(report.source.expression_ids.get_span(origin)?, &name)?);
+            locations.push(
+                self.name_location(report.source().expression_ids().get_span(origin)?, &name)?,
+            );
         }
         locations.sort_by_key(|location| {
             (
@@ -582,9 +590,9 @@ impl Document {
             .and_then(|(symbol, _, _)| {
                 self.report
                     .as_ref()?
-                    .source
-                    .resolution
-                    .symbol_table
+                    .source()
+                    .resolution()
+                    .symbol_table()
                     .get(symbol)
             })
             .is_some_and(|symbol| symbol.symbol_kind == SymbolKind::Field)
@@ -607,7 +615,7 @@ impl Document {
         let Some(program) = self
             .report
             .as_ref()
-            .and_then(|report| report.source.resolution.program.as_ref())
+            .and_then(|report| report.source().resolution().program().as_ref())
         else {
             return Ok(vec![]);
         };
@@ -615,7 +623,7 @@ impl Document {
             return Ok(vec![]);
         };
         let compose_resolve::program::DeclarationKind::Module(module) =
-            program.index.declaration(declaration).kind
+            program.index().declaration(declaration).kind
         else {
             return Ok(vec![]);
         };
@@ -757,11 +765,11 @@ impl Document {
         expr: ExprId,
         symbol_id: SymbolId,
     ) -> Option<HoverTarget> {
-        let symbols = &report.source.resolution.symbol_table;
+        let symbols = report.source().resolution().symbol_table();
         let symbol = symbols.get(symbol_id)?;
         let canonical = symbols.canonical(symbol_id);
         let value = Self::symbol_hover_value(report, expr, symbol_id, canonical)?;
-        let span = report.source.expression_ids.get_span(expr)?;
+        let span = report.source().expression_ids().get_span(expr)?;
         let mut documentation = symbol.documentation.as_deref().map(str::to_owned);
         if let Some(implementation) = Self::implementation_documentation(report, canonical, span) {
             documentation = Some(format!(
@@ -784,7 +792,7 @@ impl Document {
         symbol_id: SymbolId,
         canonical: SymbolId,
     ) -> Option<String> {
-        let symbols = &report.source.resolution.symbol_table;
+        let symbols = report.source().resolution().symbol_table();
         let symbol = symbols.get(symbol_id)?;
         if let Some(signature) = symbols
             .function_id(canonical)
@@ -797,10 +805,10 @@ impl Document {
                 signature,
             ));
         }
-        if let Some(ty) = report.expressions.bodies.values().find_map(|body| {
-            body.expression_types
+        if let Some(ty) = report.expressions().bodies().values().find_map(|body| {
+            body.expression_types()
                 .get(&expr)
-                .or_else(|| body.binding_types.get(&symbol_id))
+                .or_else(|| body.binding_types().get(&symbol_id))
         }) {
             return Some(format!(
                 "{}: {}",
@@ -828,13 +836,13 @@ impl Document {
         name: &str,
         signature: &compose_typeinfo::FunctionSignature<DeclaredType>,
     ) -> String {
-        let symbols = &report.source.resolution.symbol_table;
+        let symbols = report.source().resolution().symbol_table();
         let own_self = signature
             .bounds
             .iter()
             .find_map(|(subject, interface, mode)| match (subject, interface) {
                 (DeclaredType::Param(parameter), DeclaredType::App(identity, _))
-                    if report.declarations.interface_self.get(identity) == Some(parameter) =>
+                    if report.declarations().interface_self().get(identity) == Some(parameter) =>
                 {
                     Some((*parameter, *mode))
                 }
@@ -906,17 +914,17 @@ impl Document {
         span: Span,
     ) -> Option<&str> {
         let member = report
-            .declarations
-            .declared_members
+            .declarations()
+            .declared_members()
             .iter()
             .find(|member| member.symbol.symbol() == canonical)?;
         let implementation = report
-            .expressions
-            .bodies
+            .expressions()
+            .bodies()
             .values()
-            .flat_map(|body| &body.evidence)
+            .flat_map(compose_types::TypingResult::evidence)
             .filter_map(|(use_expr, evidence)| {
-                let use_span = report.source.expression_ids.get_span(*use_expr)?;
+                let use_span = report.source().expression_ids().get_span(*use_expr)?;
                 let use_range = use_span.range()?;
                 let range = span.range()?;
                 if use_span.id() != span.id()
@@ -941,8 +949,8 @@ impl Document {
             .min_by_key(|(length, _)| *length)
             .map(|(_, implementation)| implementation)?;
         let function = report
-            .declarations
-            .implementation_members
+            .declarations()
+            .implementation_members()
             .get(&(implementation, member.name.clone()))?;
         report
             .function(*function)?
@@ -955,14 +963,14 @@ impl Document {
     /// Builds hover data for the narrowest literal expression at a position.
     fn literal_hover(&self, report: &FileCheckResult, position: Position) -> Option<HoverTarget> {
         let byte = positions::offset(&self.text, position)?;
-        let symbols = &report.source.resolution.symbol_table;
+        let symbols = report.source().resolution().symbol_table();
         let (span, ty) = report
-            .expressions
-            .bodies
+            .expressions()
+            .bodies()
             .values()
-            .flat_map(|body| &body.expression_types)
+            .flat_map(compose_types::TypingResult::expression_types)
             .filter_map(|(expr, ty)| {
-                let span = report.source.expression_ids.get_span(*expr)?;
+                let span = report.source().expression_ids().get_span(*expr)?;
                 let range = span.range()?;
                 let text = self.source.span_text(span)?.trim();
                 let literal = text == "true" || text == "false" || text.parse::<i64>().is_ok();
@@ -979,15 +987,15 @@ impl Document {
     /// Combines type text, documentation, and coercion information into LSP markup.
     fn hover_contents(report: &FileCheckResult, target: &HoverTarget) -> HoverContents {
         let coercion = report
-            .source
-            .expression_ids
+            .source()
+            .expression_ids()
             .get_expr_id(target.span)
             .and_then(|expr| {
                 report
-                    .expressions
-                    .bodies
+                    .expressions()
+                    .bodies()
                     .values()
-                    .find_map(|body| body.coercions.get(&expr))
+                    .find_map(|body| body.coercions().get(&expr))
             })
             .map(|(_, interface, _)| {
                 format!("\n\nCoerced to `{interface}` using its implementation.")
@@ -1032,13 +1040,13 @@ impl Document {
             return vec![];
         };
         let mut locations: Vec<_> = report
-            .source
-            .resolution
-            .usages
+            .source()
+            .resolution()
+            .usages()
             .iter()
             .filter(|usage| usage.symbol_id == symbol)
             .filter_map(|usage| {
-                self.location(report.source.expression_ids.get_span(usage.expr_id)?)
+                self.location(report.source().expression_ids().get_span(usage.expr_id)?)
             })
             .collect();
         if include_declaration {

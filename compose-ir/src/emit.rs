@@ -50,10 +50,10 @@ pub fn type_table(input: &Input<'_>) -> Result<TypeTable, TypeError> {
 
 fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
     let report = input.checked_program().report();
-    let symbols = &report.source.resolution.symbol_table;
+    let symbols = report.source().resolution().symbol_table();
     let mut lowerer = TypeLowerer::new();
 
-    for signature in report.declarations.signatures.values() {
+    for signature in report.declarations().signatures().values() {
         lowerer.register_parameters(signature.type_parameters.iter().map(|parameter| {
             let name = symbols
                 .get(*parameter)
@@ -71,15 +71,15 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
     }
 
     for ty in report
-        .declarations
-        .type_templates
+        .declarations()
+        .type_templates()
         .values()
-        .chain(report.declarations.member_types.values())
+        .chain(report.declarations().member_types().values())
     {
         register_declared_parameters(&mut lowerer, symbols, ty);
         lowerer.lower_declared(ty)?;
     }
-    for implementation in &report.declarations.implementations {
+    for implementation in report.declarations().implementations() {
         let mut types = vec![&implementation.target, &implementation.interface];
         for (target, interface, _) in &implementation.bounds {
             types.push(target);
@@ -101,23 +101,23 @@ fn collect_types(input: &Input<'_>) -> Result<TypeLowerer, TypeError> {
         }
     }
 
-    for body in report.expressions.bodies.values() {
-        for substitutions in body.instantiations.values() {
+    for body in report.expressions().bodies().values() {
+        for substitutions in body.instantiations().values() {
             for ty in substitutions.values() {
                 lowerer.lower(ty)?;
             }
         }
-        for evidence in body.evidence.values().flatten() {
+        for evidence in body.evidence().values().flatten() {
             lower_evidence(&mut lowerer, evidence)?;
         }
-        for (target, _, _) in body.coercions.values() {
+        for (target, _, _) in body.coercions().values() {
             lowerer.lower(target)?;
         }
         for ty in body
-            .expression_types
+            .expression_types()
             .values()
-            .chain(body.binding_types.values())
-            .chain(body.captures.values().flatten().map(|capture| &capture.ty))
+            .chain(body.binding_types().values())
+            .chain(body.captures().values().flatten().map(|capture| &capture.ty))
         {
             lowerer.lower(ty)?;
         }

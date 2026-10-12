@@ -129,8 +129,8 @@ fn emit_class_layouts(
     types: &mut TypeLowerer,
 ) -> Result<EcoVec<hir::ClassLayout>, Error> {
     report
-        .declarations
-        .class_layouts
+        .declarations()
+        .class_layouts()
         .iter()
         .map(|layout| {
             Ok(hir::ClassLayout {
@@ -175,25 +175,23 @@ fn source_functions<'a>(input: &'a Input<'_>) -> Result<Vec<(FnItem<'a>, Functio
                 span: item.span(),
                 fact: "function name",
             })?;
-            let expression = report
-                .source
-                .expression_ids
+            let expression = report.source()
+                .expression_ids()
                 .get_expr_id(name.span())
                 .ok_or(Error::MissingFact {
                     span: name.span(),
                     fact: "function name identity",
                 })?;
-            let symbol = report
-                .source
-                .resolution
-                .expr_to_symbol
+            let symbol = report.source()
+                .resolution()
+                .expr_to_symbol()
                 .get(&expression)
                 .copied()
                 .ok_or(Error::MissingFact {
                     span: name.span(),
                     fact: "resolved function symbol",
                 })?;
-            let symbols = &report.source.resolution.symbol_table;
+            let symbols = report.source().resolution().symbol_table();
             let canonical = symbols.canonical(symbol);
             let function = symbols.function_id(canonical).ok_or(Error::MissingFact {
                 span: name.span(),
@@ -247,17 +245,16 @@ impl<'report> ProgramEmitter<'report> {
     ) -> Result<hir::Function, Error> {
         let signature = self
             .report
-            .declarations
-            .signatures
+            .declarations()
+            .signatures()
             .get(&function_id)
             .ok_or(Error::MissingFact {
                 span: item.span(),
                 fact: "function signature",
             })?;
         let body_id = self
-            .report
-            .source
-            .expression_ids
+            .report.source()
+            .expression_ids()
             .get_expr_id(item.span())
             .ok_or(Error::MissingFact {
                 span: item.span(),
@@ -265,8 +262,8 @@ impl<'report> ProgramEmitter<'report> {
             })?;
         let typing = self
             .report
-            .expressions
-            .bodies
+            .expressions()
+            .bodies()
             .get(&body_id)
             .ok_or(Error::MissingFact {
                 span: item.span(),
@@ -282,18 +279,16 @@ impl<'report> ProgramEmitter<'report> {
         let entry_region = emitter.emit_block(body.to_untyped(), RegionExit::Return)?;
         let entry = emitter.add_region(entry_region);
         let symbol = emitter
-            .report
-            .source
-            .resolution
-            .symbol_table
+            .report.source()
+            .resolution()
+            .symbol_table()
             .get(function_id)
             .expect("checked function identity")
             .metadata();
         let module = emitter
-            .report
-            .source
-            .resolution
-            .modules
+            .report.source()
+            .resolution()
+            .modules()
             .iter()
             .find(|module| module.id == symbol.module_id)
             .map_or("root", |module| module.name.as_str());
@@ -373,7 +368,7 @@ impl BodyEmitter<'_, '_> {
             let symbol = self.symbol(name.span())?;
             let local_ty = self
                 .typing
-                .binding_types
+                .binding_types()
                 .get(&symbol)
                 .ok_or(Error::MissingFact {
                     span: name.span(),
@@ -432,7 +427,7 @@ impl BodyEmitter<'_, '_> {
                     let symbol = self.symbol(name.span())?;
                     let ty = self
                         .typing
-                        .binding_types
+                        .binding_types()
                         .get(&symbol)
                         .ok_or(Error::MissingFact {
                             span: name.span(),
@@ -523,7 +518,7 @@ impl BodyEmitter<'_, '_> {
         let id = self.expression(expression.span())?;
         let ty = self
             .typing
-            .expression_types
+            .expression_types()
             .get(&id)
             .ok_or(Error::MissingFact {
                 span: expression.span(),
@@ -541,12 +536,11 @@ impl BodyEmitter<'_, '_> {
                 if let Some(local) = self.local_ids.get(&symbol) {
                     hir::NodeKind::Load(hir::Place::Local(*local))
                 } else {
-                    let canonical = self.report.source.resolution.symbol_table.canonical(symbol);
+                    let canonical = self.report.source().resolution().symbol_table().canonical(symbol);
                     let function = self
-                        .report
-                        .source
-                        .resolution
-                        .symbol_table
+                        .report.source()
+                        .resolution()
+                        .symbol_table()
                         .function_id(canonical)
                         .and_then(|function| self.function_ids.get(&function).copied())
                         .ok_or(Error::Unsupported {
@@ -709,8 +703,7 @@ impl BodyEmitter<'_, '_> {
                 fact: "lambda HIR identity",
             })?;
         let captures = self
-            .typing
-            .captures
+            .typing.captures()
             .get(&expression)
             .into_iter()
             .flatten()
@@ -962,7 +955,7 @@ impl BodyEmitter<'_, '_> {
 
     fn emit_store_place(&mut self, expression: Expr<'_>) -> Result<hir::Place, Error> {
         let id = self.expression(expression.span())?;
-        if self.typing.place_capabilities.get(&id) != Some(&PlaceCapability::Mutable) {
+        if self.typing.place_capabilities().get(&id) != Some(&PlaceCapability::Mutable) {
             return Err(Error::MissingFact {
                 span: expression.span(),
                 fact: "mutable assignment place",
@@ -983,7 +976,7 @@ impl BodyEmitter<'_, '_> {
             Expr::FieldAccess(access) => {
                 let ty = self
                     .typing
-                    .expression_types
+                    .expression_types()
                     .get(&id)
                     .ok_or(Error::MissingFact {
                         span: expression.span(),
@@ -1026,15 +1019,14 @@ impl BodyEmitter<'_, '_> {
         let expression = self.expression(span)?;
         let symbol = self
             .report
-            .expressions
-            .members
+            .expressions()
+            .members()
             .get(&expression)
             .copied()
             .or_else(|| {
-                self.report
-                    .source
-                    .resolution
-                    .expr_to_symbol
+                self.report.source()
+                    .resolution()
+                    .expr_to_symbol()
                     .get(&expression)
                     .copied()
             })
@@ -1042,12 +1034,11 @@ impl BodyEmitter<'_, '_> {
                 span,
                 fact: "resolved field symbol",
             })?;
-        let canonical = self.report.source.resolution.symbol_table.canonical(symbol);
+        let canonical = self.report.source().resolution().symbol_table().canonical(symbol);
         let field = self
-            .report
-            .source
-            .resolution
-            .symbol_table
+            .report.source()
+            .resolution()
+            .symbol_table()
             .field_id(canonical)
             .unwrap_or_else(|| FieldId::from_symbol(canonical));
         self.report.field_layout(field).ok_or(Error::MissingFact {
@@ -1090,18 +1081,16 @@ impl BodyEmitter<'_, '_> {
         callee_id: ExprId,
     ) -> Result<(Option<FunctionId>, hir::CallTarget), Error> {
         let selected = self
-            .report
-            .source
-            .resolution
-            .expr_to_symbol
+            .report.source()
+            .resolution()
+            .expr_to_symbol()
             .get(&callee_id)
             .copied()
-            .map(|symbol| self.report.source.resolution.symbol_table.canonical(symbol))
+            .map(|symbol| self.report.source().resolution().symbol_table().canonical(symbol))
             .and_then(|symbol| {
-                self.report
-                    .source
-                    .resolution
-                    .symbol_table
+                self.report.source()
+                    .resolution()
+                    .symbol_table()
                     .function_id(symbol)
             });
         let target = if let Some(function) = selected {
@@ -1111,7 +1100,7 @@ impl BodyEmitter<'_, '_> {
                 let declaration = self.externals.intern(function);
                 let signature =
                     self.typing
-                        .expression_types
+                        .expression_types()
                         .get(&callee_id)
                         .ok_or(Error::MissingFact {
                             span: callee.span(),
@@ -1153,7 +1142,7 @@ impl BodyEmitter<'_, '_> {
     ) -> Result<EcoVec<hir::CallArgument>, Error> {
         let normalized = self
             .typing
-            .normalized_calls
+            .normalized_calls()
             .get(&call_id)
             .ok_or(Error::MissingFact {
                 span,
@@ -1199,9 +1188,9 @@ impl BodyEmitter<'_, '_> {
         span: Span,
     ) -> Result<EcoVec<TypeId>, Error> {
         let arguments = selected
-            .and_then(|function| self.report.declarations.signatures.get(&function))
+            .and_then(|function| self.report.declarations().signatures().get(&function))
             .map(|signature| {
-                let substitutions = self.typing.instantiations.get(&callee_id);
+                let substitutions = self.typing.instantiations().get(&callee_id);
                 signature
                     .type_parameters
                     .iter()
@@ -1225,7 +1214,7 @@ impl BodyEmitter<'_, '_> {
     fn reject_call_evidence(&self, callee_id: ExprId, span: Span) -> Result<(), Error> {
         if self
             .typing
-            .evidence
+            .evidence()
             .get(&callee_id)
             .is_some_and(|e| !e.is_empty())
         {
@@ -1268,9 +1257,8 @@ impl BodyEmitter<'_, '_> {
     }
 
     fn expression(&self, span: Span) -> Result<ExprId, Error> {
-        self.report
-            .source
-            .expression_ids
+        self.report.source()
+            .expression_ids()
             .get_expr_id(span)
             .ok_or(Error::MissingFact {
                 span,
@@ -1280,10 +1268,9 @@ impl BodyEmitter<'_, '_> {
 
     fn symbol(&self, span: Span) -> Result<SymbolId, Error> {
         let expression = self.expression(span)?;
-        self.report
-            .source
-            .resolution
-            .expr_to_symbol
+        self.report.source()
+            .resolution()
+            .expr_to_symbol()
             .get(&expression)
             .copied()
             .ok_or(Error::MissingFact {

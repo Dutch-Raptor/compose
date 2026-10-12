@@ -56,10 +56,10 @@ pub fn resolve_fixture(world: &TestWorld, contract: &AnalysisContract) -> Resolv
     for (_, module) in world.graph.modules() {
         result.expression_ids.visit_node(module.source.root_node());
     }
-    let mut resolver = NameResolver::new(&result.expression_ids, world);
+    let resolver = NameResolver::new(&result.expression_ids, world);
     let report = resolver.resolve_program(&world.graph);
-    result.errors = report.sink.errors().to_vec();
-    for unresolved in &report.unresolved_symbols {
+    result.errors = report.sink().errors().to_vec();
+    for unresolved in report.unresolved_symbols() {
         if let Some(span) = result.expression_ids.get_span(unresolved.expr_id) {
             let mut diagnostic =
                 SourceDiagnostic::error(span, format!("unresolved symbol `{}`", unresolved.name));
@@ -69,7 +69,7 @@ pub fn resolve_fixture(world: &TestWorld, contract: &AnalysisContract) -> Resolv
     }
     result
         .warnings
-        .extend(report.sink.warnings().iter().cloned());
+        .extend(report.sink().warnings().iter().cloned());
     result.reached = Stage::Resolve;
     result.stages.push((Stage::Resolve, result.errors.clone()));
     result.report = Some(report);

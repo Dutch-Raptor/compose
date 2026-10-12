@@ -201,12 +201,12 @@ pub(crate) struct Frames {
 }
 
 impl Frames {
-    pub(crate) fn to_scopes(&self) -> Vec<Scope> {
+    /// Transfers active and exited scopes without duplicating their bindings.
+    pub(crate) fn into_scopes(self) -> Vec<Scope> {
         self.stack
-            .iter()
-            .flat_map(|s| s.stack.iter())
-            .chain(self.scopes.values())
-            .cloned()
+            .into_iter()
+            .flat_map(|s| s.stack)
+            .chain(self.scopes.into_values())
             .collect()
     }
 }

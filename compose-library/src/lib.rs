@@ -46,6 +46,8 @@ pub use foundations::Value;
 use std::fmt::Debug;
 pub use vm::Vm;
 pub use world::World;
+mod namespace;
+pub use namespace::{GlobalKind, ResolutionEnvironment};
 
 #[derive(Clone)]
 pub struct Library {

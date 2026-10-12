@@ -67,13 +67,39 @@ pub struct ImportBinding {
 /// Linked namespace information for one module graph node.
 pub struct LinkedModule {
     /// Parent module, or `None` for the graph root.
-    pub parent: Option<ModuleId>,
+    parent: Option<ModuleId>,
     /// Fully qualified diagnostic path.
-    pub path: String,
+    path: String,
     /// Unambiguous local names and import routes.
-    pub bindings: BTreeMap<String, ImportBinding>,
+    bindings: BTreeMap<String, ImportBinding>,
     /// Names removed from `bindings` because distinct declarations conflict.
-    pub ambiguous: BTreeSet<String>,
+    ambiguous: BTreeSet<String>,
+}
+
+impl LinkedModule {
+    /// Returns the graph parent used for ancestor visibility checks.
+    #[must_use]
+    pub const fn parent(&self) -> Option<ModuleId> {
+        self.parent
+    }
+
+    /// Returns the fully qualified path used in resolution diagnostics.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Returns only names with one unambiguous declaration route.
+    #[must_use]
+    pub const fn bindings(&self) -> &BTreeMap<String, ImportBinding> {
+        &self.bindings
+    }
+
+    /// Returns names excluded from lookup because their declarations conflict.
+    #[must_use]
+    pub const fn ambiguous(&self) -> &BTreeSet<String> {
+        &self.ambiguous
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,13 +156,28 @@ impl std::fmt::Display for PathError {
 impl std::error::Error for PathError {}
 
 impl ProgramResolution {
+    /// Returns canonical declarations and immutable import routes.
+    #[must_use]
+    pub const fn index(&self) -> &ProgramIndex {
+        &self.index
+    }
+
+    /// Returns explicit alias identities without permitting route replacement.
+    #[must_use]
+    pub const fn alias_symbols(&self) -> &BTreeMap<Span, crate::SymbolId> {
+        &self.alias_symbols
+    }
+
     /// Returns the project-graph module represented by a resolver-local module.
     #[must_use]
     pub fn graph_module(&self, module: crate::module::ModuleId) -> Option<ModuleId> {
         self.graph_modules.get(&module).copied()
     }
 
-    fn resolver_module(&self, graph_module: ModuleId) -> Option<crate::module::ModuleId> {
+    pub(super) fn resolver_module(
+        &self,
+        graph_module: ModuleId,
+    ) -> Option<crate::module::ModuleId> {
         self.resolver_modules.get(&graph_module).copied()
     }
 
@@ -219,7 +260,8 @@ impl NameResolver<'_, '_> {
     /// # Panics
     ///
     /// Panics if the expression table omits syntax from `graph`.
-    pub fn resolve_program(&mut self, graph: &ModuleGraph) -> ResolutionResult {
+    #[must_use]
+    pub fn resolve_program(mut self, graph: &ModuleGraph) -> ResolutionResult {
         let index = ProgramIndex::link(graph);
         for diagnostic in &index.diagnostics {
             self.sink.error(compose_library::SourceDiagnostic::error(
@@ -253,14 +295,14 @@ impl NameResolver<'_, '_> {
         fxhash::FxHashMap<ModuleId, crate::module::ModuleId>,
     ) {
         self.modules.rename_current("root".into());
-        for module in index.modules.iter().skip(1) {
-            self.modules.push(module.path.clone().into());
+        let mut graph_modules = fxhash::FxHashMap::default();
+        graph_modules.insert(self.modules.current(), graph.root_id());
+        for (graph_id, _) in graph.modules().filter(|(id, _)| *id != graph.root_id()) {
+            let resolver_id = self
+                .modules
+                .push(index.modules[graph_id.index()].path.clone().into());
+            graph_modules.insert(resolver_id, graph_id);
         }
-        let graph_modules: fxhash::FxHashMap<_, _> = graph
-            .modules()
-            .zip(self.modules.entries().iter().skip(1))
-            .map(|((graph_id, _), module)| (module.id, graph_id))
-            .collect();
         let resolver_modules = graph_modules
             .iter()
             .map(|(resolver, graph)| (*graph, *resolver))
@@ -367,12 +409,7 @@ impl NameResolver<'_, '_> {
         module_id: ModuleId,
         module: &compose_project::ModuleNode,
     ) {
-        let resolver_module = self
-            .modules
-            .program()
-            .and_then(|program| program.resolver_module(module_id))
-            .expect("linked graph module should have a resolver module");
-        self.modules.select_linked(module_id, resolver_module);
+        self.modules.select_linked(module_id);
         self.scopes
             .enter_frame(ScopeSource::module(self.modules.current()));
         let body = module.body_node();
@@ -624,14 +661,14 @@ impl NameResolver<'_, '_> {
 #[derive(Clone, Debug)]
 pub struct ProgramIndex {
     /// Linked namespace for every graph module, indexed by [`ModuleId`].
-    pub modules: Vec<LinkedModule>,
+    modules: Vec<LinkedModule>,
     /// Canonical modules, functions, classes, and interfaces.
     declarations: ScopedIdStore<DeclarationId, Declaration>,
     /// Project/link errors retained alongside partial index data.
-    pub diagnostics: Vec<ProjectDiagnostic>,
+    diagnostics: Vec<ProjectDiagnostic>,
     module_declarations: Vec<DeclarationId>,
     /// Import/path syntax span to its canonical target declaration.
-    pub imports: BTreeMap<Span, DeclarationId>,
+    imports: BTreeMap<Span, DeclarationId>,
 }
 
 struct PendingImport {
@@ -642,6 +679,23 @@ struct PendingImport {
 }
 
 impl ProgramIndex {
+    /// Returns linked namespaces in graph-module identity order.
+    #[must_use]
+    pub fn modules(&self) -> &[LinkedModule] {
+        &self.modules
+    }
+
+    /// Returns retained linking diagnostics without modifying the index.
+    #[must_use]
+    pub fn diagnostics(&self) -> &[ProjectDiagnostic] {
+        &self.diagnostics
+    }
+
+    /// Returns canonical targets of resolved import syntax.
+    #[must_use]
+    pub const fn imports(&self) -> &BTreeMap<Span, DeclarationId> {
+        &self.imports
+    }
     /// Returns declarations and their identities in collection order.
     pub fn declarations(&self) -> impl Iterator<Item = (DeclarationId, &Declaration)> {
         self.declarations.iter()

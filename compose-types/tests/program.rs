@@ -34,9 +34,9 @@ impl Fixture {
 
     const fn program(report: &FileCheckResult) -> &ProgramResolution {
         report
-            .source
-            .resolution
-            .program
+            .source()
+            .resolution()
+            .program()
             .as_ref()
             .expect("program fixture was linked")
     }
@@ -50,12 +50,12 @@ impl Fixture {
     ) -> SymbolId {
         let offset = source.find(marker).expect("fixture marker") + within_marker;
         report
-            .source
-            .resolution
-            .expr_to_symbol
+            .source()
+            .resolution()
+            .expr_to_symbol()
             .iter()
             .find_map(|(expression, symbol)| {
-                let span = report.source.expression_ids.get_span(*expression)?;
+                let span = report.source().expression_ids().get_span(*expression)?;
                 (span.id() == Some(self.entry_point()) && span.range()?.start == offset)
                     .then_some(*symbol)
             })
@@ -64,9 +64,9 @@ impl Fixture {
 
     fn symbol(report: &FileCheckResult, id: SymbolId) -> &Symbol {
         report
-            .source
-            .resolution
-            .symbol_table
+            .source()
+            .resolution()
+            .symbol_table()
             .get(id)
             .expect("fixture symbol")
     }
@@ -96,7 +96,7 @@ fn aliases_have_binding_identity_and_modules_have_source_destinations() {
     let again = fixture.symbol_at_marker(&report, root, "as Again", 3);
     let local = fixture.symbol_at_marker(&report, root, "as Local", 3);
     let counter = fixture.symbol_at_marker(&report, root, "::Counter", 2);
-    let symbols = &report.source.resolution.symbol_table;
+    let symbols = report.source().resolution().symbol_table();
     assert_ne!(count, counter);
     assert_eq!(Fixture::symbol(&report, count).alias_of, Some(counter));
     assert_eq!(Fixture::symbol(&report, again).alias_of, Some(count));
@@ -141,7 +141,7 @@ fn reexport_aliases_and_module_aliases_retain_target_links() {
         ("facade.cmps", "pub use root::definitions::Item as Renamed;"),
     ]);
     let report = fixture.valid();
-    let symbols = &report.source.resolution.symbol_table;
+    let symbols = report.source().resolution().symbol_table();
     let program = Fixture::program(&report);
     let find = |name: &str| {
         symbols
@@ -150,7 +150,7 @@ fn reexport_aliases_and_module_aliases_retain_target_links() {
                 symbol.name == name
                     && (program.contains_symbol(symbol.symbol_id)
                         || program
-                            .alias_symbols
+                            .alias_symbols()
                             .values()
                             .any(|id| *id == symbol.symbol_id))
             })
@@ -182,33 +182,33 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
     let report = fixture.valid();
     let program = Fixture::program(&report);
     let actual = program
-        .index
+        .index()
         .resolve_path(fixture.graph.root_id(), &["helpers", "value"])
         .expect("helper declaration");
     let alias = program
-        .index
+        .index()
         .resolve_path(fixture.graph.root_id(), &["read"])
         .expect("helper alias");
     assert_eq!(actual, alias);
     let function = report
-        .source
-        .resolution
-        .symbol_table
+        .source()
+        .resolution()
+        .symbol_table()
         .function_id(program.symbol(actual))
         .expect("resolved callable");
-    assert!(report.declarations.signatures.contains_key(&function));
+    assert!(report.declarations().signatures().contains_key(&function));
     let alias_symbol = *report
-        .source
-        .resolution
-        .symbol_table
+        .source()
+        .resolution()
+        .symbol_table()
         .iter()
         .find(|(_, symbol)| symbol.name.as_str() == "read" && symbol.alias_of.is_some())
         .expect("import alias")
         .0;
     let alias_function = report
-        .source
-        .resolution
-        .symbol_table
+        .source()
+        .resolution()
+        .symbol_table()
         .function_id(alias_symbol)
         .expect("callable alias");
     let declaration = report
@@ -217,7 +217,7 @@ fn module_calls_and_import_aliases_share_one_checked_signature() {
     assert_eq!(declaration.symbol.id(), function);
     assert!(std::ptr::eq(
         declaration.signature,
-        std::ptr::from_ref(&report.declarations.signatures[&function])
+        std::ptr::from_ref(&report.declarations().signatures()[&function])
     ));
 }
 
@@ -449,7 +449,7 @@ fn conflicting_imports_have_no_order_dependent_export_winner() {
     let program = Fixture::program(&report);
     assert!(matches!(
         program
-            .index
+            .index()
             .resolve_path(fixture.graph.root_id(), &["read"]),
         Err(compose_resolve::program::PathError::Ambiguous { .. })
     ));
@@ -467,14 +467,14 @@ fn source_docs_and_relative_paths_survive_program_resolution() {
     let report = fixture.valid();
     let program = Fixture::program(&report);
     let declaration = program
-        .index
+        .index()
         .resolve_path(fixture.graph.root_id(), &["a", "read"])
         .expect("documented declaration");
     assert_eq!(
         report
-            .source
-            .resolution
-            .symbol_table
+            .source()
+            .resolution()
+            .symbol_table()
             .get(program.symbol(declaration))
             .expect("documented symbol")
             .documentation

@@ -5,7 +5,10 @@
 //! not depend on its bookkeeping.
 
 pub mod program;
+mod result;
 mod state;
+
+pub use result::ResolutionResult;
 
 use crate::expr_id::{ExprId, ExprIdTable};
 use crate::module::{Module, ModuleId};
@@ -13,7 +16,7 @@ use crate::scope::{Scope, ScopeSource};
 use crate::symbol::{Symbol, SymbolUsage};
 use crate::symbol::{SymbolKind, SymbolOrigin, SymbolTable, UnresolvedSymbol};
 use compose_library::sink::Sink;
-use compose_library::{Value, World, error};
+use compose_library::{GlobalKind, ResolutionEnvironment, World, error};
 use compose_syntax::ast::DestructuringItem;
 use compose_syntax::ast::ty::{Type, TypeForm};
 use compose_syntax::ast::{
@@ -29,40 +32,15 @@ use std::ops::DerefMut;
 
 use state::{Captures, Modules, Scopes, Symbols};
 
-/// Partial or complete output of name resolution.
-///
-/// Tables remain useful after errors so type checking and editor features can
-/// recover independent symbols.
-pub struct ResolutionResult {
-    /// Program-owned declaration routes, absent for explicit standalone checking.
-    pub program: Option<ProgramResolution>,
-    /// Resolver-local modules, with the library/global module first.
-    pub modules: Vec<Module>,
-    /// Metadata for every allocated binding identity.
-    pub symbol_table: SymbolTable,
-    /// Resolution diagnostics and warnings.
-    pub sink: Sink,
-    /// Successfully resolved source uses.
-    pub usages: Vec<SymbolUsage>,
-    /// Uses retained for diagnostics or later recovery.
-    pub unresolved_symbols: Vec<UnresolvedSymbol>,
-    /// Completed lexical and flow scopes.
-    pub scopes: Vec<Scope>,
-    /// Binding selected for each resolved expression.
-    pub expr_to_symbol: FxHashMap<ExprId, SymbolId>,
-    /// Synthetic capture bindings introduced for each lambda expression.
-    pub lambda_captures: FxHashMap<ExprId, Vec<SymbolId>>,
-}
-
 #[derive(Clone)]
 /// Declaration index and symbol identities for a linked module graph.
 pub struct ProgramResolution {
     /// Immutable declaration and import routes.
-    pub index: program::ProgramIndex,
+    index: program::ProgramIndex,
     /// Symbol identity corresponding to each indexed declaration.
     symbols: std::collections::BTreeMap<program::DeclarationId, SymbolId>,
     /// Distinct explicit alias bindings, keyed by their declaration name span.
-    pub alias_symbols: std::collections::BTreeMap<Span, SymbolId>,
+    alias_symbols: std::collections::BTreeMap<Span, SymbolId>,
     /// Project-graph identity corresponding to each resolver-local module.
     graph_modules: FxHashMap<ModuleId, compose_project::ModuleId>,
     /// Resolver-local identity corresponding to each project-graph module.
@@ -93,8 +71,20 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     /// Every syntax node that will be resolved must already have an identity in
     /// `expr_id_table`.
     pub fn new(expr_id_table: &'a ExprIdTable, world: &'w dyn World) -> Self {
-        let library = world.library();
-        let modules = Modules::new(library.global.name().clone());
+        Self::with_environment(
+            expr_id_table,
+            world,
+            &world.library().resolution_environment(),
+        )
+    }
+
+    /// Creates a resolver from a value-free global namespace and source provider.
+    pub fn with_environment(
+        expr_id_table: &'a ExprIdTable,
+        world: &'w dyn World,
+        environment: &ResolutionEnvironment,
+    ) -> Self {
+        let modules = Modules::new(environment.name().clone());
         let global_module = modules.global();
 
         let mut instance = Self {
@@ -107,46 +97,43 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             sink: Sink::default(),
         };
 
-        // build the global scope
-        for (name, binding) in library.global.scope().bindings() {
+        for (name, kind) in environment.bindings() {
             let symbol_id = instance.symbols.allocate();
-            let value = binding.read();
             let mut symbol = Symbol::new(
-                name.clone(),
+                name.into(),
                 symbol_id,
                 global_module,
                 SymbolOrigin::Implicit,
             );
-            symbol.with_kind(match value {
-                Value::Bool(_)
-                | Value::Unit(_)
-                | Value::Str(_)
-                | Value::Iterator(_)
-                | Value::Vec(_)
-                | Value::Range(_)
-                | Value::Map(_)
-                | Value::Box(_)
-                | Value::Class(_)
-                | Value::Interface(_)
-                | Value::Int(_) => SymbolKind::Static,
-                Value::Func(_) => SymbolKind::Function,
-                Value::Type(_) => SymbolKind::Type,
-                Value::Module(_) => SymbolKind::Module,
+            symbol.with_kind(match kind {
+                GlobalKind::Value => SymbolKind::Static,
+                GlobalKind::Function => SymbolKind::Function,
+                GlobalKind::Type => SymbolKind::Type,
+                GlobalKind::Module => SymbolKind::Module,
             });
 
-            instance.scopes.bind_global(name.clone(), symbol_id);
+            instance.scopes.bind_global(name.into(), symbol_id);
             instance.symbols.insert(symbol);
         }
 
-        for name in ["Int", "int", "Bool", "bool", "String", "Unit", "unit"] {
-            instance.register_builtin(name, SymbolKind::Type);
-        }
         instance
     }
 
     /// Register a checker-provided builtin in the global namespace, returning
     /// the same resolved identity that its uses will carry.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an existing name has a different namespace kind.
     pub fn register_builtin(&mut self, name: &str, kind: SymbolKind) -> SymbolId {
+        if let Some(id) = self.scopes.get_global(name) {
+            assert_eq!(
+                self.symbol(id).symbol_kind,
+                kind,
+                "builtin registration must preserve namespace kind"
+            );
+            return id;
+        }
         let id = self.symbols.allocate();
         let mut symbol = Symbol::new(
             name.into(),
@@ -272,7 +259,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .or_else(|| {
                 let program = self.modules.program()?;
                 let module = self.modules.graph();
-                let declaration = program.index.resolve_path(module, &[name]).ok()?;
+                let declaration = program.index().resolve_path(module, &[name]).ok()?;
                 Some(
                     program
                         .binding_symbol(module, name)
@@ -365,7 +352,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     ///
     /// Panics if the world's entrypoint is unavailable or its expression table
     /// does not cover the entrypoint syntax.
-    pub fn resolve(&mut self) -> ResolutionResult {
+    #[must_use]
+    pub fn resolve(mut self) -> ResolutionResult {
         let source = self
             .world
             .source(self.world.entry_point())
@@ -393,19 +381,9 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         self.result()
     }
 
-    /// Snapshots partial resolution output without exposing traversal bookkeeping.
-    fn result(&self) -> ResolutionResult {
-        ResolutionResult {
-            program: self.modules.program().cloned(),
-            modules: self.modules.entries().to_vec(),
-            symbol_table: self.symbols.table().clone(),
-            sink: self.sink.clone(),
-            usages: self.symbols.usages().to_vec(),
-            unresolved_symbols: self.symbols.unresolved().to_vec(),
-            scopes: self.scopes.completed(),
-            expr_to_symbol: self.symbols.expressions().clone(),
-            lambda_captures: self.captures.by_lambda().clone(),
-        }
+    /// Consumes traversal state and freezes its partial resolution output.
+    fn result(self) -> ResolutionResult {
+        ResolutionResult::finish(self)
     }
 
     fn in_flow_guard(&mut self, source: ScopeSource) -> impl DerefMut<Target = Self> {
@@ -517,7 +495,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     /// Resolves names used by `pat`, invoking `bind` for each introduced binding.
-    pub fn resolve_pattern(&mut self, pat: Pattern<'_>, bind: &mut impl Fn(&mut Self, Ident<'_>)) {
+    fn resolve_pattern(&mut self, pat: Pattern<'_>, bind: &mut impl Fn(&mut Self, Ident<'_>)) {
         match pat {
             Pattern::Single(e) => {
                 if let Expr::Ident(ident) = e {
@@ -552,7 +530,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     /// # Panics
     ///
     /// Panics if the expression table does not contain the traversed syntax.
-    pub fn resolve_expression(&mut self, expression: Expr<'_>) {
+    fn resolve_expression(&mut self, expression: Expr<'_>) {
         trace_fn!("resolve expression", "expression: {}", expression.to_text());
         match expression {
             Expr::Unary(un) => self.resolve_expression(un.expr()),
@@ -1028,7 +1006,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     /// Resolves declarations and expressions contained in one statement.
-    pub fn resolve_statement(&mut self, statement: Statement<'_>) {
+    fn resolve_statement(&mut self, statement: Statement<'_>) {
         match statement {
             Statement::Expr(expr) => self.resolve_expression(expr),
             Statement::Let(let_binding) => {
@@ -1081,6 +1059,33 @@ fn primitive_type_alias(name: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn static_bindings_resolve_without_execution_values_and_reuse_registration() {
+        let world = compose_test_support::TestWorld::builder()
+            .entrypoint("main.cmps", "fn main() { declared(); }")
+            .library(compose_library::Library::empty())
+            .build()
+            .expect("fixture");
+        let mut ids = ExprIdTable::new();
+        ids.visit_node(world.entrypoint_src().root_node());
+        let environment =
+            ResolutionEnvironment::new("static", [("declared".into(), GlobalKind::Function)]);
+        let mut resolver = NameResolver::with_environment(&ids, &world, &environment);
+        let first = resolver.register_builtin("declared", SymbolKind::Function);
+        assert_eq!(
+            first,
+            resolver.register_builtin("declared", SymbolKind::Function)
+        );
+        let result = resolver.resolve();
+        assert!(result.unresolved_symbols().is_empty());
+        assert!(
+            result
+                .expr_to_symbol()
+                .values()
+                .any(|symbol| *symbol == first)
+        );
+    }
+
     use super::*;
 
     use compose_test_support::TestWorld;
@@ -1096,7 +1101,7 @@ mod tests {
         let mut expr_ids = ExprIdTable::new();
         expr_ids.visit_node(source.root_node());
 
-        let mut resolver = NameResolver::new(&expr_ids, &world);
+        let resolver = NameResolver::new(&expr_ids, &world);
         resolver.resolve()
     }
 
@@ -1113,14 +1118,14 @@ mod tests {
         );
 
         assert!(
-            resolution.unresolved_symbols.is_empty(),
+            resolution.unresolved_symbols().is_empty(),
             "expected all fn item symbols to resolve, got {:#?}",
-            resolution.unresolved_symbols
+            resolution.unresolved_symbols()
         );
 
         assert!(
             resolution
-                .symbol_table
+                .symbol_table()
                 .iter()
                 .any(|(_, symbol)| symbol.name.as_str() == "id"
                     && symbol.symbol_kind == SymbolKind::Function),
@@ -1128,7 +1133,7 @@ mod tests {
         );
         assert!(
             resolution
-                .symbol_table
+                .symbol_table()
                 .iter()
                 .any(|(_, symbol)| symbol.name.as_str() == "T"
                     && symbol.symbol_kind == SymbolKind::Type),
@@ -1153,12 +1158,12 @@ mod tests {
         );
 
         assert_eq!(
-            resolution.unresolved_symbols.len(),
+            resolution.unresolved_symbols().len(),
             1,
             "expected only the use outside the block to be unresolved, got {:#?}",
-            resolution.unresolved_symbols
+            resolution.unresolved_symbols()
         );
-        assert_eq!(resolution.unresolved_symbols[0].name.as_str(), "local");
+        assert_eq!(resolution.unresolved_symbols()[0].name.as_str(), "local");
     }
 
     #[test]
@@ -1170,13 +1175,15 @@ mod tests {
             fn id<T>(value: T) -> T { value }
             "#,
         );
-        assert!(resolution.unresolved_symbols.is_empty());
-        for (_, symbol) in resolution.symbol_table.iter() {
-            let binder = resolution.symbol_table.type_parameter_id(symbol.symbol_id);
+        assert!(resolution.unresolved_symbols().is_empty());
+        for (_, symbol) in resolution.symbol_table().iter() {
+            let binder = resolution
+                .symbol_table()
+                .type_parameter_id(symbol.symbol_id);
             match symbol.name.as_str() {
                 "T" | "Named" => {
                     let parameter = binder.expect("generic or interface Self binder");
-                    assert!(resolution.symbol_table.get(parameter).is_some());
+                    assert!(resolution.symbol_table().get(parameter).is_some());
                 }
                 "Box" | "id" | "value" | "Int" => assert!(binder.is_none()),
                 _ => {}
@@ -1193,19 +1200,18 @@ mod tests {
         let native = compose_typeinfo::TypeParameterId::fresh();
         resolver.register_native_parameter(native, "U");
         let member = resolver.register_builtin_member("native::method");
-        assert!(resolver.symbols.table().get(builtin).is_some());
-        assert!(resolver.symbols.table().get(native).is_some());
+        let resolution = resolver.result();
+        assert!(resolution.symbol_table().get(builtin).is_some());
+        assert!(resolution.symbol_table().get(native).is_some());
         assert!(
-            resolver
-                .symbols
-                .table()
+            resolution
+                .symbol_table()
                 .type_parameter_id(member.symbol())
                 .is_none()
         );
         assert_eq!(
-            resolver
-                .symbols
-                .table()
+            resolution
+                .symbol_table()
                 .get(member)
                 .map(|s| s.metadata().symbol_kind),
             Some(SymbolKind::Function),
@@ -1226,9 +1232,9 @@ mod tests {
         );
 
         assert!(
-            resolution.unresolved_symbols.is_empty(),
+            resolution.unresolved_symbols().is_empty(),
             "expected impl symbols to resolve, got {:#?}",
-            resolution.unresolved_symbols
+            resolution.unresolved_symbols()
         );
     }
 }
