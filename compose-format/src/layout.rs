@@ -61,7 +61,7 @@ impl<'a> Formatter<'a> {
                     true,
                 )
             }
-            K::ClassLiteral | K::MapLiteral => self.braces(&children, true, false, true),
+            K::ClassLiteral => self.braces(&children, true, false, true),
             K::UseTreeGroup | K::ModuleImport => self.braces(&children, true, false, false),
             K::Args | K::Params | K::TypeArgs | K::Array | K::Destructuring => {
                 if let Some(open) = children.iter().position(|n| {

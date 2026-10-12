@@ -778,15 +778,6 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     self.resolve_expression(end);
                 }
             }
-            Expr::Map(map) => {
-                for entry in map.entries() {
-                    match entry.key() {
-                        Expr::Ident(_) => {}
-                        expr => self.resolve_expression(expr),
-                    }
-                    self.resolve_expression(entry.value());
-                }
-            }
             Expr::Lambda(lambda) => self.resolve_lambda(lambda),
             Expr::IndexAccess(idx) => {
                 self.resolve_expression(idx.target());

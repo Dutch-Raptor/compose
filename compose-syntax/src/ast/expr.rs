@@ -4,7 +4,6 @@ use crate::SyntaxNode;
 use crate::ast::ClassLiteral;
 use crate::ast::atomics::Unit;
 use crate::ast::control_flow::Conditional;
-use crate::ast::map::MapLiteral;
 use crate::ast::match_expression::MatchExpression;
 use crate::ast::range::Range;
 use crate::ast::unary::Unary;
@@ -45,7 +44,6 @@ pub enum Expr<'a> {
     ForLoop(ForLoop<'a>),
     Array(Array<'a>),
     Range(Range<'a>),
-    Map(MapLiteral<'a>),
     Lambda(Lambda<'a>),
     IndexAccess(IndexAccess<'a>),
     MatchExpression(MatchExpression<'a>),
@@ -78,7 +76,6 @@ impl<'a> AstNode<'a> for Expr<'a> {
             SyntaxKind::ForLoop => Some(Self::ForLoop(ForLoop::from_untyped(node)?)),
             SyntaxKind::Array => Some(Self::Array(Array::from_untyped(node)?)),
             SyntaxKind::Range => Some(Self::Range(Range::from_untyped(node)?)),
-            SyntaxKind::MapLiteral => Some(Self::Map(MapLiteral::from_untyped(node)?)),
             SyntaxKind::Lambda => Some(Self::Lambda(Lambda::from_untyped(node)?)),
             SyntaxKind::IndexAccess => Some(Self::IndexAccess(IndexAccess::from_untyped(node)?)),
             SyntaxKind::MatchExpression => {
@@ -110,7 +107,6 @@ impl<'a> AstNode<'a> for Expr<'a> {
             Self::ForLoop(for_loop) => for_loop.to_untyped(),
             Self::Array(array) => array.to_untyped(),
             Self::Range(range) => range.to_untyped(),
-            Self::Map(map) => map.to_untyped(),
             Self::Lambda(lambda) => lambda.to_untyped(),
             Self::IndexAccess(index_access) => index_access.to_untyped(),
             Self::MatchExpression(match_expression) => match_expression.to_untyped(),

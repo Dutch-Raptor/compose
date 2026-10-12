@@ -636,16 +636,12 @@ impl Document {
     }
 
     pub(crate) fn rename_edit(&self, location: &Location, new_name: &str, field: bool) -> TextEdit {
-        use compose_syntax::ast::{AstNode, ClassLiteralField, MapEntry};
+        use compose_syntax::ast::{AstNode, ClassLiteralField};
 
         fn shorthand(node: &compose_syntax::SyntaxNode, bytes: &std::ops::Range<usize>) -> bool {
             let spans = node
                 .cast::<ClassLiteralField<'_>>()
-                .map(|field| (field.name().span(), field.value().span()))
-                .or_else(|| {
-                    node.cast::<MapEntry<'_>>()
-                        .map(|entry| (entry.key().span(), entry.value().span()))
-                });
+                .map(|field| (field.name().span(), field.value().span()));
             spans.is_some_and(|(key, value)| key == value && value.range().as_ref() == Some(bytes))
                 || node.children().any(|child| shorthand(child, bytes))
         }

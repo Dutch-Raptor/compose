@@ -32,7 +32,7 @@ pub enum AssignOp {
     SubAssign,
     MulAssign,
     DivAssign,
-    ModAssign,
+    BitAndAssign,
 }
 
 impl AssignOp {
@@ -43,7 +43,7 @@ impl AssignOp {
             SyntaxKind::MinusEq => AssignOp::SubAssign,
             SyntaxKind::StarEq => AssignOp::MulAssign,
             SyntaxKind::SlashEq => AssignOp::DivAssign,
-            SyntaxKind::AmpersandEq => AssignOp::ModAssign,
+            SyntaxKind::AmpersandEq => AssignOp::BitAndAssign,
             _ => return None,
         })
     }
@@ -76,7 +76,7 @@ mod tests {
         );
         assert_eq!(
             AssignOp::from_kind(SyntaxKind::AmpersandEq),
-            Some(AssignOp::ModAssign)
+            Some(AssignOp::BitAndAssign)
         );
     }
 
