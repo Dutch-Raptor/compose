@@ -749,20 +749,33 @@ fn register_library_declarations(
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
+    /// Ordinary bounds that may explain a later concrete-evidence failure.
     ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
+    /// Source member selected for each implementation slot and authored name.
     implementation_members: BTreeMap<(ImplementationId, String), FunctionId>,
+    /// Dynamic/concrete surface requirements declared by each interface.
     pub(crate) interface_requirements:
         std::collections::HashMap<compose_typeinfo::TypeName, crate::solver::InterfaceRequirement>,
+    /// Interface selected while checking each overloaded operator expression.
     pub(crate) operator_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
+    /// Declared receiver type for each source method.
     pub(crate) method_owners: BTreeMap<FunctionId, DeclaredType>,
+    /// Stable implementation identity assigned to each source declaration.
     implementation_sources: BTreeMap<Span, ImplementationId>,
+    /// Effective visibility of fields and methods after owner visibility is applied.
     member_public: BTreeMap<SymbolId, bool>,
+    /// Interface method syntax retained for validating implementation overrides.
     pub(crate) interface_prototypes: BTreeMap<FunctionId, SyntaxNode>,
+    /// Methods declared directly by each source interface.
     pub interface_methods: std::collections::HashMap<compose_typeinfo::TypeName, Vec<FunctionId>>,
+    /// All interfaces visible to body solvers, including library interfaces.
     pub interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
+    /// Library interfaces retained separately for implicit prelude visibility.
     library_interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
+    /// Synthetic `Self` binder belonging to each declared interface.
     pub(crate) interface_self:
         std::collections::HashMap<compose_typeinfo::TypeName, TypeParameterId>,
+    /// Coherent implementation templates accumulated from library and source.
     pub implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
     /// Syntax identities shared by every body in this file.
     pub ids: &'a ExprIdTable,
@@ -770,18 +783,23 @@ pub(crate) struct Checker<'a> {
     pub resolution: &'a ResolutionResult,
     /// Annotation templates keyed by resolved library exports.
     pub types: BTreeMap<SymbolId, DeclaredType>,
+    /// Source class declarations retained until layouts and bodies are checked.
     pub classes: BTreeMap<SymbolId, SourceClass>,
     /// Checked library members available for receiver discovery.
     pub library_members: Vec<Member>,
     /// Library identity used by temporary Vec literal and iteration rules.
     pub vector: Option<compose_typeinfo::TypeName>,
+    /// Portable signatures collected before any body is checked.
     pub signatures: BTreeMap<FunctionId, DeclaredSignature>,
+    /// Resolved member selected for each checked source expression.
     pub members: BTreeMap<ExprId, SymbolId>,
+    /// Portable declared type of each source field.
     pub member_types: BTreeMap<FieldId, DeclaredType>,
     /// File-owned frontend diagnostics imported by individual body solvers.
     pub errors: IdStore<DiagnosticId, SourceDiagnostic>,
     /// Previously reported name/parse failures, keyed by the syntax that caused them.
     pub roots: BTreeMap<ExprId, DiagnosticId>,
+    /// Non-fatal diagnostics retained for the final file report.
     pub warnings: Vec<SourceDiagnostic>,
 }
 

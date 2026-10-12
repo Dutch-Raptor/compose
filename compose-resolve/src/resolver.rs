@@ -69,35 +69,61 @@ pub struct ProgramResolution {
 }
 
 struct LambdaFrame {
+    /// Lambda expression that owns captures introduced in this frame.
     expression: ExprId,
+    /// Lexical scope where synthetic capture bindings are installed.
     scope: ScopeId,
+    /// Parameters, locals, and transitive captures owned by this lambda.
     locals: FxHashSet<SymbolId>,
+    /// Synthetic binding already allocated for each captured source binding.
     captures: FxHashMap<SymbolId, SymbolId>,
 }
 
 /// Stateful resolver for one expression table and world snapshot.
 pub struct NameResolver<'a, 'w> {
+    /// Metadata for every binding allocated during this traversal.
     symbol_table: SymbolTable,
+    /// Preallocated syntax identities shared with downstream semantic phases.
     expr_id_table: &'a ExprIdTable,
+    /// Source and library snapshot whose entrypoint is being resolved.
     world: &'w dyn World,
+    /// Active lexical and flow scopes, retained as completed output.
     frames: Frames,
+    /// Allocator for resolver-owned binding identities.
     symbol_ids: IdAllocator<SymbolId>,
+    /// Binding selected for each successfully resolved expression.
     expr_to_symbol: FxHashMap<ExprId, SymbolId>,
+    /// Resolver-local module metadata, with the global module first.
     modules: Vec<Module>,
+    /// Allocator for resolver-local module identities.
     module_ids: IdAllocator<ModuleId>,
+    /// Allocator for lexical and flow scope identities.
     scope_ids: IdAllocator<ScopeId>,
+    /// Module containing library globals and checker-provided builtins.
     global_module: ModuleId,
+    /// Module whose syntax the traversal is currently resolving.
     current_module: ModuleId,
+    /// Scope containing library globals and checker-provided builtins.
     global: Scope,
+    /// Failed lookups retained independently of emitted diagnostics.
     unresolved_symbols: Vec<UnresolvedSymbol>,
+    /// Successful source uses retained for references and debug diagnostics.
     symbol_usage: Vec<SymbolUsage>,
+    /// Resolution errors and warnings that belong to this traversal.
     sink: Sink,
+    /// Whether resolution diagnostics are printed as they are finalized.
     emit_diagnostics: bool,
+    /// Innermost-first lookup stack for the contextual `Self` type.
     self_types: Vec<SymbolId>,
+    /// Active lambda boundaries used to synthesize transitive captures.
     lambda_frames: Vec<LambdaFrame>,
+    /// Final capture bindings grouped by their owning lambda expression.
     lambda_captures: FxHashMap<ExprId, Vec<SymbolId>>,
+    /// Lambda-stack depths below which named functions must not capture.
     capture_floors: Vec<usize>,
+    /// Linked-program routes and predeclared symbols, when resolving a graph.
     program: Option<ProgramResolution>,
+    /// Project module corresponding to `current_module` in linked mode.
     graph_module: Option<compose_project::ModuleId>,
 }
 
