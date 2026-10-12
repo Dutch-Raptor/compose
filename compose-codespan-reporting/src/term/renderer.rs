@@ -25,6 +25,7 @@ pub struct Locus {
 pub type SingleLabel<'diagnostic> = (LabelStyle, Range<usize>, &'diagnostic str);
 
 /// Source and label layout for one rendered snippet line.
+#[derive(Clone, Copy)]
 pub struct SourceLine<'diagnostic> {
     /// One-based line number shown in the outer gutter.
     pub number: usize,
@@ -249,86 +250,31 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
         severity: Severity,
         line: SourceLine<'_>,
     ) -> Result<(), Error> {
+        let line = SourceLine {
+            source: line.source.trim_end_matches(['\n', '\r', '\0'].as_ref()),
+            ..line
+        };
+        self.render_source_text(outer_padding, severity, line)?;
+        self.render_single_line_labels(outer_padding, severity, line)?;
+        self.render_multiline_carets(outer_padding, severity, line)?;
+
+        Ok(())
+    }
+
+    /// Renders carets and messages for labels contained on this source line.
+    fn render_single_line_labels(
+        &mut self,
+        outer_padding: usize,
+        severity: Severity,
+        line: SourceLine<'_>,
+    ) -> Result<(), Error> {
         let SourceLine {
-            number: line_number,
+            number: _,
             source,
             single_labels,
             num_multi_labels,
             multi_labels,
         } = line;
-        // Trim trailing newlines, linefeeds, and null chars from source, if they exist.
-        // Caret metrics come from the authored line; trimming only removes terminal placeholders.
-        let source = source.trim_end_matches(['\n', '\r', '\0'].as_ref());
-
-        // Write source line
-        //
-        // ```text
-        // 10 │   │ muffin. Halvah croissant candy canes bonbon candy. Apple pie jelly
-        // ```
-        {
-            // Write outer gutter (with line number) and border
-            self.outer_gutter_number(line_number, outer_padding)?;
-            self.border_left()?;
-
-            // Write inner gutter (with multi-line continuations on the left if necessary)
-            let mut multi_labels_iter = multi_labels.iter().peekable();
-            for label_column in 0..num_multi_labels {
-                match multi_labels_iter.peek() {
-                    Some((label_index, label_style, label)) if *label_index == label_column => {
-                        match label {
-                            MultiLabel::Top(start)
-                                if *start <= source.len() - source.trim_start().len() =>
-                            {
-                                self.label_multi_top_left(severity, *label_style)?;
-                            }
-                            MultiLabel::Top(..) => self.inner_gutter_space()?,
-                            MultiLabel::Left | MultiLabel::Bottom(..) => {
-                                self.label_multi_left(severity, *label_style, None)?;
-                            }
-                        }
-                        multi_labels_iter.next();
-                    }
-                    Some((_, _, _)) | None => self.inner_gutter_space()?,
-                }
-            }
-
-            // Write source text
-            write!(self, " ")?;
-            let mut in_primary = false;
-            for (metrics, ch) in Self::char_metrics(self.config.tab_width, source.char_indices()) {
-                let column_range = metrics.byte_index..(metrics.byte_index + ch.len_utf8());
-
-                // Check if we are overlapping a primary label
-                let is_primary = single_labels.iter().any(|(ls, range, _)| {
-                    *ls == LabelStyle::Primary && is_overlapping(range, &column_range)
-                }) || multi_labels.iter().any(|(_, ls, label)| {
-                    *ls == LabelStyle::Primary
-                        && match label {
-                            MultiLabel::Top(start) => column_range.start >= *start,
-                            MultiLabel::Left => true,
-                            MultiLabel::Bottom(start, _) => column_range.end <= *start,
-                        }
-                });
-
-                // Set the source color if we are in a primary label
-                if is_primary && !in_primary {
-                    self.set_color(self.styles().label(severity, LabelStyle::Primary))?;
-                    in_primary = true;
-                } else if !is_primary && in_primary {
-                    self.reset()?;
-                    in_primary = false;
-                }
-
-                match ch {
-                    '\t' => (0..metrics.unicode_width).try_for_each(|_| write!(self, " "))?,
-                    _ => write!(self, "{}", ch)?,
-                }
-            }
-            if in_primary {
-                self.reset()?;
-            }
-            writeln!(self)?;
-        }
 
         // Write single labels underneath source
         //
@@ -592,37 +538,41 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
             }
         }
 
-        // Write top or bottom label carets underneath source
-        //
-        // ```text
-        //     │ ╰───│──────────────────^ woops
-        //     │   ╭─│─────────^
-        // ```
-        for (multi_label_index, (_, label_style, label)) in multi_labels.iter().enumerate() {
+        Ok(())
+    }
+
+    /// Renders the top and bottom carets belonging to multi-line labels.
+    fn render_multiline_carets(
+        &mut self,
+        outer_padding: usize,
+        severity: Severity,
+        line: SourceLine<'_>,
+    ) -> Result<(), Error> {
+        for (label_index, (_, label_style, label)) in line.multi_labels.iter().enumerate() {
             let (label_style, range, bottom_message) = match label {
-                MultiLabel::Left => continue, // no label caret needed
-                // no label caret needed if this can be started in front of the line
-                MultiLabel::Top(start) if *start <= source.len() - source.trim_start().len() => {
+                MultiLabel::Left => continue,
+                MultiLabel::Top(start)
+                    if *start <= line.source.len() - line.source.trim_start().len() =>
+                {
                     continue;
                 }
                 MultiLabel::Top(range) => (*label_style, range, None),
                 MultiLabel::Bottom(range, message) => (*label_style, range, Some(message)),
             };
 
-            // Finish the top or bottom caret
             match bottom_message {
                 None => {
                     self.outer_gutter(outer_padding)?;
                     self.border_left()?;
                     self.multi_label_inner_gutter(
                         severity,
-                        num_multi_labels,
-                        multi_labels,
-                        multi_label_index,
+                        line.num_multi_labels,
+                        line.multi_labels,
+                        label_index,
                         label_style,
                         false,
                     )?;
-                    self.label_multi_top_caret(severity, label_style, source, *range)?
+                    self.label_multi_top_caret(severity, label_style, line.source, *range)?;
                 }
                 Some(message) => {
                     if message.is_empty() {
@@ -630,52 +580,55 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
                         self.border_left()?;
                         self.multi_label_inner_gutter(
                             severity,
-                            num_multi_labels,
-                            multi_labels,
-                            multi_label_index,
+                            line.num_multi_labels,
+                            line.multi_labels,
+                            label_index,
                             label_style,
                             false,
                         )?;
                         self.label_multi_bottom_caret(
                             severity,
                             label_style,
-                            source,
+                            line.source,
                             *range,
                             message,
-                        )?
+                        )?;
                     }
-                    for (line_no, line) in message.lines().enumerate() {
+                    for (message_line_index, message_line) in message.lines().enumerate() {
                         self.outer_gutter(outer_padding)?;
                         self.border_left()?;
-                        if line_no == 0 {
+                        if message_line_index == 0 {
                             self.multi_label_inner_gutter(
                                 severity,
-                                num_multi_labels,
-                                multi_labels,
-                                multi_label_index,
+                                line.num_multi_labels,
+                                line.multi_labels,
+                                label_index,
                                 label_style,
                                 false,
                             )?;
                             self.label_multi_bottom_caret(
                                 severity,
                                 label_style,
-                                source,
+                                line.source,
                                 *range,
-                                line,
-                            )?
+                                message_line,
+                            )?;
                         } else {
                             self.multi_label_inner_gutter(
                                 severity,
-                                num_multi_labels,
-                                multi_labels,
-                                multi_label_index,
+                                line.num_multi_labels,
+                                line.multi_labels,
+                                label_index,
                                 label_style,
                                 true,
                             )?;
-                            self.render_part_as_replacement_using_metrics(source, 0..*range, " ")?;
+                            self.render_part_as_replacement_using_metrics(
+                                line.source,
+                                0..*range,
+                                " ",
+                            )?;
                             self.set_color(self.styles().label(severity, label_style))?;
-                            write!(self, "    ")?;
-                            write!(self, "{}", line)?;
+                            write!(self, "    {message_line}")?;
                             self.reset()?;
                             writeln!(self)?;
                         }
@@ -683,7 +636,72 @@ impl<'writer, 'config> Renderer<'writer, 'config> {
                 }
             }
         }
+        Ok(())
+    }
 
+    /// Renders authored text with its line number, gutters, and primary-label color.
+    fn render_source_text(
+        &mut self,
+        outer_padding: usize,
+        severity: Severity,
+        line: SourceLine<'_>,
+    ) -> Result<(), Error> {
+        self.outer_gutter_number(line.number, outer_padding)?;
+        self.border_left()?;
+
+        let mut multi_labels = line.multi_labels.iter().peekable();
+        for label_column in 0..line.num_multi_labels {
+            match multi_labels.peek() {
+                Some((label_index, label_style, label)) if *label_index == label_column => {
+                    match label {
+                        MultiLabel::Top(start)
+                            if *start <= line.source.len() - line.source.trim_start().len() =>
+                        {
+                            self.label_multi_top_left(severity, *label_style)?;
+                        }
+                        MultiLabel::Top(..) => self.inner_gutter_space()?,
+                        MultiLabel::Left | MultiLabel::Bottom(..) => {
+                            self.label_multi_left(severity, *label_style, None)?;
+                        }
+                    }
+                    multi_labels.next();
+                }
+                Some((_, _, _)) | None => self.inner_gutter_space()?,
+            }
+        }
+
+        write!(self, " ")?;
+        let mut in_primary = false;
+        for (metrics, ch) in Self::char_metrics(self.config.tab_width, line.source.char_indices()) {
+            let column_range = metrics.byte_index..(metrics.byte_index + ch.len_utf8());
+            let is_primary = line.single_labels.iter().any(|(style, range, _)| {
+                *style == LabelStyle::Primary && is_overlapping(range, &column_range)
+            }) || line.multi_labels.iter().any(|(_, style, label)| {
+                *style == LabelStyle::Primary
+                    && match label {
+                        MultiLabel::Top(start) => column_range.start >= *start,
+                        MultiLabel::Left => true,
+                        MultiLabel::Bottom(start, _) => column_range.end <= *start,
+                    }
+            });
+
+            if is_primary && !in_primary {
+                self.set_color(self.styles().label(severity, LabelStyle::Primary))?;
+                in_primary = true;
+            } else if !is_primary && in_primary {
+                self.reset()?;
+                in_primary = false;
+            }
+
+            match ch {
+                '\t' => (0..metrics.unicode_width).try_for_each(|_| write!(self, " "))?,
+                _ => write!(self, "{ch}")?,
+            }
+        }
+        if in_primary {
+            self.reset()?;
+        }
+        writeln!(self)?;
         Ok(())
     }
 
