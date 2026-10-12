@@ -17,10 +17,76 @@ use lsp_types::{
 };
 use std::io::{Read, Write};
 
+/// Read-only compiler world for one open document and its linked modules.
 struct EditorWorld<'a> {
+    /// Root source analyzed for this document view.
     source: Source,
+    /// Shared language definitions.
     library: &'a Library,
+    /// Other sources reachable from the root project graph.
     modules: Vec<Source>,
+}
+
+/// Symbol-name adapter that renders an interface's own parameter as `Self`.
+struct HoverNames<'a> {
+    /// Resolved declarations used for ordinary generic names.
+    symbols: &'a compose_resolve::symbol::SymbolTable,
+    /// Interface self parameter, when formatting an interface member.
+    self_parameter: Option<compose_typeinfo::TypeParameterId>,
+}
+
+impl compose_typeinfo::SymbolNames for HoverNames<'_> {
+    fn symbol_name(&self, id: compose_typeinfo::TypeParameterId) -> Option<&str> {
+        if Some(id) == self.self_parameter {
+            Some("Self")
+        } else {
+            self.symbols
+                .get(id)
+                .map(|symbol| symbol.metadata().name.as_str())
+        }
+    }
+}
+
+/// Fully resolved hover payload before conversion to LSP markup.
+struct HoverTarget {
+    /// Source token covered by the hover.
+    span: Span,
+    /// Compose declaration or type summary.
+    value: String,
+    /// Optional authored or implementation documentation.
+    documentation: Option<String>,
+}
+
+/// Collects generic bounds from functions enclosing the cursor.
+fn enclosing_bounds(
+    node: &compose_syntax::SyntaxNode,
+    cursor: usize,
+    report: &FileCheckResult,
+    bounds: &mut Vec<(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)>,
+) {
+    use compose_syntax::ast::{AstNode, FnItem};
+
+    if !node
+        .span()
+        .range()
+        .is_some_and(|range| range.start <= cursor && cursor <= range.end)
+    {
+        return;
+    }
+    if let Some(item) = node.cast::<FnItem<'_>>()
+        && let Some(signature) = item
+            .try_name()
+            .and_then(|name| report.source.expression_ids.get_expr_id(name.span()))
+            .and_then(|expr| report.source.resolution.expr_to_symbol.get(&expr))
+            .and_then(|symbol| report.source.resolution.symbol_table.function_id(*symbol))
+            .and_then(|id| report.function(id))
+            .map(|function| function.signature)
+    {
+        bounds.extend(signature.bounds.clone());
+    }
+    for child in node.children() {
+        enclosing_bounds(child, cursor, report, bounds);
+    }
 }
 
 impl World for EditorWorld<'_> {
@@ -54,21 +120,29 @@ impl World for EditorWorld<'_> {
     }
 }
 
+/// Checked editor document together with its protocol identity and project view.
 pub(crate) struct Document {
+    /// Opaque client identity for the open document.
     pub uri: Uri,
+    /// Latest accepted client version.
     pub version: i32,
+    /// Current unsaved text.
     pub text: String,
+    /// Compiler source corresponding to `text`.
     source: Source,
+    /// Static analysis report when checking succeeded.
     report: Option<FileCheckResult>,
+    /// Source diagnostics retained for publishing and code actions.
     diagnostics: Vec<SourceDiagnostic>,
+    /// Sources reachable from a linked project root.
     module_sources: Vec<Source>,
+    /// Linked graph used for module navigation and resource renames.
     module_graph: Option<compose_project::ModuleGraph>,
 }
 
 impl Document {
+    /// Completes receiver members visible at the requested position.
     pub(crate) fn completion(&self, position: Position) -> Vec<lsp_types::CompletionItem> {
-        use compose_syntax::ast::{AstNode, FnItem};
-        use compose_typeinfo::EvidenceMode;
         let Some(report) = &self.report else {
             return vec![];
         };
@@ -106,35 +180,6 @@ impl Document {
             return vec![];
         };
         let mut bounds = Vec::new();
-        fn enclosing_bounds(
-            node: &compose_syntax::SyntaxNode,
-            cursor: usize,
-            report: &FileCheckResult,
-            bounds: &mut Vec<(DeclaredType, DeclaredType, EvidenceMode)>,
-        ) {
-            if !node
-                .span()
-                .range()
-                .is_some_and(|range| range.start <= cursor && cursor <= range.end)
-            {
-                return;
-            }
-            if let Some(item) = node.cast::<FnItem<'_>>() {
-                if let Some(signature) = item
-                    .try_name()
-                    .and_then(|name| report.source.expression_ids.get_expr_id(name.span()))
-                    .and_then(|expr| report.source.resolution.expr_to_symbol.get(&expr))
-                    .and_then(|symbol| report.source.resolution.symbol_table.function_id(*symbol))
-                    .and_then(|id| report.function(id))
-                    .map(|function| function.signature)
-                {
-                    bounds.extend(signature.bounds.clone());
-                }
-            }
-            for child in node.children() {
-                enclosing_bounds(child, cursor, report, bounds);
-            }
-        }
         enclosing_bounds(self.source.root_node(), cursor, report, &mut bounds);
         let mut items = std::collections::BTreeMap::new();
         for member in report.receiver_members(receiver, &bounds, receiver_span) {
@@ -158,6 +203,7 @@ impl Document {
         }
         items.into_values().collect()
     }
+    /// Checks an isolated document identified only by its URI.
     pub(crate) fn new(uri: Uri, version: i32, text: String, library: &Library) -> FileResult<Self> {
         // URIs are opaque identities. This also supports unsaved/untitled documents,
         // avoids platform-specific URI-to-path conversion, and never reads disk.
@@ -182,6 +228,7 @@ impl Document {
         })
     }
 
+    /// Checks a document through the complete project graph that contains it.
     pub(crate) fn linked(
         uri: Uri,
         version: i32,
@@ -213,6 +260,7 @@ impl Document {
         })
     }
 
+    /// Converts a compiler span into a source-aware LSP location.
     fn location(&self, span: Span) -> Option<Location> {
         if span.id()? == self.source.id() {
             return Some(Location::new(self.uri.clone(), self.span_range(span)?));
@@ -227,6 +275,7 @@ impl Document {
         ))
     }
 
+    /// Converts a span in the current document into an LSP range.
     fn span_range(&self, span: Span) -> Option<Range> {
         if span.id()? != self.source.id() {
             return None;
@@ -234,6 +283,7 @@ impl Document {
         positions::range(&self.text, span.range()?)
     }
 
+    /// Converts one compiler diagnostic into its LSP representation.
     fn diagnostic(&self, diagnostic: &SourceDiagnostic, related: bool) -> Option<Diagnostic> {
         let mut message = diagnostic.message.to_string();
         for note in diagnostic
@@ -282,6 +332,7 @@ impl Document {
         })
     }
 
+    /// Returns all diagnostics ready for publication.
     pub(crate) fn diagnostics(&self, related: bool) -> Vec<Diagnostic> {
         self.diagnostics
             .iter()
@@ -289,6 +340,7 @@ impl Document {
             .collect()
     }
 
+    /// Finds the narrowest resolved symbol occurrence at a position.
     fn symbol_at(&self, position: Position) -> Option<(ExprId, SymbolId)> {
         let offset = positions::offset(&self.text, position)?;
         let report = self.report.as_ref()?;
@@ -314,6 +366,7 @@ impl Document {
             .map(|(_, symbol)| symbol)
     }
 
+    /// Finds the declaration location of a resolved symbol.
     fn definition_of(&self, symbol: SymbolId) -> Option<Location> {
         let report = self.report.as_ref()?;
         let symbol = report.source.resolution.symbol_table.get(symbol)?;
@@ -339,12 +392,14 @@ impl Document {
         self.location(report.source.expression_ids.get_span(origin)?)
     }
 
+    /// Resolves go-to-definition at the requested position.
     pub(crate) fn definition(&self, position: Position) -> Option<Location> {
         self.definition_of(self.symbol_at(position)?.1)
     }
 
     /// Captures are synthetic bindings of the same source name. Explicit import
     /// aliases, in contrast, have their own spelling and must remain independent.
+    /// Normalizes aliases and capture identities for coordinated rename.
     fn rename_identity(&self, mut id: SymbolId) -> Option<SymbolId> {
         let symbols = &self.report.as_ref()?.source.resolution.symbol_table;
         for _ in 0..=symbols.iter().count() {
@@ -356,6 +411,7 @@ impl Document {
         None
     }
 
+    /// Returns the authored source that owns a compiler span.
     fn source_for(&self, span: Span) -> Option<&Source> {
         let id = span.id()?;
         if id == self.source.id() {
@@ -365,6 +421,7 @@ impl Document {
         }
     }
 
+    /// Locates a declaration name within a broader declaration span.
     fn name_location(&self, span: Span, name: &str) -> Option<Location> {
         let source = self.source_for(span)?;
         // Some expression mappings cover an entire access or call. Only edit
@@ -373,6 +430,7 @@ impl Document {
             .then(|| self.location(span))?
     }
 
+    /// Checks whether text is an available Compose identifier spelling.
     pub(crate) fn valid_identifier(&self, name: &str) -> bool {
         if matches!(name, "self" | "Self" | "super" | "crate") {
             return false;
@@ -382,6 +440,7 @@ impl Document {
         kind == SyntaxKind::Ident && node.span().range() == Some(0..name.len())
     }
 
+    /// Resolves a position to the canonical rename identity and declaration.
     fn rename_target(&self, position: Position) -> Option<(SymbolId, Location, String)> {
         let report = self.report.as_ref()?;
         let (expr, symbol) = self.symbol_at(position)?;
@@ -407,6 +466,7 @@ impl Document {
         Some((symbol, location, binding.name.to_string()))
     }
 
+    /// Collects declarations that must be renamed as one semantic family.
     fn rename_family(&self, symbol: SymbolId) -> Vec<SymbolId> {
         let Some(report) = &self.report else {
             return vec![symbol];
@@ -457,6 +517,7 @@ impl Document {
         family
     }
 
+    /// Returns the declaration range and placeholder accepted by prepare-rename.
     pub(crate) fn prepare_rename(&self, position: Position) -> Option<PrepareRenameResponse> {
         let (_, location, placeholder) = self.rename_target(position)?;
         Some(PrepareRenameResponse::RangeWithPlaceholder {
@@ -465,6 +526,7 @@ impl Document {
         })
     }
 
+    /// Collects and orders every source location participating in a rename.
     pub(crate) fn rename_locations(&self, position: Position) -> Option<Vec<Location>> {
         let (symbol, _, name) = self.rename_target(position)?;
         let family = self.rename_family(symbol);
@@ -514,6 +576,7 @@ impl Document {
         Some(locations)
     }
 
+    /// Reports whether a rename target denotes a class field.
     pub(crate) fn rename_is_field(&self, position: Position) -> bool {
         self.rename_target(position)
             .and_then(|(symbol, _, _)| {
@@ -529,6 +592,7 @@ impl Document {
 
     /// Only graph-owned modules can request resource moves. Aliases and inline
     /// declarations keep their own binding identities.
+    /// Computes filesystem resource moves required by an external module rename.
     pub(crate) fn module_renames(
         &self,
         position: Position,
@@ -635,9 +699,11 @@ impl Document {
             .collect()
     }
 
+    /// Builds one rename edit, expanding shorthand syntax when necessary.
     pub(crate) fn rename_edit(&self, location: &Location, new_name: &str, field: bool) -> TextEdit {
         use compose_syntax::ast::{AstNode, ClassLiteralField};
 
+        /// Reports whether a byte range is the shared key/value token of shorthand syntax.
         fn shorthand(node: &compose_syntax::SyntaxNode, bytes: &std::ops::Range<usize>) -> bool {
             let spans = node
                 .cast::<ClassLiteralField<'_>>()
@@ -670,193 +736,252 @@ impl Document {
         TextEdit::new(location.range, replacement)
     }
 
+    /// Builds hover information for the symbol or literal at a position.
     pub(crate) fn hover(&self, position: Position) -> Option<Hover> {
         let report = self.report.as_ref()?;
+        let target = if let Some((expr, symbol)) = self.symbol_at(position) {
+            Self::symbol_hover(report, expr, symbol)?
+        } else {
+            self.literal_hover(report, position)?
+        };
+        let contents = Self::hover_contents(report, &target);
+        Some(Hover {
+            contents,
+            range: Some(self.span_range(target.span)?),
+        })
+    }
+
+    /// Builds hover data for a resolved symbol occurrence.
+    fn symbol_hover(
+        report: &FileCheckResult,
+        expr: ExprId,
+        symbol_id: SymbolId,
+    ) -> Option<HoverTarget> {
         let symbols = &report.source.resolution.symbol_table;
-        let (span, value, documentation) = if let Some((expr, symbol_id)) = self.symbol_at(position)
+        let symbol = symbols.get(symbol_id)?;
+        let canonical = symbols.canonical(symbol_id);
+        let value = Self::symbol_hover_value(report, expr, symbol_id, canonical)?;
+        let span = report.source.expression_ids.get_span(expr)?;
+        let mut documentation = symbol.documentation.as_deref().map(str::to_owned);
+        if let Some(implementation) = Self::implementation_documentation(report, canonical, span) {
+            documentation = Some(format!(
+                "{}{}Implementation:\n\n{implementation}",
+                documentation.as_deref().unwrap_or(""),
+                if documentation.is_some() { "\n\n" } else { "" }
+            ));
+        }
+        Some(HoverTarget {
+            span,
+            value,
+            documentation,
+        })
+    }
+
+    /// Formats the declaration or inferred type represented by a symbol.
+    fn symbol_hover_value(
+        report: &FileCheckResult,
+        expr: ExprId,
+        symbol_id: SymbolId,
+        canonical: SymbolId,
+    ) -> Option<String> {
+        let symbols = &report.source.resolution.symbol_table;
+        let symbol = symbols.get(symbol_id)?;
+        if let Some(signature) = symbols
+            .function_id(canonical)
+            .and_then(|id| report.function(id))
+            .map(|function| function.signature)
         {
-            let symbol = symbols.get(symbol_id)?;
-            let canonical = symbols.canonical(symbol_id);
-            let value = if let Some(signature) = symbols
-                .function_id(canonical)
-                .and_then(|id| report.function(id))
-                .map(|function| function.signature)
-            {
-                let own_self =
-                    signature
-                        .bounds
-                        .iter()
-                        .find_map(|(subject, interface, mode)| match (subject, interface) {
-                            (DeclaredType::Param(parameter), DeclaredType::App(identity, _))
-                                if report.declarations.interface_self.get(identity)
-                                    == Some(parameter) =>
-                            {
-                                Some((*parameter, *mode))
-                            }
-                            _ => None,
-                        });
-                struct Names<'a> {
-                    symbols: &'a compose_resolve::symbol::SymbolTable,
-                    self_parameter: Option<compose_typeinfo::TypeParameterId>,
+            return Some(Self::format_signature_hover(
+                report,
+                symbol.name.as_str(),
+                signature,
+            ));
+        }
+        if let Some(ty) = report.expressions.bodies.values().find_map(|body| {
+            body.expression_types
+                .get(&expr)
+                .or_else(|| body.binding_types.get(&symbol_id))
+        }) {
+            return Some(format!(
+                "{}: {}",
+                symbol.name,
+                ty.display_with_symbols(Some(symbols))
+            ));
+        }
+        if let Some(ty) = symbols
+            .field_id(symbol_id)
+            .and_then(|id| report.field(id))
+            .map(|field| field.ty)
+        {
+            return Some(format!(
+                "{}: {}",
+                symbol.name,
+                ty.display_with_symbols(Some(symbols))
+            ));
+        }
+        (symbol.symbol_kind == SymbolKind::Type).then(|| format!("type {}", symbol.name))
+    }
+
+    /// Formats a callable signature, including generic and evidence bounds.
+    fn format_signature_hover(
+        report: &FileCheckResult,
+        name: &str,
+        signature: &compose_typeinfo::FunctionSignature<DeclaredType>,
+    ) -> String {
+        let symbols = &report.source.resolution.symbol_table;
+        let own_self = signature
+            .bounds
+            .iter()
+            .find_map(|(subject, interface, mode)| match (subject, interface) {
+                (DeclaredType::Param(parameter), DeclaredType::App(identity, _))
+                    if report.declarations.interface_self.get(identity) == Some(parameter) =>
+                {
+                    Some((*parameter, *mode))
                 }
-                impl compose_typeinfo::SymbolNames for Names<'_> {
-                    fn symbol_name(&self, id: compose_typeinfo::TypeParameterId) -> Option<&str> {
-                        if Some(id) == self.self_parameter {
-                            Some("Self")
-                        } else {
-                            self.symbols
-                                .get(id)
-                                .map(|symbol| symbol.metadata().name.as_str())
-                        }
-                    }
-                }
-                let names = Names {
-                    symbols,
-                    self_parameter: own_self.map(|(parameter, _)| parameter),
-                };
-                let generics: Vec<_> = signature
-                    .type_parameters
-                    .iter()
-                    .filter(|id| Some(**id) != names.self_parameter)
-                    .filter_map(|id| symbols.get(*id).map(|s| s.metadata().name.as_str()))
-                    .collect();
-                let generics = if generics.is_empty() {
-                    String::new()
-                } else {
-                    format!("<{}>", generics.join(", "))
-                };
-                let ty = DeclaredType::Fn(
-                    signature.parameters.clone(),
-                    Box::new(signature.result.clone()),
-                );
-                let bounds: Vec<_> = signature.bounds.iter().filter(|(subject,_,_)| !matches!(subject,DeclaredType::Param(id) if Some(*id) == names.self_parameter)).map(|(subject,interface,mode)| format!("{}: {}{}",subject.display_with_symbols(Some(&names)),if *mode == compose_typeinfo::EvidenceMode::Concrete {"concrete "} else {""},interface.display_with_symbols(Some(&names)))).collect();
+                _ => None,
+            });
+        let names = HoverNames {
+            symbols,
+            self_parameter: own_self.map(|(parameter, _)| parameter),
+        };
+        let generics: Vec<_> = signature
+            .type_parameters
+            .iter()
+            .filter(|id| Some(**id) != names.self_parameter)
+            .filter_map(|id| {
+                symbols
+                    .get(*id)
+                    .map(|symbol| symbol.metadata().name.as_str())
+            })
+            .collect();
+        let generics = if generics.is_empty() {
+            String::new()
+        } else {
+            format!("<{}>", generics.join(", "))
+        };
+        let ty = DeclaredType::Fn(
+            signature.parameters.clone(),
+            Box::new(signature.result.clone()),
+        );
+        let bounds: Vec<_> = signature
+            .bounds
+            .iter()
+            .filter(|(subject, _, _)| {
+                !matches!(subject, DeclaredType::Param(id) if Some(*id) == names.self_parameter)
+            })
+            .map(|(subject, interface, mode)| {
                 format!(
-                    "{}{}{generics}: {}{}",
-                    if own_self
-                        .is_some_and(|(_, mode)| mode == compose_typeinfo::EvidenceMode::Concrete)
-                    {
-                        "concrete fn "
+                    "{}: {}{}",
+                    subject.display_with_symbols(Some(&names)),
+                    if *mode == compose_typeinfo::EvidenceMode::Concrete {
+                        "concrete "
                     } else {
                         ""
                     },
-                    symbol.name,
-                    ty.display_with_symbols(Some(&names)),
-                    if bounds.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" where {}", bounds.join(", "))
-                    },
+                    interface.display_with_symbols(Some(&names))
                 )
-            } else if let Some(ty) = report.expressions.bodies.values().find_map(|body| {
-                body.expression_types
-                    .get(&expr)
-                    .or_else(|| body.binding_types.get(&symbol_id))
-            }) {
-                format!(
-                    "{}: {}",
-                    symbol.name,
-                    ty.display_with_symbols(Some(symbols))
-                )
-            } else if let Some(ty) = symbols
-                .field_id(symbol_id)
-                .and_then(|id| report.field(id))
-                .map(|field| field.ty)
-            {
-                format!(
-                    "{}: {}",
-                    symbol.name,
-                    ty.display_with_symbols(Some(symbols))
-                )
+            })
+            .collect();
+        format!(
+            "{}{}{generics}: {}{}",
+            if own_self.is_some_and(|(_, mode)| mode == compose_typeinfo::EvidenceMode::Concrete) {
+                "concrete fn "
             } else {
-                let kind = if symbol.symbol_kind == SymbolKind::Type {
-                    "type"
-                } else {
-                    return None;
-                };
-                format!("{kind} {}", symbol.name)
-            };
-            let span = report.source.expression_ids.get_span(expr)?;
-            let mut documentation = symbol.documentation.as_deref().map(str::to_owned);
-            if let Some(member) = report
-                .declarations
-                .declared_members
-                .iter()
-                .find(|member| member.symbol.symbol() == canonical)
-            {
-                let evidence = report
-                    .expressions
-                    .bodies
-                    .values()
-                    .flat_map(|body| &body.evidence)
-                    .filter_map(|(use_expr, evidence)| {
-                        let use_span = report.source.expression_ids.get_span(*use_expr)?;
-                        let use_range = use_span.range()?;
-                        let range = span.range()?;
-                        if use_span.id() != span.id()
-                            || use_range.start > range.start
-                            || use_range.end < range.end
-                        {
-                            return None;
-                        }
-                        let implementation = evidence.iter().find_map(|evidence| {
-                            let interface = match (&member.owner, &evidence.interface) {
-                                (
-                                    DeclaredType::App(owner, _),
-                                    compose_types::Type::App(selected, _),
-                                ) if owner == selected => true,
-                                _ => false,
-                            };
-                            interface.then(|| evidence.implementation()).flatten()
-                        })?;
-                        Some((use_range.len(), implementation))
-                    })
-                    .min_by_key(|(len, _)| *len)
-                    .map(|(_, implementation)| implementation);
-                if let Some(implementation_docs) = evidence
-                    .and_then(|index| {
-                        report
-                            .declarations
-                            .implementation_members
-                            .get(&(index, member.name.clone()))
-                    })
-                    .and_then(|id| report.function(*id))
-                    .and_then(|function| function.symbol.metadata().documentation.as_deref())
+                ""
+            },
+            name,
+            ty.display_with_symbols(Some(&names)),
+            if bounds.is_empty() {
+                String::new()
+            } else {
+                format!(" where {}", bounds.join(", "))
+            },
+        )
+    }
+
+    /// Finds documentation for the statically selected implementation member.
+    fn implementation_documentation(
+        report: &FileCheckResult,
+        canonical: SymbolId,
+        span: Span,
+    ) -> Option<&str> {
+        let member = report
+            .declarations
+            .declared_members
+            .iter()
+            .find(|member| member.symbol.symbol() == canonical)?;
+        let implementation = report
+            .expressions
+            .bodies
+            .values()
+            .flat_map(|body| &body.evidence)
+            .filter_map(|(use_expr, evidence)| {
+                let use_span = report.source.expression_ids.get_span(*use_expr)?;
+                let use_range = use_span.range()?;
+                let range = span.range()?;
+                if use_span.id() != span.id()
+                    || use_range.start > range.start
+                    || use_range.end < range.end
                 {
-                    documentation = Some(format!(
-                        "{}{}Implementation:\n\n{implementation_docs}",
-                        documentation.as_deref().unwrap_or(""),
-                        if documentation.is_some() { "\n\n" } else { "" }
-                    ));
+                    return None;
                 }
-            }
-            (span, value, documentation)
-        } else {
-            let byte = positions::offset(&self.text, position)?;
-            // Literals have no symbol identity. Match their precise expression span,
-            // avoiding broad parent expressions over whitespace or comments.
-            let (span, ty) = report
-                .expressions
-                .bodies
-                .values()
-                .flat_map(|body| &body.expression_types)
-                .filter_map(|(expr, ty)| {
-                    let span = report.source.expression_ids.get_span(*expr)?;
-                    let range = span.range()?;
-                    let text = self.source.span_text(span)?.trim();
-                    let literal = text == "true" || text == "false" || text.parse::<i64>().is_ok();
-                    (literal && range.contains(&byte)).then_some((span, ty))
-                })
-                .min_by_key(|(span, _)| span.len())?;
-            (
-                span,
-                ty.display_with_symbols(Some(symbols)).to_string(),
-                None,
-            )
-        };
+                let implementation = evidence.iter().find_map(|evidence| {
+                    matches!(
+                        (&member.owner, &evidence.interface),
+                        (
+                            DeclaredType::App(owner, _),
+                            compose_types::Type::App(selected, _),
+                        ) if owner == selected
+                    )
+                    .then(|| evidence.implementation())
+                    .flatten()
+                })?;
+                Some((use_range.len(), implementation))
+            })
+            .min_by_key(|(length, _)| *length)
+            .map(|(_, implementation)| implementation)?;
+        let function = report
+            .declarations
+            .implementation_members
+            .get(&(implementation, member.name.clone()))?;
+        report
+            .function(*function)?
+            .symbol
+            .metadata()
+            .documentation
+            .as_deref()
+    }
+
+    /// Builds hover data for the narrowest literal expression at a position.
+    fn literal_hover(&self, report: &FileCheckResult, position: Position) -> Option<HoverTarget> {
+        let byte = positions::offset(&self.text, position)?;
+        let symbols = &report.source.resolution.symbol_table;
+        let (span, ty) = report
+            .expressions
+            .bodies
+            .values()
+            .flat_map(|body| &body.expression_types)
+            .filter_map(|(expr, ty)| {
+                let span = report.source.expression_ids.get_span(*expr)?;
+                let range = span.range()?;
+                let text = self.source.span_text(span)?.trim();
+                let literal = text == "true" || text == "false" || text.parse::<i64>().is_ok();
+                (literal && range.contains(&byte)).then_some((span, ty))
+            })
+            .min_by_key(|(span, _)| span.len())?;
+        Some(HoverTarget {
+            span,
+            value: ty.display_with_symbols(Some(symbols)).to_string(),
+            documentation: None,
+        })
+    }
+
+    /// Combines type text, documentation, and coercion information into LSP markup.
+    fn hover_contents(report: &FileCheckResult, target: &HoverTarget) -> HoverContents {
         let coercion = report
             .source
             .expression_ids
-            .get_expr_id(span)
+            .get_expr_id(target.span)
             .and_then(|expr| {
                 report
                     .expressions
@@ -867,33 +992,34 @@ impl Document {
             .map(|(_, interface, _)| {
                 format!("\n\nCoerced to `{interface}` using its implementation.")
             });
-        let contents = match (documentation, coercion) {
+        match (&target.documentation, coercion) {
             (documentation, Some(coercion)) => HoverContents::Markup(MarkupContent {
                 kind: MarkupKind::Markdown,
                 value: format!(
-                    "```compose\n{value}\n```{coercion}{}",
+                    "```compose\n{}\n```{coercion}{}",
+                    target.value,
                     documentation
-                        .filter(|d| !d.is_empty())
-                        .map_or(String::new(), |d| format!("\n\n{d}"))
+                        .as_ref()
+                        .filter(|documentation| !documentation.is_empty())
+                        .map_or(String::new(), |documentation| format!(
+                            "\n\n{documentation}"
+                        ))
                 ),
             }),
             (Some(documentation), None) if !documentation.is_empty() => {
                 HoverContents::Markup(MarkupContent {
                     kind: MarkupKind::Markdown,
-                    value: format!("```compose\n{value}\n```\n\n{documentation}"),
+                    value: format!("```compose\n{}\n```\n\n{documentation}", target.value),
                 })
             }
             _ => HoverContents::Scalar(MarkedString::LanguageString(LanguageString {
                 language: "compose".into(),
-                value,
+                value: target.value.clone(),
             })),
-        };
-        Some(Hover {
-            contents,
-            range: Some(self.span_range(span)?),
-        })
+        }
     }
 
+    /// Collects references to the resolved symbol at a position.
     pub(crate) fn references(
         &self,
         position: Position,
@@ -923,6 +1049,7 @@ impl Document {
         locations
     }
 
+    /// Converts compiler fixes overlapping a range into quick-fix code actions.
     pub(crate) fn code_actions(
         &self,
         range: Range,
@@ -970,6 +1097,7 @@ impl Document {
         actions
     }
 
+    /// Converts a validated compiler patch into one LSP text edit.
     fn fix_edit(&self, fix: &Fix) -> Option<TextEdit> {
         let range = self.span_range(fix.span)?;
         let bytes = fix.span.range()?;
@@ -1001,6 +1129,11 @@ impl Document {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::unwrap_used,
+    reason = "compact fixture setup uses known short source offsets and infallible literals"
+)]
 mod tests {
     use super::*;
 
