@@ -15,57 +15,47 @@ use compose_typeinfo::{
     EvidenceParameterSlot, FunctionId, FunctionParameterSlot, ImplementationId, TypeArgumentSlot,
     TypeParameterId,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[derive(Clone)]
-pub(crate) struct InterfaceRequirement {
-    pub(crate) parameters: Vec<TypeParameterId>,
-    pub(crate) bounds: Vec<DeclaredBound>,
-}
+mod interfaces;
 
-pub(crate) type DeclaredBound = (
-    crate::DeclaredType,
-    crate::DeclaredType,
-    compose_typeinfo::EvidenceMode,
-);
+pub(crate) use interfaces::{DeclaredBound, InterfaceRequirement};
+use interfaces::{
+    EvidenceGoal, EvidenceState, InterfaceEnvironment, InterfaceObligation, ObligationUse,
+};
 
-#[derive(Clone, PartialEq)]
-struct EvidenceGoal {
-    target: Ty,
-    interface: Ty,
-    mode: compose_typeinfo::EvidenceMode,
-}
-
-struct InterfaceObligation {
-    goal: EvidenceGoal,
-    origin: Origin,
-    use_site: ObligationUse,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ObligationUse {
-    Proof,
-    Conversion,
-}
-
+/// Result of interpreting a type as a callable after following inference bindings.
 enum CallableResolution {
+    /// Callable parameter contract and result type.
     Callable {
+        /// Parameters in declared matching order.
         parameters: Vec<compose_typeinfo::FunctionParameter<Ty>>,
+        /// Value produced by a successful call.
         result: Ty,
     },
+    /// Recovery type explaining why the callee cannot currently be called.
     Unavailable(Ty),
 }
 
+/// One recursive structural comparison and the provenance carried into it.
 struct UnificationContext<'a> {
+    /// Type required by the earlier source constraint.
     expected: &'a Ty,
+    /// Type supplied by the current source operation.
     actual: &'a Ty,
+    /// Origin of the equality currently being attempted.
     current: OriginId,
+    /// Establishments known for components of `expected`.
     expected_provenance: &'a Provenance,
+    /// Establishments known for components of `actual`.
     actual_provenance: &'a Provenance,
+    /// First concrete establishment retained for a possible diagnostic.
     establishment: Option<(OriginId, Ty)>,
+    /// Route from the outer equality to this comparison.
     path: Vec<TypePath>,
 }
 
+/// Converts a validated portable implementation type into solver-owned form.
 fn implementation_type(ty: &crate::DeclaredType) -> Ty {
     ty.map_leaves(&mut crate::declared::unreachable_leaf, &mut |_| {
         unreachable!("validated implementation")
@@ -89,9 +79,17 @@ struct Conflict {
 
 /// Failures that can arise from structural equality, excluding calls/finalization.
 enum ConflictReason {
+    /// Two concrete leaves have different type identities.
     Mismatch,
+    /// Binding a variable would make it contain itself.
     InfiniteType,
-    Arity { expected: usize, actual: usize },
+    /// Structural functions or applications contain different item counts.
+    Arity {
+        /// Count required by the established type.
+        expected: usize,
+        /// Count supplied by the current type.
+        actual: usize,
+    },
 }
 
 /// Final type information and diagnostics for one body, including partial results.
@@ -162,22 +160,34 @@ pub enum EvidenceSource {
     },
 }
 
+/// Internal proof tree that still contains body-owned solver types.
 #[derive(Clone, Debug)]
 struct Witness {
+    /// Type supplying the proof.
     target: Ty,
+    /// Applied interface proven for the target.
     interface: Ty,
+    /// Dispatch capability supplied by the witness.
     mode: compose_typeinfo::EvidenceMode,
+    /// Assumption or implementation from which the proof was built.
     source: WitnessSource,
 }
 
+/// Internal source of a witness before types are finalized for output.
 #[derive(Clone, Debug)]
 enum WitnessSource {
+    /// The value already has the requested existential interface type.
     ExistingValue,
+    /// A generic declaration supplies the proof through one evidence parameter.
     Bound {
+        /// Declaration-order evidence slot.
         index: EvidenceParameterSlot,
     },
+    /// A coherent implementation and its recursively proven requirements.
     Implementation {
+        /// Position in the checked implementation table.
         index: ImplementationId,
+        /// Witnesses for the implementation's own bounds.
         arguments: Vec<Witness>,
     },
 }
@@ -199,10 +209,12 @@ struct Provenance {
 }
 
 impl Provenance {
+    /// Returns provenance for one child component, or an empty component.
     fn component(&self, path: TypePath) -> Self {
         self.components.get(&path).cloned().unwrap_or_default()
     }
 
+    /// Merges establishments without replacing facts already known locally.
     fn inherit(&mut self, other: &Self) {
         self.establishment = other.establishment.or(self.establishment);
         for (path, component) in &other.components {
@@ -234,31 +246,12 @@ struct IncompleteDefinition {
     variables: Vec<TyVarId>,
 }
 
+/// Portable interface evidence and conversions produced during finalization.
 struct FinalizedInterfaces {
+    /// Proofs grouped by the expression that requested them.
     evidence: BTreeMap<ExprId, Vec<CheckedEvidence>>,
+    /// Existential conversions grouped by their producer expression.
     coercions: BTreeMap<ExprId, (Type, compose_typeinfo::TypeName, Option<ImplementationId>)>,
-}
-
-/// Read-mostly declarations used to validate and construct interface evidence.
-#[derive(Default)]
-struct InterfaceEnvironment {
-    /// Per-interface requirements instantiated when an application is lowered.
-    requirements: HashMap<compose_typeinfo::TypeName, InterfaceRequirement>,
-    /// Applications currently being expanded, used to stop recursive requirements.
-    active_applications: HashSet<compose_typeinfo::TypeName>,
-    /// Names whose applications are existential interface values.
-    declarations: HashSet<compose_typeinfo::TypeName>,
-    /// Coherent implementations in their checked declaration order.
-    implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
-}
-
-/// Assumptions and deferred proof requests accumulated while checking one body.
-#[derive(Default)]
-struct EvidenceState {
-    /// Generic bounds already available to the body.
-    assumptions: Vec<EvidenceGoal>,
-    /// Proofs and conversions resolved after type inference has settled.
-    obligations: Vec<InterfaceObligation>,
 }
 
 /// One body, with requirements submitted in semantic source order.
@@ -355,6 +348,7 @@ impl TypeResolver {
         }
         self.interfaces.active_applications.remove(name);
     }
+    /// Records the concrete binder substitutions chosen for one callable use.
     pub(crate) fn record_instantiation(
         &mut self,
         expression: ExprId,
@@ -362,6 +356,7 @@ impl TypeResolver {
     ) {
         self.instantiations.insert(expression, substitutions);
     }
+    /// Resolves inference-variable heads throughout a type without finalizing holes.
     fn normalized(&self, ty: &Ty) -> Ty {
         match self.head(ty) {
             Ty::App(name, args) => Ty::App(name, args.iter().map(|t| self.normalized(t)).collect()),
@@ -385,6 +380,7 @@ impl TypeResolver {
         self.interfaces.implementations = implementations;
     }
 
+    /// Adds evidence already supplied by the declaration being checked.
     pub(crate) fn assume_bound(
         &mut self,
         ty: Ty,
@@ -398,6 +394,7 @@ impl TypeResolver {
         });
     }
 
+    /// Defers a proof obligation until inference has resolved its participating types.
     pub(crate) fn require_bound(
         &mut self,
         ty: Ty,
@@ -416,6 +413,7 @@ impl TypeResolver {
         });
     }
 
+    /// Matches a portable implementation pattern and captures its binder substitutions.
     fn matches_template(
         &self,
         template: &crate::DeclaredType,
@@ -456,6 +454,7 @@ impl TypeResolver {
         }
     }
 
+    /// Builds a finite proof tree from existing bounds or coherent implementations.
     fn witness(
         &self,
         actual: &Ty,
@@ -539,6 +538,7 @@ impl TypeResolver {
         Err(failure)
     }
 
+    /// Finds the declaration-order evidence parameter satisfying one goal.
     fn bound_slot(
         &self,
         actual: &Ty,
@@ -553,6 +553,7 @@ impl TypeResolver {
         Some(EvidenceParameterSlot::from_index(index))
     }
 
+    /// Iterates implementations together with their stable table identities.
     fn implementation_candidates(
         &self,
     ) -> impl Iterator<
@@ -568,6 +569,7 @@ impl TypeResolver {
             .map(|(index, implementation)| (ImplementationId::from_index(index), implementation))
     }
 
+    /// Finalizes an internal witness into portable lowering evidence.
     fn checked_evidence(&self, witness: &Witness) -> CheckedEvidence {
         let source = match &witness.source {
             WitnessSource::ExistingValue => EvidenceSource::ExistingValue,
@@ -588,6 +590,7 @@ impl TypeResolver {
         }
     }
 
+    /// Reports whether discovery may find either declared or implemented evidence.
     pub(crate) fn supports_interface(
         &self,
         actual: &Ty,
@@ -609,6 +612,7 @@ impl TypeResolver {
         is_interface_value || has_declared_bound || has_matching_implementation
     }
 
+    /// Reports whether a value carries an interface directly or through a bound.
     pub(crate) fn declares_interface(
         &self,
         actual: &Ty,
@@ -623,6 +627,7 @@ impl TypeResolver {
         is_interface_value || has_declared_bound
     }
 
+    /// Returns the unique known application of an interface for a target, if any.
     pub(crate) fn known_interface(
         &self,
         actual: &Ty,
@@ -703,10 +708,12 @@ impl TypeResolver {
         }
         Some(Ty::App(interface, args))
     }
+    /// Records a source location that may explain unresolved variables at finalization.
     pub(crate) fn record_annotation_site(&mut self, site: crate::AnnotationSite, ty: Ty) {
         self.annotation_sites.push((site, ty));
     }
 
+    /// Drains distinct variables whose bindings committed since the previous call.
     pub(crate) fn take_committed_bindings(&mut self) -> Vec<TyVarId> {
         let mut bindings = std::mem::take(&mut self.committed_bindings);
         bindings.sort_unstable();
@@ -782,6 +789,7 @@ impl TypeResolver {
         Ty::Var(created)
     }
 
+    /// Allocates a fresh use-site variable associated with one declared binder.
     pub(crate) fn fresh_parameter(&mut self, parameter: TypeParameterId, origin: Origin) -> Ty {
         let ty = self.fresh(origin);
         let Ty::Var(id) = ty else { unreachable!() };
@@ -936,6 +944,7 @@ impl TypeResolver {
         ty
     }
 
+    /// Substitutes rigid declaration parameters without touching inference variables.
     fn instantiate(ty: &Ty, substitutions: &BTreeMap<TypeParameterId, Ty>) -> Ty {
         match ty {
             Ty::Param(id) => substitutions.get(id).cloned().unwrap_or_else(|| ty.clone()),
@@ -983,6 +992,7 @@ impl TypeResolver {
         result
     }
 
+    /// Resolves or infers the callable shape used to check one call expression.
     fn callable_signature(
         &mut self,
         callee: &Ty,
@@ -1018,6 +1028,7 @@ impl TypeResolver {
         CallableResolution::Callable { parameters, result }
     }
 
+    /// Records a non-callable diagnostic and returns its dependent recovery type.
     fn not_callable(&mut self, actual: &Ty, origin: &Origin, provenance: &Provenance) -> Ty {
         let id = self.diagnostics.next_id();
         let actual = self.output(actual, Some(id));
@@ -1046,6 +1057,7 @@ impl TypeResolver {
         })
     }
 
+    /// Matches arguments to parameter slots and submits their type constraints.
     fn check_call_arguments(
         &mut self,
         arguments: &[Argument],
@@ -1099,6 +1111,7 @@ impl TypeResolver {
         self.resolve(ty, &mut Provenance::default()).clone()
     }
 
+    /// Follows leading variable bindings while accumulating their provenance.
     fn resolve<'a>(&'a self, ty: &'a Ty, provenance: &mut Provenance) -> &'a Ty {
         match ty {
             Ty::Var(id) => {
@@ -1165,6 +1178,7 @@ impl TypeResolver {
         self.carry_provenance(ty, provenance, origin)
     }
 
+    /// Runs an equality transaction with provenance inherited from a projection.
     fn equal_with_provenance(
         &mut self,
         expected: &Ty,
@@ -1223,6 +1237,7 @@ impl TypeResolver {
         }
     }
 
+    /// Recursively unifies one pair and returns a conflict frozen at its leaf.
     fn unify(
         &mut self,
         expected: &Ty,
@@ -1318,6 +1333,7 @@ impl TypeResolver {
         }
     }
 
+    /// Unifies corresponding nominal arguments while preserving their type paths.
     fn unify_applications(
         &mut self,
         expected: &[Ty],
@@ -1347,6 +1363,7 @@ impl TypeResolver {
         Ok(outcome)
     }
 
+    /// Checks callable shape before recursively comparing parameter types.
     fn function_parameters_match(
         expected: &[compose_typeinfo::FunctionParameter<Ty>],
         actual: &[compose_typeinfo::FunctionParameter<Ty>],
@@ -1361,6 +1378,7 @@ impl TypeResolver {
             })
     }
 
+    /// Unifies a shape-compatible function pair and its result component.
     fn unify_functions(
         &mut self,
         expected_parameters: &[compose_typeinfo::FunctionParameter<Ty>],
@@ -1487,6 +1505,7 @@ impl TypeResolver {
         provenance
     }
 
+    /// Reports whether a type contains a finalized or imported error hole.
     fn contains_unknown(ty: &Ty) -> bool {
         match ty {
             Ty::Unknown(_) => true,
@@ -1501,7 +1520,7 @@ impl TypeResolver {
         }
     }
 
-    // Learn available shape without copying terminal error holes into a new slot.
+    /// Copies known structure while replacing terminal error holes with dependent slots.
     fn learn_structure(&mut self, ty: &Ty, current: OriginId) -> Ty {
         match ty {
             Ty::Unknown(unknown) => {
@@ -1528,6 +1547,7 @@ impl TypeResolver {
         }
     }
 
+    /// Propagates error causes to every unresolved leaf of a type.
     fn depend_on(&mut self, ty: &Ty, causes: &[DiagnosticId]) {
         match self.resolve(ty, &mut Provenance::default()).clone() {
             Ty::Var(id) => {
@@ -1551,6 +1571,7 @@ impl TypeResolver {
         }
     }
 
+    /// Detects whether binding `variable` to `ty` would create a recursive type.
     fn occurs(&self, variable: TyVarId, ty: &Ty) -> bool {
         match self.resolve(ty, &mut Provenance::default()) {
             Ty::Var(id) => *id == variable,
@@ -1565,6 +1586,7 @@ impl TypeResolver {
         }
     }
 
+    /// Projects a solver-owned type into portable output with no live variables.
     fn output(&self, ty: &Ty, fallback: Option<DiagnosticId>) -> Type {
         match self.resolve(ty, &mut Provenance::default()) {
             Ty::Int => Type::Int,
@@ -1639,6 +1661,7 @@ impl TypeResolver {
         }
     }
 
+    /// Groups unresolved variables by annotation owner and assigns diagnostic causes.
     fn finalize_unknowns(&mut self) {
         let mut groups: Vec<IncompleteDefinition> = Vec::new();
         for (id, variable) in self.variables.iter() {
@@ -1698,6 +1721,7 @@ impl TypeResolver {
         }
     }
 
+    /// Freezes the enclosing inferred type for each missing-type diagnostic.
     fn attach_inference_contexts(&mut self) {
         // Freeze annotation contexts only after every hole has its own cause.
         // Otherwise a different definition's unresolved component could be
@@ -1720,6 +1744,7 @@ impl TypeResolver {
         }
     }
 
+    /// Selects annotation sites that cover exactly one diagnostic's unresolved holes.
     fn attach_annotation_suggestions(&mut self) {
         let sites: Vec<_> = self
             .annotation_sites
@@ -1759,6 +1784,7 @@ impl TypeResolver {
         }
     }
 
+    /// Resolves deferred evidence and records missing-implementation diagnostics.
     fn finalize_interfaces(&mut self) -> FinalizedInterfaces {
         let mut coercions = BTreeMap::new();
         let mut evidence: BTreeMap<ExprId, Vec<CheckedEvidence>> = BTreeMap::new();
@@ -1820,6 +1846,7 @@ impl TypeResolver {
         }
     }
 
+    /// Verifies recursively that all solver-owned leaves belong to this session.
     fn validate(&self, ty: &Ty) {
         match ty {
             Ty::Var(id) => self.variables.validate(*id),
