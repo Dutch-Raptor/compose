@@ -1,10 +1,10 @@
 [
   {
-    "label": "Compose: run $ZED_FILENAME",
+    "label": "Compose: check $ZED_FILENAME",
     "command": "compose",
-    "args": ["file", "$ZED_FILE"],
+    "args": ["check", "$ZED_FILE"],
     "cwd": "$ZED_DIRNAME",
-    "tags": ["compose-main"],
+    "tags": ["compose-check"],
     "save": "all",
     "use_new_terminal": false,
     "allow_concurrent_runs": false,

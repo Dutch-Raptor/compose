@@ -50,7 +50,7 @@ analysis.
 4. Open [example.cmps](example.cmps). Zed should identify the language as Compose
    and start the server. Hover over `answer` to see `Int`. Use **Go To Definition** and
    **Find All References** actions on `identity` or `value`.
-5. Delete the semicolon between the two `let` statements on the final line.
+5. Delete the semicolon between the two `let` statements in `main`.
    The diagnostic should appear immediately; open code actions at that error
    and apply the suggested semicolon fix. Replace `identity(1)` with
    `identity(true)` to see the `Int` annotation produce a type error.
@@ -61,19 +61,20 @@ running server first if replacing its executable reports that the file is in use
 The `binary.arguments` and `binary.env` settings are also passed through by
 the launcher; this server currently needs no arguments.
 
-## Running programs
+## Checking programs
 
 Install the CLI with `cargo install --path compose-cli --debug --locked` from the
 Compose checkout, and ensure `compose` is on Zed's terminal PATH. After reinstalling
 the dev extension, file-level, non-generic `fn main()` definitions get a gutter
-play button. Clicking it saves all edited buffers and runs `compose file` with the
+play button. Clicking it saves all edited buffers and runs `compose check` with the
 entry file's absolute path in Zed's built-in terminal. The working directory is
-the entry file's directory; output and failures remain visible after execution.
+the entry file's directory; diagnostics remain visible after checking. Execution
+will return when the typed-IR runtime is available.
 Inline-module functions, methods, nested functions, prototypes, and parameterized
 or generic `main` functions do not get this button.
 
-For a custom CLI binary, override the `Compose: run $ZED_FILENAME` task in your
-project's `.zed/tasks.json`, retaining its `compose-main` tag and using an absolute
+For a custom CLI binary, override the `Compose: check $ZED_FILENAME` task in your
+project's `.zed/tasks.json`, retaining its `compose-check` tag and using an absolute
 executable path for `command`. This task is independent of the LSP binary setting.
 
 ## Extension development

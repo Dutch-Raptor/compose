@@ -1,5 +1,8 @@
+//! Zed extension entry point for Compose language and server integration.
+
 use zed_extension_api::{self as zed, settings::LspSettings};
 
+/// Resolves and launches the user-configured or PATH-installed Compose server.
 struct ComposeExtension;
 
 impl zed::Extension for ComposeExtension {
