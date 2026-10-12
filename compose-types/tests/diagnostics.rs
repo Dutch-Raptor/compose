@@ -478,12 +478,18 @@ fn structured_mismatch_renders_with_primary_and_supporting_source_labels() {
     body.equal(
         &element,
         &Ty::Int,
-        fixture.origin("integer", OriginKind::argument(0)),
+        fixture.origin(
+            "integer",
+            OriginKind::argument(compose_types::CallArgumentSlot::from_index(0)),
+        ),
     );
     body.equal(
         &element,
         &Ty::Bool,
-        fixture.origin("boolean", OriginKind::argument(0)),
+        fixture.origin(
+            "boolean",
+            OriginKind::argument(compose_types::CallArgumentSlot::from_index(0)),
+        ),
     );
 
     let result = body.finish();
@@ -720,7 +726,10 @@ fn function_components_keep_their_own_establishments_through_calls() {
         &[compose_types::Argument {
             name: None,
             ty: Ty::Int,
-            origin: fixture.origin("call", OriginKind::argument(0)),
+            origin: fixture.origin(
+                "call",
+                OriginKind::argument(compose_types::CallArgumentSlot::from_index(0)),
+            ),
         }],
         &fixture.origin("call", OriginKind::Call),
     );
@@ -741,7 +750,10 @@ fn rejected_function_equality_does_not_establish_a_parameter_type() {
     body.equal(
         &Ty::function(vec![parameter.clone()], Ty::Bool),
         &Ty::function(vec![Ty::Int], Ty::Unit),
-        fixture.origin("rejected", OriginKind::argument(0)),
+        fixture.origin(
+            "rejected",
+            OriginKind::argument(compose_types::CallArgumentSlot::from_index(0)),
+        ),
     );
     body.equal(
         &parameter,

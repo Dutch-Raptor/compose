@@ -58,18 +58,20 @@ pub enum OriginKind {
 impl OriginKind {
     /// Identifies an argument requirement by its authored call position.
     #[must_use]
-    pub fn argument(index: usize) -> Self {
-        Self::Argument {
-            index: CallArgumentSlot::from_index(index),
-        }
+    pub const fn argument(index: CallArgumentSlot) -> Self {
+        Self::Argument { index }
     }
 
     /// Identifies a conditional result requirement by its branch position.
     #[must_use]
-    pub fn branch_result(conditional: ExprId, index: usize, implicit_else: bool) -> Self {
+    pub const fn branch_result(
+        conditional: ExprId,
+        index: ConditionalBranchSlot,
+        implicit_else: bool,
+    ) -> Self {
         Self::BranchResult {
             conditional,
-            index: ConditionalBranchSlot::from_index(index),
+            index,
             implicit_else,
         }
     }

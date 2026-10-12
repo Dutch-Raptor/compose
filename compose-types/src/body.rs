@@ -2,8 +2,8 @@
 use crate::check::Checker;
 use crate::declared::{InstantiateDeclaration, LowerDeclared};
 use crate::{
-    Argument, Completion, Origin, OriginKind, Ty, TyVarId, TypeRequirement, TypeResolver,
-    TypingResult,
+    Argument, CallArgumentSlot, Completion, ConditionalBranchSlot, Origin, OriginKind, Ty, TyVarId,
+    TypeRequirement, TypeResolver, TypingResult,
 };
 use compose_error_codes::E0004_MUTATE_IMMUTABLE_VARIABLE;
 use compose_library::SourceDiagnostic;
@@ -1014,8 +1014,10 @@ impl<'a, 'b> Body<'a, 'b> {
         self.solver.compatible(
             &expected.ty,
             &receiver,
-            self.file
-                .origin(self.obligations[id].target, OriginKind::argument(0)),
+            self.file.origin(
+                self.obligations[id].target,
+                OriginKind::argument(CallArgumentSlot::from_index(0)),
+            ),
         );
         let method_parameters: Vec<_> = parameters.collect();
         let method_result = *result;
@@ -1055,7 +1057,12 @@ impl<'a, 'b> Body<'a, 'b> {
             let origin = self
                 .solver
                 .owner_origin(&actual.ty)
-                .unwrap_or_else(|| self.file.origin(access, OriginKind::argument(index)))
+                .unwrap_or_else(|| {
+                    self.file.origin(
+                        access,
+                        OriginKind::argument(CallArgumentSlot::from_index(index)),
+                    )
+                })
                 .with_call_site(crate::CallSite {
                     callee: self.obligations[id].member,
                     kind: crate::CallableKind::Method,
@@ -1591,13 +1598,13 @@ impl<'a, 'b> Body<'a, 'b> {
         };
         let branch_expected = (!implicit_else).then_some(expected).flatten();
         let id = self.file.id(cond.span());
-        let branch_origin = |block: CodeBlock<'_>, index| {
+        let branch_origin = |block: CodeBlock<'_>, index: ConditionalBranchSlot| {
             (
                 result_span(block.to_untyped()),
                 OriginKind::branch_result(id, index, implicit_else),
             )
         };
-        let (span, kind) = branch_origin(cond.consequent(), 0);
+        let (span, kind) = branch_origin(cond.consequent(), ConditionalBranchSlot::from_index(0));
         let mut completes = self.branch(
             cond.consequent(),
             self.file.origin(span, kind),
@@ -1605,13 +1612,15 @@ impl<'a, 'b> Body<'a, 'b> {
             &mut joined,
             branch_expected,
         );
-        let mut index = 1;
-        for alt in cond.cond_alternates() {
+        for (index, alt) in cond.cond_alternates().enumerate() {
             // Still type-check unreachable syntax; only reachable normal values
             // participate in the containing expression's completion.
             let condition_completes = self.condition(alt.condition());
             reachable &= condition_completes;
-            let (span, kind) = branch_origin(alt.consequent(), index);
+            let (span, kind) = branch_origin(
+                alt.consequent(),
+                ConditionalBranchSlot::from_index(index + 1),
+            );
             completes |= self.branch(
                 alt.consequent(),
                 self.file.origin(span, kind),
@@ -1619,10 +1628,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 &mut joined,
                 branch_expected,
             );
-            index += 1;
         }
         if let Some(alt) = cond.cond_else() {
-            let (span, kind) = branch_origin(alt.consequent(), index);
+            let index = cond.cond_alternates().count() + 1;
+            let (span, kind) =
+                branch_origin(alt.consequent(), ConditionalBranchSlot::from_index(index));
             completes |= self.branch(
                 alt.consequent(),
                 self.file.origin(span, kind),
@@ -1719,9 +1729,10 @@ impl<'a, 'b> Body<'a, 'b> {
                 arguments.push(Argument {
                     name: argument_names[index].clone(),
                     ty: ty.clone(),
-                    origin: self
-                        .file
-                        .origin(supplied.span(), OriginKind::argument(index)),
+                    origin: self.file.origin(
+                        supplied.span(),
+                        OriginKind::argument(CallArgumentSlot::from_index(index)),
+                    ),
                 });
             } else {
                 all_types_available = false;
@@ -1851,7 +1862,10 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.solver.compatible(
                     element,
                     ty,
-                    self.file.origin(expr.span(), OriginKind::argument(index)),
+                    self.file.origin(
+                        expr.span(),
+                        OriginKind::argument(CallArgumentSlot::from_index(index)),
+                    ),
                 );
             }
         }
@@ -1912,8 +1926,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.solver.compatible(
                         &expected,
                         &ty,
-                        self.file
-                            .origin(node.iterable().span(), OriginKind::argument(0)),
+                        self.file.origin(
+                            node.iterable().span(),
+                            OriginKind::argument(CallArgumentSlot::from_index(0)),
+                        ),
                     );
                     element
                 }
@@ -2103,8 +2119,10 @@ impl<'a, 'b> Body<'a, 'b> {
             self.solver.compatible(
                 &expected,
                 actual,
-                self.file
-                    .origin(unary.expr().span(), OriginKind::argument(0)),
+                self.file.origin(
+                    unary.expr().span(),
+                    OriginKind::argument(CallArgumentSlot::from_index(0)),
+                ),
             );
         }
         if value.completes_normally() {
@@ -2147,16 +2165,20 @@ impl<'a, 'b> Body<'a, 'b> {
             self.solver.compatible(
                 &expected,
                 lhs,
-                self.file
-                    .origin(binary.lhs().span(), OriginKind::argument(0)),
+                self.file.origin(
+                    binary.lhs().span(),
+                    OriginKind::argument(CallArgumentSlot::from_index(0)),
+                ),
             );
         }
         if let Some(rhs) = rhs.type_for_check() {
             self.solver.compatible(
                 &expected,
                 rhs,
-                self.file
-                    .origin(binary.rhs().span(), OriginKind::argument(1)),
+                self.file.origin(
+                    binary.rhs().span(),
+                    OriginKind::argument(CallArgumentSlot::from_index(1)),
+                ),
             );
         }
         let short_circuit =

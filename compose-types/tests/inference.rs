@@ -313,7 +313,11 @@ fn branch_joins_use_equality_with_branch_provenance() {
     );
     assert_eq!(
         result.diagnostics.as_slice()[0].origin.kind,
-        OriginKind::branch_result(ExprId::new(4), 1, false)
+        OriginKind::branch_result(
+            ExprId::new(4),
+            compose_types::ConditionalBranchSlot::from_index(1),
+            false,
+        )
     );
     assert_eq!(
         result.diagnostics.as_slice()[0]
@@ -476,7 +480,7 @@ fn early_and_final_returns_obey_the_same_constraint_precedence() {
             body.check_return(&vector_type(element.clone()), ret.clone());
         }
         let mut push = origin(3);
-        push.kind = OriginKind::argument(0);
+        push.kind = OriginKind::argument(compose_types::CallArgumentSlot::from_index(0));
         body.equal(&element, &Ty::Int, push.clone());
         if !early {
             body.check_return(&vector_type(element.clone()), ret.clone());
