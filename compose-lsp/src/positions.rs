@@ -1,6 +1,7 @@
 //! Conversion between compiler byte offsets and LSP UTF-16 positions.
 use lsp_types::{Position, Range};
 
+/// Converts a UTF-8 byte offset into an LSP UTF-16 position.
 pub(crate) fn position(text: &str, byte: usize) -> Option<Position> {
     let prefix = text.get(..byte)?;
     let line = u32::try_from(prefix.bytes().filter(|b| *b == b'\n').count()).ok()?;
@@ -15,6 +16,7 @@ pub(crate) fn position(text: &str, byte: usize) -> Option<Position> {
     Some(Position::new(line, character))
 }
 
+/// Converts an LSP UTF-16 position into a UTF-8 byte offset.
 pub(crate) fn offset(text: &str, position: Position) -> Option<usize> {
     let mut start = 0;
     for _ in 0..position.line {
@@ -36,6 +38,7 @@ pub(crate) fn offset(text: &str, position: Position) -> Option<usize> {
     Some(start + line.len())
 }
 
+/// Converts a UTF-8 byte range into an LSP UTF-16 range.
 pub(crate) fn range(text: &str, bytes: std::ops::Range<usize>) -> Option<Range> {
     if bytes.start > bytes.end {
         return None;

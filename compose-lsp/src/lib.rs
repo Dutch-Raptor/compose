@@ -153,16 +153,24 @@ pub fn run(connection: &Connection) -> Result<()> {
     }
 }
 
+/// Mutable state for one initialized language-server session.
 struct Server {
+    /// Currently open documents keyed by their opaque client URI.
     documents: HashMap<Uri, Document>,
+    /// Filesystem overlays and project discovery state.
     workspace: workspace::Workspace,
+    /// Language definitions supplied to every compiler analysis.
     library: Library,
+    /// Whether the client accepts versioned text document edits.
     versioned_edits: bool,
+    /// Whether the client accepts rename resource operations.
     resource_renames: bool,
+    /// Whether published diagnostics may include related locations.
     related_information: bool,
 }
 
 impl Server {
+    /// Rechecks other open file-backed documents after one overlay changes.
     fn refresh_program_documents(&mut self, connection: &Connection, changed: &Uri) -> Result<()> {
         let mut documents: Vec<_> = self
             .documents
@@ -187,6 +195,7 @@ impl Server {
         Ok(())
     }
 
+    /// Dispatches one protocol request without mutating document lifecycle state.
     fn request(&self, request: Request) -> Response {
         let result = match request.method.as_str() {
             "textDocument/formatting" => {
@@ -288,6 +297,7 @@ impl Server {
         }
     }
 
+    /// Formats an open document and returns at most one whole-document edit.
     fn format_document(&self, uri: &Uri) -> serde_json::Result<Value> {
         let Some(document) = self.documents.get(uri) else {
             return Ok(Value::Null);
@@ -311,6 +321,7 @@ impl Server {
         }]))
     }
 
+    /// Builds text and optional resource edits for a semantic rename.
     fn rename(&self, params: RenameParams) -> serde_json::Result<Value> {
         let position = params.text_document_position;
         let Some(document) = self.documents.get(&position.text_document.uri) else {
@@ -386,6 +397,7 @@ impl Server {
         Ok(json!(edit))
     }
 
+    /// Rebinds open buffers and project graphs after client-applied file moves.
     fn rename_files(&mut self, connection: &Connection, params: &RenameFilesParams) -> Result<()> {
         let mut buffers = Vec::new();
         for document in self.documents.values() {
@@ -425,6 +437,7 @@ impl Server {
         Ok(())
     }
 
+    /// Applies one document/workspace lifecycle notification.
     fn notification(&mut self, connection: &Connection, notification: Notification) -> Result<()> {
         match notification.method.as_str() {
             "workspace/didRenameFiles" => {
@@ -494,6 +507,7 @@ impl Server {
         Ok(())
     }
 
+    /// Publishes the current diagnostics for one checked document.
     fn publish(&self, connection: &Connection, document: &Document) -> Result<()> {
         Self::send_diagnostics(
             connection,
@@ -505,6 +519,7 @@ impl Server {
         )
     }
 
+    /// Sends a diagnostics notification over the session transport.
     fn send_diagnostics(connection: &Connection, params: PublishDiagnosticsParams) -> Result<()> {
         connection
             .sender
@@ -516,6 +531,7 @@ impl Server {
     }
 }
 
+/// Deserializes typed protocol parameters from a request or notification payload.
 fn parse<T: DeserializeOwned>(value: Value) -> serde_json::Result<T> {
     serde_json::from_value(value)
 }
