@@ -8,7 +8,7 @@ use crate::parser::ty::{parse_type, parse_type_args};
 use crate::parser::{expressions, pattern};
 use crate::scanner::Delimiter;
 use crate::set;
-use crate::set::{ARG_RECOVER, syntax_set};
+use crate::set::syntax_set;
 use compose_error_codes::E0009_ARGS_MISSING_COMMAS;
 use compose_utils::trace_fn;
 use std::collections::HashSet;
@@ -220,47 +220,6 @@ fn arg(p: &mut Parser) {
         expressions::code_expression(p);
         p.wrap(m, SyntaxKind::Named)
     }
-}
-
-/// Parse closure parameters.
-pub fn closure_params(p: &mut Parser) -> bool {
-    let m = p.marker();
-    let mut okay = true;
-    let wrapped_in_parens = p.eat_if(SyntaxKind::LeftParen);
-
-    let mut seen = HashSet::new();
-
-    if !wrapped_in_parens {
-        // Only allow one param if not wrapped
-        param(p, &mut seen, true, false);
-    } else {
-        while !p.current().is_terminator() {
-            if !p.at_set(set::PARAM) {
-                p.unexpected("expected a param", None);
-                okay = false;
-                continue;
-            }
-
-            param(p, &mut seen, true, false);
-
-            if !p.current().is_terminator() {
-                okay &= p.expect_or_recover(SyntaxKind::Comma, ARG_RECOVER);
-            }
-        }
-    }
-
-    if !wrapped_in_parens && p.at(SyntaxKind::Comma) {
-        p.insert_error_here("to have multiple parameters, wrap them in parentheses");
-        p.recover_until(syntax_set!(RightParen, Arrow));
-        okay = false;
-    }
-
-    if wrapped_in_parens {
-        okay &= p.expect_closing_delimiter(m, SyntaxKind::RightParen);
-    }
-    p.wrap(m, SyntaxKind::Params);
-
-    okay
 }
 
 fn param<'s>(
