@@ -28,3 +28,20 @@ backing-number allocation, counter advancement, and representation conversion be
 that owns their invariants so domain workflows operate in domain terms. This is a guideline, not a
 rule: keep mechanics colocated when the resulting locality or clarity is more valuable than an
 additional seam, and make that tradeoff deliberately.
+
+## Invariant ownership
+
+Keep invariant-bearing state private to the smallest cohesive type that can enforce its
+invariants. Expose domain operations and immutable views; update related indexes together.
+Split large types and modules by ownership of behavior and invariants, within reason.
+
+## Readability
+
+Choose direct operations or iterator composition according to the clarity of the particular
+case. For simple comparisons, prefer an explicit comparison when an iterator obscures the
+operation; use iterators when they make the transformation easier to understand.
+
+## Commits
+
+Commit requested changes in logical, independently buildable steps. Keep distinct migrations
+separate from behavioral changes when they can be verified independently.
