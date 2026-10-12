@@ -338,16 +338,6 @@ pub fn expr_with_braces_kind(p: &mut Parser<'_>) -> ExprWithBraces {
     }
 }
 
-fn destructure_map_assignment(p: &mut Parser) {
-    trace_fn!("destructure_map_assignment");
-    let start = p.marker();
-    pattern(p, true, false, &mut HashSet::new());
-    p.expect(SyntaxKind::Eq);
-    code_expression(p);
-    p.wrap(start, SyntaxKind::DestructureAssignment);
-    p[start].convert_to_error("map destructuring assignment is not supported");
-}
-
 fn import(p: &mut Parser) {
     let m = p.marker();
     p.assert(SyntaxKind::ImportKW);
@@ -389,117 +379,6 @@ fn import_item(p: &mut Parser) {
     }
 
     p.wrap(m, SyntaxKind::ImportItem)
-}
-
-fn map(p: &mut Parser) {
-    trace_fn!("parse_map");
-    let m = p.marker();
-    p.assert(SyntaxKind::LeftBrace);
-
-    // Empty map literals are denoted by `{ : }` to avoid ambiguity with empty blocks
-    if p.eat_if(SyntaxKind::Colon) {
-        p.eat_if(SyntaxKind::Comma); // { :, } is also allowed
-
-        if !p.eat_if(SyntaxKind::RightBrace) {
-            p.insert_error_here("expected a `}` after the empty map literal")
-                .with_label_message("insert a `}` here");
-        }
-
-        p.wrap(m, SyntaxKind::MapLiteral);
-        return;
-    }
-
-    while !p.current().is_terminator() {
-        let entry_marker = p.marker();
-        let key_type = map_key(p).unwrap_or(MapKeyType::Identifier);
-        // fallback to identifier as it is the most lenient
-
-        if !p.eat_if(SyntaxKind::Colon) {
-            // short-hand notation does not require a colon
-            if key_type != MapKeyType::Identifier {
-                p.insert_error_here("expected a colon after the map key")
-                    .with_label_message("insert a `:` here")
-                    .with_hint("if you meant to use a dynamic expression as a key, wrap it in square brackets")
-                    .with_hint("if you meant to use shorthand syntax for a map entry, only identifiers can be used as keys: `{ x, y, z }` is equivalent to `{ x: x, y: y, z: z }`");
-            }
-        } else if p.at_set(set::EXPR) || key_type != MapKeyType::Identifier {
-            code_expression(p);
-        }
-
-        p.wrap(entry_marker, SyntaxKind::MapEntry);
-
-        if !p.current().is_terminator() {
-            p.expect_or_recover(SyntaxKind::Comma, syntax_set!(RightBrace));
-        }
-    }
-
-    p.expect_closing_delimiter(m, SyntaxKind::RightBrace);
-
-    p.wrap(m, SyntaxKind::MapLiteral)
-}
-
-#[derive(PartialEq)]
-enum MapKeyType {
-    Computed,
-    String,
-    Identifier,
-}
-
-fn map_key(p: &mut Parser) -> Result<MapKeyType, ()> {
-    let m = p.marker();
-
-    match p.current() {
-        SyntaxKind::LeftBracket => {
-            p.assert(SyntaxKind::LeftBracket);
-            code_expression(p);
-
-            p.expect_closing_delimiter(m, SyntaxKind::RightBracket);
-            Ok(MapKeyType::Computed)
-        }
-        SyntaxKind::Ident => {
-            p.assert(SyntaxKind::Ident);
-            Ok(MapKeyType::Identifier)
-        }
-        SyntaxKind::Str => {
-            p.assert(SyntaxKind::Str);
-            Ok(MapKeyType::String)
-        }
-        _ if p.at_set(set::EXPR) => {
-            let err_marker = p.marker();
-            p.insert_error_here("expected a map key");
-            code_expression(p);
-            let last = p.last_node().expect("was just inserted");
-            let label_message = match last.kind() {
-                SyntaxKind::Int | SyntaxKind::Float => "numbers cannot be map keys",
-                SyntaxKind::Bool => "booleans cannot be map keys",
-                SyntaxKind::Unit => "`()` cannot be a map key",
-                SyntaxKind::Lambda => "functions cannot be used as map keys",
-                SyntaxKind::CodeBlock => "blocks cannot be used as map keys",
-                _ => "this expression cannot be used as a map key",
-            };
-
-            p[err_marker].error_mut().expect("was just inserted")
-                .with_note(r#"map keys must be `identifiers`, `"strings"` or dynamic expressions in `[brackets]` (e.g. `[expr]: value`)"#)
-                .with_label_message(label_message);
-
-            Err(())
-        }
-        SyntaxKind::Colon => {
-            p.insert_error_here("expected a map key")
-                .with_label_message("expected a key before this colon")
-                .with_note(r#"map keys must be `identifiers`, `"strings"` or dynamic expressions in `[brackets]` (e.g. `[expr]: value`)"#);
-
-            Err(())
-        }
-        _ => {
-            p.insert_error_here("expected a map key")
-                .with_label_message("expected a key here")
-                .with_note(r#"map keys must be `identifiers`, `"strings"` or dynamic expressions in `[brackets]` (e.g. `[expr]: value`)"#);
-
-            p.eat();
-            Err(())
-        }
-    }
 }
 
 fn array(p: &mut Parser) {
