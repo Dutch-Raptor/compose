@@ -1001,11 +1001,11 @@ mod unicode_spans {
 
     lazy_static::lazy_static! {
         static ref TEST_DATA: TestData<'static, SimpleFile<&'static str, String>> = {
-            let moon_phases = format!("{}", r#"🐄🌑🐄🌒🐄🌓🐄🌔🐄🌕🐄🌖🐄🌗🐄🌘🐄"#);
+            let moon_phases = r#"🐄🌑🐄🌒🐄🌓🐄🌔🐄🌕🐄🌖🐄🌗🐄🌘🐄"#.to_string();
             let invalid_start = 1;
             let invalid_end = "🐄".len() - 1;
-            assert_eq!(moon_phases.is_char_boundary(invalid_start), false);
-            assert_eq!(moon_phases.is_char_boundary(invalid_end), false);
+            assert!(!moon_phases.is_char_boundary(invalid_start));
+            assert!(!moon_phases.is_char_boundary(invalid_end));
             assert_eq!("🐄".len(), 4);
             let file = SimpleFile::new(
                 "moon_jump.rs",
@@ -1244,11 +1244,11 @@ mod suggestion_add {
                     .with_subdiagnostics(vec![
                         Subdiagnostic::Suggestion(Suggestion {
                             file_id,
-                            message: format!("consider borrowing here"),
+                            message: "consider borrowing here".to_string(),
                             parts: vec![
                                 SuggestionPart {
                                     range: 40..40,
-                                    replacement: format!("&"),
+                                    replacement: "&".to_string(),
                                 },
                             ]
                         }),
@@ -1292,11 +1292,11 @@ mod suggestion_remove {
                     .with_subdiagnostics(vec![
                        Subdiagnostic::Suggestion(Suggestion {
                             file_id,
-                            message: format!("consider removing the borrow"),
+                            message: "consider removing the borrow".to_string(),
                             parts: vec![
                                 SuggestionPart {
                                     range: 39..40,
-                                    replacement: format!(""),
+                                    replacement: String::new(),
                                 }
                             ],
                         }),
@@ -1337,11 +1337,11 @@ mod suggestion_replace {
                     .with_subdiagnostics(vec![
                        Subdiagnostic::Suggestion(Suggestion {
                             file_id,
-                            message: format!("help: change this to: `&[u32]`"),
+                            message: "help: change this to: `&[u32]`".to_string(),
                             parts: vec![
                                 SuggestionPart {
                                     range: 11..20,
-                                    replacement: format!("&[u32]"),
+                                    replacement: "&[u32]".to_string(),
                                 }
                             ],
                         }),
@@ -1382,15 +1382,15 @@ mod suggestion_replace_multiple {
                     .with_subdiagnostics(vec![
                        Subdiagnostic::Suggestion(Suggestion {
                             file_id,
-                            message: format!("help: to make an array, use square brackets instead of curly braces"),
+                            message: "help: to make an array, use square brackets instead of curly braces".to_string(),
                             parts: vec![
                                 SuggestionPart {
                                     range: 41..42,
-                                    replacement: format!("["),
+                                    replacement: "[".to_string(),
                                 },
                                 SuggestionPart {
                                     range: 51..52,
-                                    replacement: format!("]"),
+                                    replacement: "]".to_string(),
                                 },
                             ],
                         }),
@@ -1431,15 +1431,15 @@ mod suggestion_many {
                     .with_subdiagnostics(vec![
                        Subdiagnostic::Suggestion(Suggestion {
                             file_id,
-                            message: format!("help: to make an array, use square brackets instead of curly braces"),
+                            message: "help: to make an array, use square brackets instead of curly braces".to_string(),
                             parts: vec![
                                 SuggestionPart {
                                     range: 41..42,
-                                    replacement: format!("["),
+                                    replacement: "[".to_string(),
                                 },
                                 SuggestionPart {
                                     range: 51..52,
-                                    replacement: format!("]"),
+                                    replacement: "]".to_string(),
                                 },
                             ],
                         }),
@@ -1448,22 +1448,22 @@ mod suggestion_many {
                         // mixing add/remove in a suggestion.
                        Subdiagnostic::Suggestion(Suggestion {
                             file_id,
-                            message: format!("help: maybe you want a tuple instead?"),
+                            message: "help: maybe you want a tuple instead?".to_string(),
                             parts: vec![
                                 // *Add* the tuple inside the expression
                                 SuggestionPart {
                                     range: 43..43,
-                                    replacement: format!("("),
+                                    replacement: "(".to_string(),
                                 },
                                 SuggestionPart {
                                     range: 50..50,
-                                    replacement: format!(")"),
+                                    replacement: ")".to_string(),
                                 },
 
                                 // *Remove* the type hint
                                 SuggestionPart {
                                     range: 28..38,
-                                    replacement: format!(""),
+                                    replacement: String::new(),
                                 },
                             ],
                         }),
@@ -1508,15 +1508,15 @@ mod suggestion_multiline {
                     .with_subdiagnostics(vec![
                        Subdiagnostic::Suggestion(Suggestion {
                             file_id,
-                            message: format!("help: to make an array, use square brackets instead of curly braces"),
+                            message: "help: to make an array, use square brackets instead of curly braces".to_string(),
                             parts: vec![
                                 SuggestionPart {
                                     range: 41..42,
-                                    replacement: format!("["),
+                                    replacement: "[".to_string(),
                                 },
                                 SuggestionPart {
                                     range: 81..82,
-                                    replacement: format!("]"),
+                                    replacement: "]".to_string(),
                                 },
                             ],
                         }),
@@ -1558,7 +1558,7 @@ mod subdiagnostic_note_labels {
                     .with_subdiagnostics(vec![
                         Subdiagnostic::SpannedNote(SpannedNote {
                             severity: Severity::Help,
-                            message: format!("due to this"),
+                            message: "due to this".to_string(),
                             labels: vec![
                                 Label::primary(file_id, 7..14).with_message("2")
                             ],
@@ -1604,11 +1604,11 @@ mod suggestion_multiple_lines {
                     .with_subdiagnostics(vec![
                        Subdiagnostic::Suggestion(Suggestion {
                             file_id,
-                            message: format!("help: add a new item"),
+                            message: "help: add a new item".to_string(),
                             parts: vec![
                                 SuggestionPart {
                                     range: 75..76,
-                                    replacement: format!("\n    4,"),
+                                    replacement: "\n    4,".to_string(),
                                 },
                             ],
                         }),
