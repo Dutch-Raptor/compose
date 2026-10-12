@@ -183,8 +183,7 @@ impl<'a, 'b> Body<'a, 'b> {
     /// Start an isolated module or function body with no enclosing locals.
     fn new(file: &'a mut Checker<'b>) -> Self {
         let mut solver = TypeResolver::new();
-        solver.set_interfaces(file.interfaces.clone(), file.implementations.clone());
-        solver.set_interface_requirements(&file.interface_requirements);
+        file.configure_solver(&mut solver);
         Self {
             file,
             solver,
@@ -211,6 +210,7 @@ impl<'a, 'b> Body<'a, 'b> {
         result.place_capabilities = self.place_capabilities;
         result.captures = self
             .file
+            .source
             .resolution
             .lambda_captures
             .iter()
@@ -219,7 +219,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 let captures = captures
                     .iter()
                     .filter_map(|binding| {
-                        let symbol = self.file.resolution.symbol_table.get(*binding)?;
+                        let symbol = self.file.source.resolution.symbol_table.get(*binding)?;
                         let compose_resolve::symbol::SymbolOrigin::Capture { source, .. } =
                             symbol.symbol_origin
                         else {
@@ -313,6 +313,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 if arguments.is_empty()
                     && let Some(parameter) = self
                         .file
+                        .source
                         .resolution
                         .symbol_table
                         .type_parameter_id(symbol)
@@ -320,7 +321,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 {
                     return Ty::Param(parameter);
                 }
-                let Some(template) = self.file.types.get(&symbol).cloned() else {
+                let Some(template) = self.file.declarations.types.get(&symbol).cloned() else {
                     return self.error(annotation.span(), "unsupported type or type arguments");
                 };
                 match template {
@@ -373,10 +374,13 @@ impl<'a, 'b> Body<'a, 'b> {
         for (index, entry) in entries.into_iter().enumerate() {
             self.context.unreachable = inherited_unreachable || !result.completes_normally();
             if self.context.unreachable && !warned {
-                self.file.warnings.push(SourceDiagnostic::warning(
-                    entry.statement.span(),
-                    "unreachable code",
-                ));
+                self.file
+                    .diagnostics
+                    .warnings
+                    .push(SourceDiagnostic::warning(
+                        entry.statement.span(),
+                        "unreachable code",
+                    ));
                 warned = true;
             }
             let expectation = (index == last && !entry.discarded && !self.context.unreachable)
@@ -726,6 +730,7 @@ impl<'a, 'b> Body<'a, 'b> {
         if let Some(symbol) = self.place_symbol(lhs)
             && self
                 .file
+                .source
                 .resolution
                 .symbol_table
                 .get(symbol)
@@ -736,7 +741,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     )
                 })
         {
-            self.file.errors.push(
+            self.file.add_diagnostic(
                 SourceDiagnostic::error(
                     assignment_span,
                     "captured bindings cannot be reassigned",
@@ -770,7 +775,7 @@ impl<'a, 'b> Body<'a, 'b> {
         };
 
         if let Some((declaration, first_assignment)) = immutable_local {
-            self.file.errors.push(immutable_assignment_diagnostic(
+            self.file.add_diagnostic(immutable_assignment_diagnostic(
                 assignment_span,
                 declaration,
                 first_assignment,
@@ -784,9 +789,10 @@ impl<'a, 'b> Body<'a, 'b> {
     /// Instantiate a library callable for this particular use.
     fn builtin(&mut self, symbol: FunctionId, span: Span) -> Ty {
         self.file
+            .expressions
             .members
             .insert(self.file.id(span), symbol.symbol());
-        self.file.signatures[&symbol].instantiate(
+        self.file.declarations.signatures[&symbol].instantiate(
             &mut self.solver,
             &self.file.origin(span, OriginKind::Definition),
         )
@@ -841,7 +847,8 @@ impl<'a, 'b> Body<'a, 'b> {
     fn method_candidates(&self, name: &str, receiver: &Ty, access: Span) -> Vec<FunctionId> {
         let candidates: Vec<_> = self
             .file
-            .library_members
+            .declarations
+            .members
             .iter()
             .filter(|member| {
                 member.name == name
@@ -871,7 +878,7 @@ impl<'a, 'b> Body<'a, 'b> {
     ) -> bool {
         match (owner, receiver) {
             (crate::DeclaredType::App(identity, _), _)
-                if self.file.interfaces.contains(identity) =>
+                if self.file.interface.identities.contains(identity) =>
             {
                 let visible = self.solver.declares_interface(receiver, identity)
                     || self.file.interface_visible(identity, access);
@@ -887,14 +894,15 @@ impl<'a, 'b> Body<'a, 'b> {
 
     fn method_is_interface_member(&self, symbol: FunctionId) -> bool {
         self.file
-            .library_members
+            .declarations
+            .members
             .iter()
             .find(|member| member.symbol == symbol)
             .is_some_and(|member| {
                 matches!(
                     &member.owner,
                     crate::DeclaredType::App(identity, _)
-                        if self.file.interfaces.contains(identity)
+                        if self.file.interface.identities.contains(identity)
                 )
             })
     }
@@ -904,14 +912,14 @@ impl<'a, 'b> Body<'a, 'b> {
         symbol: FunctionId,
         identity: &compose_typeinfo::TypeName,
     ) -> compose_typeinfo::EvidenceMode {
-        self.file.signatures[&symbol]
+        self.file.declarations.signatures[&symbol]
             .bounds
             .iter()
             .find_map(|(subject, interface, mode)| {
                 let subject_is_self = matches!(
                     subject,
                     crate::DeclaredType::Param(parameter)
-                        if self.file.interface_self.get(identity) == Some(parameter)
+                        if self.file.interface.self_parameters.get(identity) == Some(parameter)
                 );
                 let bound_is_owner = matches!(
                     interface,
@@ -929,7 +937,8 @@ impl<'a, 'b> Body<'a, 'b> {
     ) -> BTreeMap<TypeParameterId, Ty> {
         let Some(member) = self
             .file
-            .library_members
+            .declarations
+            .members
             .iter()
             .find(|member| member.symbol == symbol)
         else {
@@ -938,7 +947,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let crate::DeclaredType::App(identity, parameters) = &member.owner else {
             return BTreeMap::new();
         };
-        if !self.file.interfaces.contains(identity) {
+        if !self.file.interface.identities.contains(identity) {
             return BTreeMap::new();
         }
 
@@ -992,6 +1001,7 @@ impl<'a, 'b> Body<'a, 'b> {
         };
         let Some(class) = self
             .file
+            .declarations
             .classes
             .values()
             .find(|class| &class.identity == identity)
@@ -1028,7 +1038,10 @@ impl<'a, 'b> Body<'a, 'b> {
         let member_id = self.file.id(self.member_obligations[id].member);
         self.file
             .check_member_access(field.symbol, self.member_obligations[id].member);
-        self.file.members.insert(member_id, field.symbol.symbol());
+        self.file
+            .expressions
+            .members
+            .insert(member_id, field.symbol.symbol());
         self.solver.record_expression(member_id, ty.clone());
         let output = self.member_obligations[id].output.clone();
         self.solver.compatible(
@@ -1051,16 +1064,19 @@ impl<'a, 'b> Body<'a, 'b> {
         };
         let access = self.member_obligations[id].access;
         self.file
+            .expressions
             .members
             .insert(self.file.id(access), symbol.symbol());
         self.file
             .check_member_access(*symbol, self.member_obligations[id].member);
         let preset = self.method_type_arguments(*symbol, receiver_head);
-        let Ty::Fn(parameters, result) = self.file.signatures[symbol].instantiate_with(
-            &mut self.solver,
-            &self.file.origin(access, OriginKind::Definition),
-            preset,
-        ) else {
+        let Ty::Fn(parameters, result) = self.file.declarations.signatures[symbol]
+            .instantiate_with(
+                &mut self.solver,
+                &self.file.origin(access, OriginKind::Definition),
+                preset,
+            )
+        else {
             unreachable!("method signature")
         };
         let mut parameters = parameters.into_iter();
@@ -1081,7 +1097,10 @@ impl<'a, 'b> Body<'a, 'b> {
         let method_result = *result;
         let ty = Ty::function_with_parameters(method_parameters.clone(), method_result.clone());
         let member_id = self.file.id(self.member_obligations[id].member);
-        self.file.members.insert(member_id, symbol.symbol());
+        self.file
+            .expressions
+            .members
+            .insert(member_id, symbol.symbol());
         self.constrain_method_output(id, access, &method_parameters, &method_result, &ty);
         self.member_obligations[id].complete = true;
     }
@@ -1175,9 +1194,9 @@ impl<'a, 'b> Body<'a, 'b> {
 
     /// Resolve a type member; instance methods remain unbound with their receiver parameter.
     fn associated(&mut self, path: compose_syntax::ast::PathAccess<'_>, span: Span) -> Completion {
-        if self.file.resolution.program.is_some()
+        if self.file.source.resolution.program.is_some()
             && let Some(symbol) = self.file.function(path.span())
-            && self.file.signatures.contains_key(&symbol)
+            && self.file.declarations.signatures.contains_key(&symbol)
         {
             let ty = self.builtin(symbol, span);
             self.solver
@@ -1189,7 +1208,7 @@ impl<'a, 'b> Body<'a, 'b> {
             matches!(
                 ty,
                 crate::DeclaredType::App(identity, _)
-                    if self.file.interfaces.contains(identity)
+                    if self.file.interface.identities.contains(identity)
             )
         });
         if !qualifier_is_interface {
@@ -1205,7 +1224,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let symbol = *symbol;
         self.file.check_member_access(symbol, path.member().span());
         let substitutions = self.associated_substitutions(symbol, span, &associated);
-        let ty = self.file.signatures[&symbol].instantiate_with(
+        let ty = self.file.declarations.signatures[&symbol].instantiate_with(
             &mut self.solver,
             &self.file.origin(span, OriginKind::Definition),
             substitutions,
@@ -1227,7 +1246,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     .annotation_with_self(interface, &self.generics, self.self_type.as_ref())
             });
             if qualifier.is_none()
-                && matches!(&target,crate::DeclaredType::App(identity,_) if self.file.interfaces.contains(identity))
+                && matches!(&target,crate::DeclaredType::App(identity,_) if self.file.interface.identities.contains(identity))
             {
                 qualifier = Some(target.clone());
             }
@@ -1239,12 +1258,13 @@ impl<'a, 'b> Body<'a, 'b> {
         let owner = self
             .file
             .symbol(path.target().span())
-            .and_then(|id| self.file.types.get(&id))
+            .and_then(|id| self.file.declarations.types.get(&id))
             .cloned()
             .or_else(|| {
                 owner_symbol
                     .and_then(|symbol| {
                         self.file
+                            .source
                             .resolution
                             .symbol_table
                             .type_parameter_id(symbol)
@@ -1266,7 +1286,8 @@ impl<'a, 'b> Body<'a, 'b> {
     ) -> Vec<FunctionId> {
         let mut members: Vec<_> = self
             .file
-            .library_members
+            .declarations
+            .members
             .iter()
             .filter(|member| {
                 member.name == path.member().as_str()
@@ -1275,7 +1296,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     } else {
                         match (&associated.owner, &member.owner) {
                             (Some(ty), crate::DeclaredType::App(interface, _))
-                                if self.file.interfaces.contains(interface) =>
+                                if self.file.interface.identities.contains(interface) =>
                             {
                                 let ty = ty.lower(
                                     &mut TypeResolver::new(),
@@ -1317,14 +1338,15 @@ impl<'a, 'b> Body<'a, 'b> {
         let mut substitutions = BTreeMap::new();
         if let Some(member) = self
             .file
-            .library_members
+            .declarations
+            .members
             .iter()
             .find(|member| member.symbol == symbol)
             && let crate::DeclaredType::App(identity, _) = &member.owner
         {
             if let Some(crate::DeclaredType::App(_, args)) = &associated.qualifier {
                 let template =
-                    self.file.types.values().find(
+                    self.file.declarations.types.values().find(
                         |ty| matches!(ty,crate::DeclaredType::App(name,_) if name == identity),
                     );
                 if let Some(crate::DeclaredType::App(_, parameters)) = template {
@@ -1342,7 +1364,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     }
                 }
             }
-            if let Some(self_parameter) = self.file.interface_self.get(identity)
+            if let Some(self_parameter) = self.file.interface.self_parameters.get(identity)
                 && let Some(owner) = &associated.owner
             {
                 // Qualification by an implementation type fixes Self. Qualification
@@ -1368,12 +1390,15 @@ impl<'a, 'b> Body<'a, 'b> {
         ty: &Ty,
     ) {
         self.file
+            .expressions
             .members
             .insert(self.file.id(path.span()), symbol.symbol());
         self.file
+            .expressions
             .members
             .insert(self.file.id(span), symbol.symbol());
         self.file
+            .expressions
             .members
             .insert(self.file.id(path.member().span()), symbol.symbol());
         self.solver
@@ -1403,13 +1428,14 @@ impl<'a, 'b> Body<'a, 'b> {
     fn bind_lambda_captures(&mut self, lambda: Lambda<'_>) {
         let captures = self
             .file
+            .source
             .resolution
             .lambda_captures
             .get(&self.file.id(lambda.span()))
             .cloned()
             .unwrap_or_default();
         for capture in captures {
-            let Some(symbol) = self.file.resolution.symbol_table.get(capture) else {
+            let Some(symbol) = self.file.source.resolution.symbol_table.get(capture) else {
                 continue;
             };
             let compose_resolve::symbol::SymbolOrigin::Capture { source, .. } =
@@ -1515,7 +1541,7 @@ impl<'a, 'b> Body<'a, 'b> {
         for (param, parameter) in lambda.params().children().zip(parameters) {
             if let Some(name) = param.name() {
                 let ty = if param.is_variadic() {
-                    self.file.vector.clone().map_or_else(
+                    self.file.declarations.vector.clone().map_or_else(
                         || self.error(param.span(), "variadic binding requires Vec"),
                         |vector| Ty::App(vector, vec![parameter.ty.clone()]),
                     )
@@ -1902,7 +1928,8 @@ impl<'a, 'b> Body<'a, 'b> {
         let origin = self.file.origin(literal.span(), OriginKind::Definition);
         let mut element = expected.and_then(|expected| match self.solver.head(expected) {
             Ty::App(name, arguments)
-                if Some(&name) == self.file.vector.as_ref() && arguments.len() == 1 =>
+                if Some(&name) == self.file.declarations.vector.as_ref()
+                    && arguments.len() == 1 =>
             {
                 Some(arguments[0].clone())
             }
@@ -1930,7 +1957,7 @@ impl<'a, 'b> Body<'a, 'b> {
             return Completion::NoNormalValue;
         }
 
-        let Some(name) = self.file.vector.clone() else {
+        let Some(name) = self.file.declarations.vector.clone() else {
             return Completion::Value(
                 self.error(literal.span(), "library does not provide Vec literals"),
             );
@@ -1965,18 +1992,18 @@ impl<'a, 'b> Body<'a, 'b> {
         let element = match iterable.type_for_check().cloned() {
             Some(ty) => match self.solver.head(&ty) {
                 Ty::App(name, args)
-                    if Some(&name) == self.file.vector.as_ref() && args.len() == 1 =>
+                    if Some(&name) == self.file.declarations.vector.as_ref() && args.len() == 1 =>
                 {
                     args[0].clone()
                 }
                 Ty::Unknown(unknown) => Ty::Unknown(unknown),
-                Ty::Var(_) if self.file.vector.is_some() => {
+                Ty::Var(_) if self.file.declarations.vector.is_some() => {
                     let element = self.solver.fresh(
                         self.file
                             .origin(node.iterable().span(), OriginKind::Definition),
                     );
                     let expected = Ty::App(
-                        self.file.vector.clone().expect("checked"),
+                        self.file.declarations.vector.clone().expect("checked"),
                         vec![element.clone()],
                     );
                     self.solver.compatible(
@@ -2034,7 +2061,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let Some(symbol) = self.file.symbol(literal.target().span()) else {
             return Completion::Value(self.error(literal.target().span(), "unresolved class"));
         };
-        let Some(class) = self.file.classes.get(&symbol).cloned() else {
+        let Some(class) = self.file.declarations.classes.get(&symbol).cloned() else {
             return Completion::Value(self.error(
                 literal.target().span(),
                 "class literal requires a class type",
@@ -2069,7 +2096,10 @@ impl<'a, 'b> Body<'a, 'b> {
             self.file
                 .check_member_access(declared.symbol, field.name().span());
             let field_id = self.file.id(field.name().span());
-            self.file.members.insert(field_id, declared.symbol.symbol());
+            self.file
+                .expressions
+                .members
+                .insert(field_id, declared.symbol.symbol());
             self.solver.record_expression(field_id, expected.clone());
             if let Some(actual) = value.type_for_check() {
                 self.solver.compatible(
@@ -2137,7 +2167,7 @@ impl<'a, 'b> Body<'a, 'b> {
             Expr::Parenthesized(par) => return self.expr(par.expr()),
             Expr::CodeBlock(block) => return self.block(block.to_untyped()),
             Expr::Ident(name) => {
-                if let Some(cause) = self.file.roots.get(&self.file.id(span)) {
+                if let Some(cause) = self.file.diagnostics.roots.get(&self.file.id(span)) {
                     self.solver.import_error(*cause, origin)
                 } else if let Some(symbol) = self.file.symbol(name.span()) {
                     if let Some(binding) = self.bindings.get(&symbol) {
@@ -2145,7 +2175,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     } else if let Some(signature) = self
                         .file
                         .function(name.span())
-                        .and_then(|function| self.file.signatures.get(&function))
+                        .and_then(|function| self.file.declarations.signatures.get(&function))
                     {
                         signature.instantiate(&mut self.solver, &origin)
                     } else {
@@ -2201,6 +2231,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.file.origin(binary.span(), OriginKind::Definition),
                 );
                 self.file
+                    .interface
                     .operator_dispatch
                     .insert(self.file.id(binary.span()), identity);
             }
@@ -2254,7 +2285,7 @@ impl<'a, 'b> Body<'a, 'b> {
         origin: &Origin,
     ) -> Ty {
         self.generics = signature.type_parameters.iter().copied().collect();
-        self.self_type = self.file.method_owners.get(&symbol).cloned();
+        self.self_type = self.file.declarations.method_owners.get(&symbol).cloned();
         self.assume_function_bounds(symbol, signature, origin);
         let result = signature
             .result
@@ -2276,8 +2307,8 @@ impl<'a, 'b> Body<'a, 'b> {
         for (target, interface, mode) in &signature.bounds {
             let target = target.lower(&mut self.solver, origin, &BTreeMap::new());
             let interface = interface.lower(&mut self.solver, origin, &BTreeMap::new());
-            let own_default = self.file.interface_prototypes.contains_key(&symbol)
-                && matches!((&target, &interface), (Ty::Param(id), Ty::App(name, _)) if self.file.interface_self.get(name) == Some(id));
+            let own_default = self.file.interface.prototypes.contains_key(&symbol)
+                && matches!((&target, &interface), (Ty::Param(id), Ty::App(name, _)) if self.file.interface.self_parameters.get(name) == Some(id));
             self.solver.assume_bound(
                 target,
                 interface,
@@ -2344,7 +2375,7 @@ impl<'a, 'b> Body<'a, 'b> {
             };
             for name in names {
                 let binding_ty = if parameter.is_variadic() {
-                    self.file.vector.clone().map_or_else(
+                    self.file.declarations.vector.clone().map_or_else(
                         || self.error(parameter.span(), "variadic binding requires Vec"),
                         |vector| Ty::App(vector, vec![ty.clone()]),
                     )
@@ -2383,7 +2414,7 @@ pub(crate) fn check_function(
     let Some(symbol) = file.function(name.span()) else {
         return;
     };
-    let Some(signature) = file.signatures.get(&symbol).cloned() else {
+    let Some(signature) = file.declarations.signatures.get(&symbol).cloned() else {
         return;
     };
     let Some(block) = item.try_body() else {

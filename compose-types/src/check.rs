@@ -526,6 +526,79 @@ struct LibraryDeclarations {
     vector: Option<compose_typeinfo::TypeName>,
 }
 
+/// Syntax identities and name-resolution facts shared by every checked body.
+pub(crate) struct CheckerSource<'a> {
+    /// Syntax identities assigned before checking begins.
+    pub(crate) ids: &'a ExprIdTable,
+    /// Name-resolution result for the same syntax snapshot.
+    pub(crate) resolution: &'a ResolutionResult,
+}
+
+/// Portable declarations accumulated before executable bodies are checked.
+pub(crate) struct DeclarationState {
+    /// Annotation templates keyed by resolved type symbols.
+    pub(crate) types: BTreeMap<SymbolId, DeclaredType>,
+    /// Source class declarations retained until layouts and bodies are checked.
+    pub(crate) classes: BTreeMap<SymbolId, SourceClass>,
+    /// Members available for receiver lookup and interface validation.
+    pub(crate) members: Vec<Member>,
+    /// Library identity used by temporary vector literal and iteration rules.
+    pub(crate) vector: Option<compose_typeinfo::TypeName>,
+    /// Signatures collected independently of executable bodies.
+    pub(crate) signatures: BTreeMap<FunctionId, DeclaredSignature>,
+    /// Portable declared type of each source field.
+    pub(crate) member_types: BTreeMap<FieldId, DeclaredType>,
+    /// Declared receiver type for each source method.
+    pub(crate) method_owners: BTreeMap<FunctionId, DeclaredType>,
+    /// Effective visibility of fields and methods after owner visibility is applied.
+    pub(crate) member_public: BTreeMap<SymbolId, bool>,
+}
+
+/// Interface declarations, implementations, and dispatch facts for one file.
+pub(crate) struct InterfaceState {
+    /// Ordinary bounds that may explain a later concrete-evidence failure.
+    pub(crate) ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
+    /// Source member selected for each implementation slot and authored name.
+    pub(crate) implementation_members: BTreeMap<(ImplementationId, String), FunctionId>,
+    /// Dynamic/concrete surface requirements declared by each interface.
+    pub(crate) requirements:
+        std::collections::HashMap<compose_typeinfo::TypeName, crate::solver::InterfaceRequirement>,
+    /// Interface selected while checking each overloaded operator expression.
+    pub(crate) operator_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
+    /// Stable implementation identity assigned to each source declaration.
+    pub(crate) implementation_sources: BTreeMap<Span, ImplementationId>,
+    /// Interface method syntax retained for validating implementation overrides.
+    pub(crate) prototypes: BTreeMap<FunctionId, SyntaxNode>,
+    /// Methods declared directly by each source interface.
+    pub(crate) methods: std::collections::HashMap<compose_typeinfo::TypeName, Vec<FunctionId>>,
+    /// All interfaces visible to body solvers, including library interfaces.
+    pub(crate) identities: std::collections::HashSet<compose_typeinfo::TypeName>,
+    /// Library interfaces retained separately for implicit prelude visibility.
+    pub(crate) library_identities: std::collections::HashSet<compose_typeinfo::TypeName>,
+    /// Synthetic `Self` binder belonging to each declared interface.
+    pub(crate) self_parameters:
+        std::collections::HashMap<compose_typeinfo::TypeName, TypeParameterId>,
+    /// Coherent implementation templates accumulated from library and source.
+    pub(crate) implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
+}
+
+/// Per-expression selections accumulated across checked bodies.
+#[derive(Default)]
+pub(crate) struct ExpressionState {
+    /// Resolved member selected for each checked source expression.
+    pub(crate) members: BTreeMap<ExprId, SymbolId>,
+}
+
+/// File-owned errors, root causes, and non-fatal warnings.
+pub(crate) struct DiagnosticState {
+    /// Frontend diagnostics addressable by body-local recovery types.
+    pub(crate) errors: IdStore<DiagnosticId, SourceDiagnostic>,
+    /// Previously reported frontend failures keyed by their originating syntax.
+    pub(crate) roots: BTreeMap<ExprId, DiagnosticId>,
+    /// Non-fatal diagnostics retained for the final file report.
+    pub(crate) warnings: Vec<SourceDiagnostic>,
+}
+
 struct ImplementationHeader {
     parameters: Vec<TypeParameterId>,
     bounds: Vec<crate::solver::DeclaredBound>,
@@ -749,58 +822,16 @@ fn register_library_declarations(
 /// Shared immutable resolution and portable declarations, plus file-owned errors.
 /// Every body creates its own solver; no inference state is shared through this.
 pub(crate) struct Checker<'a> {
-    /// Ordinary bounds that may explain a later concrete-evidence failure.
-    ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
-    /// Source member selected for each implementation slot and authored name.
-    implementation_members: BTreeMap<(ImplementationId, String), FunctionId>,
-    /// Dynamic/concrete surface requirements declared by each interface.
-    pub(crate) interface_requirements:
-        std::collections::HashMap<compose_typeinfo::TypeName, crate::solver::InterfaceRequirement>,
-    /// Interface selected while checking each overloaded operator expression.
-    pub(crate) operator_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
-    /// Declared receiver type for each source method.
-    pub(crate) method_owners: BTreeMap<FunctionId, DeclaredType>,
-    /// Stable implementation identity assigned to each source declaration.
-    implementation_sources: BTreeMap<Span, ImplementationId>,
-    /// Effective visibility of fields and methods after owner visibility is applied.
-    member_public: BTreeMap<SymbolId, bool>,
-    /// Interface method syntax retained for validating implementation overrides.
-    pub(crate) interface_prototypes: BTreeMap<FunctionId, SyntaxNode>,
-    /// Methods declared directly by each source interface.
-    pub interface_methods: std::collections::HashMap<compose_typeinfo::TypeName, Vec<FunctionId>>,
-    /// All interfaces visible to body solvers, including library interfaces.
-    pub interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
-    /// Library interfaces retained separately for implicit prelude visibility.
-    library_interfaces: std::collections::HashSet<compose_typeinfo::TypeName>,
-    /// Synthetic `Self` binder belonging to each declared interface.
-    pub(crate) interface_self:
-        std::collections::HashMap<compose_typeinfo::TypeName, TypeParameterId>,
-    /// Coherent implementation templates accumulated from library and source.
-    pub implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
-    /// Syntax identities shared by every body in this file.
-    pub ids: &'a ExprIdTable,
-    /// Resolved names and scopes used during lowering.
-    pub resolution: &'a ResolutionResult,
-    /// Annotation templates keyed by resolved library exports.
-    pub types: BTreeMap<SymbolId, DeclaredType>,
-    /// Source class declarations retained until layouts and bodies are checked.
-    pub classes: BTreeMap<SymbolId, SourceClass>,
-    /// Checked library members available for receiver discovery.
-    pub library_members: Vec<Member>,
-    /// Library identity used by temporary Vec literal and iteration rules.
-    pub vector: Option<compose_typeinfo::TypeName>,
-    /// Portable signatures collected before any body is checked.
-    pub signatures: BTreeMap<FunctionId, DeclaredSignature>,
-    /// Resolved member selected for each checked source expression.
-    pub members: BTreeMap<ExprId, SymbolId>,
-    /// Portable declared type of each source field.
-    pub member_types: BTreeMap<FieldId, DeclaredType>,
-    /// File-owned frontend diagnostics imported by individual body solvers.
-    pub errors: IdStore<DiagnosticId, SourceDiagnostic>,
-    /// Previously reported name/parse failures, keyed by the syntax that caused them.
-    pub roots: BTreeMap<ExprId, DiagnosticId>,
-    /// Non-fatal diagnostics retained for the final file report.
-    pub warnings: Vec<SourceDiagnostic>,
+    /// Syntax identities and resolved names shared by later checking stages.
+    pub(crate) source: CheckerSource<'a>,
+    /// Portable declarations collected before checking executable bodies.
+    pub(crate) declarations: DeclarationState,
+    /// Interface environment and evidence templates visible to body solvers.
+    pub(crate) interface: InterfaceState,
+    /// Expression selections accumulated while checking bodies.
+    pub(crate) expressions: ExpressionState,
+    /// File-owned diagnostics and their recovery identities.
+    pub(crate) diagnostics: DiagnosticState,
 }
 
 impl Checker<'_> {
@@ -812,45 +843,67 @@ impl Checker<'_> {
         warnings: Vec<SourceDiagnostic>,
     ) -> Checker<'a> {
         Checker {
-            ordinary_bound_sites: Vec::new(),
-            implementation_members: BTreeMap::new(),
-            interface_requirements: std::collections::HashMap::new(),
-            operator_dispatch: BTreeMap::new(),
-            method_owners: BTreeMap::new(),
-            implementation_sources: BTreeMap::new(),
-            member_public: BTreeMap::new(),
-            interface_prototypes: BTreeMap::new(),
-            interface_methods: std::collections::HashMap::new(),
-            interface_self: library.interface_self,
-            library_interfaces: library.interfaces.clone(),
-            interfaces: library.interfaces,
-            implementations: library.implementations,
-            ids,
-            resolution,
-            types: library.types,
-            classes: BTreeMap::new(),
-            library_members: library.members,
-            vector: library.vector,
-            signatures: library.signatures,
-            members: BTreeMap::new(),
-            member_types: BTreeMap::new(),
-            errors: IdStore::new(),
-            roots: BTreeMap::new(),
-            warnings,
+            source: CheckerSource { ids, resolution },
+            declarations: DeclarationState {
+                types: library.types,
+                classes: BTreeMap::new(),
+                members: library.members,
+                vector: library.vector,
+                signatures: library.signatures,
+                member_types: BTreeMap::new(),
+                method_owners: BTreeMap::new(),
+                member_public: BTreeMap::new(),
+            },
+            interface: InterfaceState {
+                ordinary_bound_sites: Vec::new(),
+                implementation_members: BTreeMap::new(),
+                requirements: std::collections::HashMap::new(),
+                operator_dispatch: BTreeMap::new(),
+                implementation_sources: BTreeMap::new(),
+                prototypes: BTreeMap::new(),
+                methods: std::collections::HashMap::new(),
+                self_parameters: library.interface_self,
+                library_identities: library.interfaces.clone(),
+                identities: library.interfaces,
+                implementations: library.implementations,
+            },
+            expressions: ExpressionState::default(),
+            diagnostics: DiagnosticState {
+                errors: IdStore::new(),
+                roots: BTreeMap::new(),
+                warnings,
+            },
         }
+    }
+
+    /// Installs this file's interface environment into an isolated body solver.
+    pub(crate) fn configure_solver(&self, solver: &mut crate::TypeResolver) {
+        solver.set_interfaces(
+            self.interface.identities.clone(),
+            self.interface.implementations.clone(),
+        );
+        solver.set_interface_requirements(&self.interface.requirements);
+    }
+
+    /// Retains a complete frontend diagnostic and returns its recovery identity.
+    pub(crate) fn add_diagnostic(&mut self, diagnostic: SourceDiagnostic) -> DiagnosticId {
+        self.diagnostics.errors.push(diagnostic)
     }
 
     pub(crate) fn warn_existential(&mut self, ty: &DeclaredType, span: Span) {
         match ty {
             DeclaredType::App(identity, arguments) => {
-                if self.interfaces.contains(identity) && !self.has_dynamic_member(identity) {
+                if self.interface.identities.contains(identity)
+                    && !self.has_dynamic_member(identity)
+                {
                     let code = &compose_error_codes::W0002_EMPTY_DYNAMIC_SURFACE;
                     let already_reported = self
+                        .diagnostics
                         .warnings
                         .iter()
                         .any(|warning| warning.span == span && warning.code == Some(code));
                     if !already_reported {
-                        self.warnings.push(
+                        self.diagnostics.warnings.push(
                             SourceDiagnostic::warning(
                                 span,
                                 format!(
@@ -876,22 +929,21 @@ impl Checker<'_> {
     }
 
     fn has_dynamic_member(&self, identity: &compose_typeinfo::TypeName) -> bool {
-        self.library_members.iter().any(|member| {
+        self.declarations.members.iter().any(|member| {
             let owned_by_interface = matches!(
                 &member.owner,
                 DeclaredType::App(owner, _) if owner == identity
             );
-            let requires_concrete_evidence =
-                self.signatures[&member.symbol]
-                    .bounds
-                    .iter()
-                    .any(|(_, interface, mode)| {
-                        *mode == compose_typeinfo::EvidenceMode::Concrete
-                            && matches!(
-                                interface,
-                                DeclaredType::App(owner, _) if owner == identity
-                            )
-                    });
+            let requires_concrete_evidence = self.declarations.signatures[&member.symbol]
+                .bounds
+                .iter()
+                .any(|(_, interface, mode)| {
+                    *mode == compose_typeinfo::EvidenceMode::Concrete
+                        && matches!(
+                            interface,
+                            DeclaredType::App(owner, _) if owner == identity
+                        )
+                });
 
             owned_by_interface
                 && member.receiver != compose_typeinfo::Receiver::Associated
@@ -905,16 +957,17 @@ impl Checker<'_> {
         span: Span,
     ) -> bool {
         interface_visible(
-            self.resolution,
-            self.ids,
-            &self.types,
-            &self.library_interfaces,
+            self.source.resolution,
+            self.source.ids,
+            &self.declarations.types,
+            &self.interface.library_identities,
             identity,
             span,
         )
     }
     pub(crate) fn check_member_access<K: SymbolKey>(&mut self, symbol: K, span: Span) {
         if self
+            .declarations
             .member_public
             .get(&symbol.symbol())
             .copied()
@@ -922,10 +975,11 @@ impl Checker<'_> {
         {
             return;
         }
-        let Some(program) = &self.resolution.program else {
+        let Some(program) = &self.source.resolution.program else {
             return;
         };
         let Some(home) = self
+            .source
             .resolution
             .symbol_table
             .get(symbol)
@@ -934,6 +988,7 @@ impl Checker<'_> {
             return;
         };
         let caller = self
+            .source
             .resolution
             .scopes
             .iter()
@@ -942,7 +997,7 @@ impl Checker<'_> {
                 else {
                     return None;
                 };
-                let candidate = self.ids.get_span(*expr)?;
+                let candidate = self.source.ids.get_span(*expr)?;
                 if candidate.id() != span.id() {
                     return None;
                 }
@@ -984,10 +1039,10 @@ impl Checker<'_> {
             for requirement in bound.requirements() {
                 let interface = requirement.interface;
                 match self.annotation_with_self(interface, generics, self_ty) {
-                    DeclaredType::App(name, args) if self.interfaces.contains(&name) => {
+                    DeclaredType::App(name, args) if self.interface.identities.contains(&name) => {
                         let applied = DeclaredType::App(name, args);
                         if !requirement.is_concrete {
-                            self.ordinary_bound_sites.push((
+                            self.interface.ordinary_bound_sites.push((
                                 subject.clone(),
                                 applied.clone(),
                                 interface.span(),
@@ -1016,13 +1071,16 @@ impl Checker<'_> {
         let name = item.name();
         if let Some(symbol) = self.symbol(name.span()) {
             let identity = self.source_identity(symbol, name.as_str());
-            self.interfaces.insert(identity.clone());
+            self.interface.identities.insert(identity.clone());
             let self_parameter = self
+                .source
                 .resolution
                 .symbol_table
                 .type_parameter_id(symbol)
                 .expect("interface Self binder");
-            self.interface_self.insert(identity.clone(), self_parameter);
+            self.interface
+                .self_parameters
+                .insert(identity.clone(), self_parameter);
             let parameters = item
                 .type_args()
                 .into_iter()
@@ -1030,7 +1088,8 @@ impl Checker<'_> {
                 .filter_map(|ty| self.type_parameter(ty.ident().span()))
                 .map(DeclaredType::Param)
                 .collect();
-            self.types
+            self.declarations
+                .types
                 .insert(symbol, DeclaredType::App(identity, parameters));
         }
     }
@@ -1038,7 +1097,7 @@ impl Checker<'_> {
     fn define_interface(&mut self, item: InterfaceDecl<'_>) {
         let Some(owner) = self
             .symbol(item.name().span())
-            .and_then(|s| self.types.get(&s))
+            .and_then(|s| self.declarations.types.get(&s))
             .cloned()
         else {
             return;
@@ -1047,7 +1106,7 @@ impl Checker<'_> {
             return;
         };
         let mut methods = Vec::new();
-        let self_parameter = self.interface_self[identity];
+        let self_parameter = self.interface.self_parameters[identity];
         let self_ty = DeclaredType::Param(self_parameter);
         let mut parameters: Vec<_> = arguments
             .iter()
@@ -1065,7 +1124,7 @@ impl Checker<'_> {
         {
             self.error(item.span(), "bounds on interface Self require superinterface semantics, which are not supported; put the condition on a concrete method instead");
         }
-        self.interface_requirements.insert(
+        self.interface.requirements.insert(
             identity.clone(),
             crate::solver::InterfaceRequirement {
                 parameters: parameters
@@ -1088,7 +1147,7 @@ impl Checker<'_> {
                 methods.push(symbol);
             }
         }
-        self.interface_methods.insert(identity.clone(), methods);
+        self.interface.methods.insert(identity.clone(), methods);
     }
 
     fn define_interface_method(
@@ -1104,7 +1163,11 @@ impl Checker<'_> {
         let symbol = method
             .try_name()
             .and_then(|name| self.function(name.span()))?;
-        let signature = self.signatures.get_mut(&symbol).expect("collected method");
+        let signature = self
+            .declarations
+            .signatures
+            .get_mut(&symbol)
+            .expect("collected method");
         signature.bounds.extend_from_slice(interface_bounds);
         signature.bounds.push((
             self_ty.clone(),
@@ -1115,13 +1178,14 @@ impl Checker<'_> {
                 compose_typeinfo::EvidenceMode::Dynamic
             },
         ));
-        self.interface_prototypes
+        self.interface
+            .prototypes
             .insert(symbol, method.to_untyped().clone());
         let associated = !method.params().children().next().is_some_and(|parameter| {
             parameter.name().is_some_and(|name| name.as_str() == "self")
                 && parameter.type_annotation().is_none()
         });
-        let signature = &self.signatures[&symbol];
+        let signature = &self.declarations.signatures[&symbol];
         let restricted = associated
             || method.type_args().items().next().is_some()
             || !method.bounds().is_empty()
@@ -1134,10 +1198,13 @@ impl Checker<'_> {
         if restricted && !method.is_concrete() {
             self.require_concrete_interface_method(method);
         }
-        self.member_public.insert(symbol.symbol(), true);
-        self.library_members
+        self.declarations
+            .member_public
+            .insert(symbol.symbol(), true);
+        self.declarations
+            .members
             .retain(|member| member.symbol != symbol);
-        self.library_members.push(Member {
+        self.declarations.members.push(Member {
             owner: owner.clone(),
             name: method.name().as_str().into(),
             symbol,
@@ -1157,7 +1224,7 @@ impl Checker<'_> {
             position,
             "this signature requires type-directed dispatch; declare it as `concrete fn`",
         );
-        self.errors[cause]
+        self.diagnostics.errors[cause]
             .labels
             .push(compose_syntax::Label::secondary(
                 method.name().span(),
@@ -1173,12 +1240,13 @@ impl Checker<'_> {
                 method.span(),
             );
             fix.insert_before(keyword, "concrete ");
-            self.errors[cause].fixes.push(fix.build());
+            self.diagnostics.errors[cause].fixes.push(fix.build());
         }
     }
     /// Look up the identity of an AST node already indexed for this file.
     pub(crate) fn id(&self, span: Span) -> ExprId {
-        self.ids
+        self.source
+            .ids
             .get_expr_id(span)
             .expect("real AST node was indexed")
     }
@@ -1190,28 +1258,37 @@ impl Checker<'_> {
 
     /// Find the resolved symbol for this syntax occurrence.
     pub(crate) fn symbol(&self, span: Span) -> Option<SymbolId> {
-        self.resolution
+        self.source
+            .resolution
             .expr_to_symbol
             .get(&self.id(span))
-            .map(|symbol| self.resolution.symbol_table.canonical(*symbol))
+            .map(|symbol| self.source.resolution.symbol_table.canonical(*symbol))
     }
 
     pub(crate) fn type_parameter(&self, span: Span) -> Option<TypeParameterId> {
-        self.resolution
+        self.source
+            .resolution
             .symbol_table
             .type_parameter_id(self.symbol(span)?)
     }
 
     pub(crate) fn function(&self, span: Span) -> Option<FunctionId> {
-        self.resolution.symbol_table.function_id(self.symbol(span)?)
+        self.source
+            .resolution
+            .symbol_table
+            .function_id(self.symbol(span)?)
     }
 
     fn field(&self, span: Span) -> Option<FieldId> {
-        self.resolution.symbol_table.field_id(self.symbol(span)?)
+        self.source
+            .resolution
+            .symbol_table
+            .field_id(self.symbol(span)?)
     }
 
     fn source_identity(&self, symbol: SymbolId, fallback: &str) -> compose_typeinfo::TypeName {
         let name = self
+            .source
             .resolution
             .program
             .as_ref()
@@ -1226,8 +1303,7 @@ impl Checker<'_> {
 
     /// Allocate a file-owned diagnostic that body solvers can reference.
     pub(crate) fn error(&mut self, span: Span, message: impl Into<String>) -> DiagnosticId {
-        self.errors
-            .push(SourceDiagnostic::error(span, message.into()))
+        self.add_diagnostic(SourceDiagnostic::error(span, message.into()))
     }
 
     /// Reuse parser-owned failures for missing syntax instead of reporting duplicates.
@@ -1241,8 +1317,8 @@ impl Checker<'_> {
         if let Some(cause) = node
             .errors()
             .first()
-            .and_then(|e| self.ids.get_expr_id(e.span))
-            .and_then(|id| self.roots.get(&id))
+            .and_then(|e| self.source.ids.get_expr_id(e.span))
+            .and_then(|id| self.diagnostics.roots.get(&id))
         {
             return DeclaredType::Unknown(*cause);
         }
@@ -1308,7 +1384,7 @@ impl Checker<'_> {
                         )
                     });
                 }
-                if let Some(cause) = self.roots.get(&self.id(name.span())) {
+                if let Some(cause) = self.diagnostics.roots.get(&self.id(name.span())) {
                     return DeclaredType::Unknown(*cause);
                 }
                 let Some(symbol) = self.symbol(name.span()) else {
@@ -1321,6 +1397,7 @@ impl Checker<'_> {
                     .collect();
                 if args.is_empty()
                     && let Some(parameter) = self
+                        .source
                         .resolution
                         .symbol_table
                         .type_parameter_id(symbol)
@@ -1328,7 +1405,7 @@ impl Checker<'_> {
                 {
                     return DeclaredType::Param(parameter);
                 }
-                if let Some(ty) = self.types.get(&symbol) {
+                if let Some(ty) = self.declarations.types.get(&symbol) {
                     match ty {
                         DeclaredType::App(name, parameters) if parameters.len() == args.len() => {
                             return DeclaredType::App(name.clone(), args);
@@ -1410,7 +1487,7 @@ impl Checker<'_> {
             Some(ty) => self.annotation(ty, &generics),
             None => DeclaredType::Unit,
         };
-        self.signatures.insert(
+        self.declarations.signatures.insert(
             symbol,
             DeclaredSignature {
                 type_parameters,
@@ -1454,8 +1531,8 @@ impl Checker<'_> {
                 .map(DeclaredType::Param)
                 .collect(),
         );
-        self.types.insert(symbol, ty.clone());
-        self.classes.insert(
+        self.declarations.types.insert(symbol, ty.clone());
+        self.declarations.classes.insert(
             symbol,
             SourceClass {
                 identity,
@@ -1471,6 +1548,7 @@ impl Checker<'_> {
             return;
         };
         let Some(parameters) = self
+            .declarations
             .classes
             .get(&symbol)
             .map(|class| class.parameters.clone())
@@ -1483,8 +1561,9 @@ impl Checker<'_> {
             .filter_map(|field| {
                 let symbol = self.field(field.name().span())?;
                 let ty = self.annotation(field.ty(), &generics);
-                self.member_types.insert(symbol, ty.clone());
-                self.member_public
+                self.declarations.member_types.insert(symbol, ty.clone());
+                self.declarations
+                    .member_public
                     .insert(symbol.symbol(), field.is_public());
                 Some(SourceField {
                     name: field.name().as_str().to_owned(),
@@ -1494,7 +1573,8 @@ impl Checker<'_> {
                 })
             })
             .collect();
-        self.classes
+        self.declarations
+            .classes
             .get_mut(&symbol)
             .expect("declared class")
             .fields = fields;
@@ -1505,9 +1585,9 @@ impl Checker<'_> {
         span: Span,
         implementation: compose_typeinfo::InterfaceImplementation<DeclaredType>,
     ) -> ImplementationId {
-        let id = ImplementationId::from_index(self.implementations.len());
-        self.implementations.push(implementation);
-        self.implementation_sources.insert(span, id);
+        let id = ImplementationId::from_index(self.interface.implementations.len());
+        self.interface.implementations.push(implementation);
+        self.interface.implementation_sources.insert(span, id);
         id
     }
 
@@ -1553,9 +1633,10 @@ impl Checker<'_> {
         let interface = implementation
             .interface()
             .map(|annotation| self.annotation(annotation, &generics));
-        if interface.is_none() && self.resolution.program.is_some() {
+        if interface.is_none() && self.source.resolution.program.is_some() {
             let impl_module =
-                self.resolution
+                self.source
+                    .resolution
                     .scopes
                     .iter()
                     .find_map(|scope| match scope.source() {
@@ -1567,7 +1648,7 @@ impl Checker<'_> {
                         _ => None,
                     });
             let home = owner_symbol
-                .and_then(|symbol| self.resolution.symbol_table.get(symbol))
+                .and_then(|symbol| self.source.resolution.symbol_table.get(symbol))
                 .map(|symbol| symbol.module_id);
             if impl_module
                 .zip(home)
@@ -1581,7 +1662,7 @@ impl Checker<'_> {
             }
         }
         if interface.is_none()
-            && owner_symbol.is_none_or(|symbol| !self.classes.contains_key(&symbol))
+            && owner_symbol.is_none_or(|symbol| !self.declarations.classes.contains_key(&symbol))
         {
             self.error(
                 implementation.target().span(),
@@ -1591,7 +1672,7 @@ impl Checker<'_> {
         }
         let owner = self.annotation(implementation.target(), &generics);
         let interface = match interface {
-            Some(DeclaredType::App(name, args)) if self.interfaces.contains(&name) => {
+            Some(DeclaredType::App(name, args)) if self.interface.identities.contains(&name) => {
                 Some(DeclaredType::App(name, args))
             }
             Some(_) => {
@@ -1630,12 +1711,13 @@ impl Checker<'_> {
         let DeclaredType::App(identity, arguments) = interface else {
             unreachable!("validated interface")
         };
-        let owned_interface = self.interface_methods.contains_key(identity);
+        let owned_interface = self.interface.methods.contains_key(identity);
         let locals: std::collections::HashSet<_> = self
+            .declarations
             .classes
             .values()
             .map(|class| class.identity.clone())
-            .chain(self.interface_methods.keys().cloned())
+            .chain(self.interface.methods.keys().cloned())
             .collect();
         let slots: Vec<_> = std::iter::once(owner).chain(arguments).collect();
         let first_local = slots
@@ -1667,7 +1749,7 @@ impl Checker<'_> {
             self.error(implementation.span(), "implementation parameter must be constrained by its target or applied interface; a where clause alone does not constrain it");
             return false;
         }
-        if self.implementations.iter().any(|registered| {
+        if self.interface.implementations.iter().any(|registered| {
             compose_typeinfo::coherence::implementations_overlap(registered, &candidate)
         }) {
             self.error(
@@ -1696,11 +1778,16 @@ impl Checker<'_> {
                 header.interface.is_none(),
             );
             if let Some(symbol) = method.try_name().and_then(|n| self.function(n.span())) {
-                if let Some(signature) = self.signatures.get_mut(&symbol) {
+                if let Some(signature) = self.declarations.signatures.get_mut(&symbol) {
                     signature.bounds.extend(header.bounds.clone());
                 }
-                if let Some(index) = self.implementation_sources.get(&implementation.span()) {
-                    self.implementation_members
+                if let Some(index) = self
+                    .interface
+                    .implementation_sources
+                    .get(&implementation.span())
+                {
+                    self.interface
+                        .implementation_members
                         .insert((*index, method.name().as_str().into()), symbol);
                 }
             }
@@ -1714,16 +1801,15 @@ impl Checker<'_> {
         owner: &DeclaredType,
         interface: &DeclaredType,
     ) {
-        let contracts: Vec<_> = self
-            .library_members
+        let contracts: Vec<_> = self.declarations.members
             .iter()
             .filter(|member| matches!((&member.owner, interface), (DeclaredType::App(a, _), DeclaredType::App(b, _)) if a == b))
             .map(|member| {
                 (
                     member.name.clone(),
-                    self.signatures[&member.symbol].clone(),
+                    self.declarations.signatures[&member.symbol].clone(),
                     member.receiver,
-                    self.interface_prototypes.get(&member.symbol).cloned(),
+                    self.interface.prototypes.get(&member.symbol).cloned(),
                 )
             })
             .collect();
@@ -1757,7 +1843,7 @@ impl Checker<'_> {
             );
         }
         for method in implementation.methods() {
-            let known = self.library_members.iter().any(|member| {
+            let known = self.declarations.members.iter().any(|member| {
                 matches!((&member.owner, interface), (DeclaredType::App(a, _), DeclaredType::App(b, _)) if a == b)
                     && member.name == method.name().as_str()
             });
@@ -1775,7 +1861,7 @@ impl Checker<'_> {
         let Some(symbol) = self.function(method.name().span()) else {
             return;
         };
-        let actual = self.signatures[&symbol].clone();
+        let actual = self.declarations.signatures[&symbol].clone();
         let mut substitutions = self.interface_substitutions(expected.owner, expected.interface);
         let method_parameters: Vec<_> = expected
             .contract
@@ -1863,10 +1949,11 @@ impl Checker<'_> {
     ) -> BTreeMap<TypeParameterId, DeclaredType> {
         let mut substitutions = BTreeMap::new();
         if let DeclaredType::App(identity, arguments) = interface
-            && let Some(self_parameter) = self.interface_self.get(identity)
+            && let Some(self_parameter) = self.interface.self_parameters.get(identity)
         {
             substitutions.insert(*self_parameter, owner.clone());
             let template = self
+                .declarations
                 .types
                 .values()
                 .find(|ty| matches!(ty, DeclaredType::App(name, _) if name == identity))
@@ -1895,7 +1982,9 @@ impl Checker<'_> {
         let Some(symbol) = self.function(name.span()) else {
             return;
         };
-        self.method_owners.insert(symbol, owner.clone());
+        self.declarations
+            .method_owners
+            .insert(symbol, owner.clone());
         let mut type_parameters = impl_parameters.to_vec();
         for ty in item.type_args().items() {
             match ty.form() {
@@ -1913,6 +2002,49 @@ impl Checker<'_> {
             }
         }
         let generics = type_parameters.iter().copied().collect();
+        let (parameters, receiver) = self.collect_method_parameters(item, owner, &generics);
+        let result = match item.return_type() {
+            Some(ty) => self.annotation_with_self(ty, &generics, Some(owner)),
+            None => DeclaredType::Unit,
+        };
+        self.declarations.member_public.insert(symbol.symbol(), item.is_public() || matches!(owner, DeclaredType::App(identity, _) if self.interface.identities.contains(identity)));
+        let duplicate = self
+            .declarations
+            .members
+            .iter()
+            .any(|member| member.owner == *owner && member.name == name.as_str());
+        if register && duplicate {
+            self.error(name.span(), "duplicate inherent member");
+        } else if register {
+            self.declarations.members.push(Member {
+                owner: owner.clone(),
+                name: name.as_str().to_owned(),
+                symbol,
+                receiver,
+            });
+        }
+        let bounds = self.bounds_with_self(item.bounds(), &generics, Some(owner));
+        self.declarations.signatures.insert(
+            symbol,
+            DeclaredSignature {
+                type_parameters,
+                parameters,
+                result,
+                bounds,
+            },
+        );
+    }
+
+    /// Lowers one method's authored parameters and determines its receiver mode.
+    fn collect_method_parameters(
+        &mut self,
+        item: FnItem<'_>,
+        owner: &DeclaredType,
+        generics: &BTreeSet<TypeParameterId>,
+    ) -> (
+        Vec<compose_typeinfo::FunctionParameter<DeclaredType>>,
+        compose_typeinfo::Receiver,
+    ) {
         let mut receiver = compose_typeinfo::Receiver::Associated;
         let parameters = item
             .params()
@@ -1940,10 +2072,10 @@ impl Checker<'_> {
                     );
                 }
                 let ty = match param.type_annotation() {
-                    Some(ty) => self.annotation_with_self(ty, &generics, Some(owner)),
+                    Some(ty) => self.annotation_with_self(ty, generics, Some(owner)),
                     None => self.missing(&param, "parameter requires a type annotation"),
                 };
-                let name = param.name().map(|n| n.as_str().to_owned());
+                let name = param.name().map(|name| name.as_str().to_owned());
                 match param.kind() {
                     ParamKind::Defaulted(_) => {
                         compose_typeinfo::FunctionParameter::optional(name.expect("named"), ty)
@@ -1958,35 +2090,7 @@ impl Checker<'_> {
         if let Err(message) = compose_typeinfo::semantic::validate_parameters(&parameters) {
             self.error(item.params().span(), message);
         }
-        let result = match item.return_type() {
-            Some(ty) => self.annotation_with_self(ty, &generics, Some(owner)),
-            None => DeclaredType::Unit,
-        };
-        self.member_public.insert(symbol.symbol(), item.is_public() || matches!(owner, DeclaredType::App(identity, _) if self.interfaces.contains(identity)));
-        let duplicate = self
-            .library_members
-            .iter()
-            .any(|member| member.owner == *owner && member.name == name.as_str());
-        if register && duplicate {
-            self.error(name.span(), "duplicate inherent member");
-        } else if register {
-            self.library_members.push(Member {
-                owner: owner.clone(),
-                name: name.as_str().to_owned(),
-                symbol,
-                receiver,
-            });
-        }
-        let bounds = self.bounds_with_self(item.bounds(), &generics, Some(owner));
-        self.signatures.insert(
-            symbol,
-            DeclaredSignature {
-                type_parameters,
-                parameters,
-                result,
-                bounds,
-            },
-        );
+        (parameters, receiver)
     }
 
     /// Assemble the independently collected checker outputs into file analysis.
@@ -2001,6 +2105,7 @@ impl Checker<'_> {
         policy: &compose_library::diag::DiagnosticPolicy,
     ) -> FileAnalysis {
         let mut diagnostics: BTreeMap<_, _> = self
+            .diagnostics
             .errors
             .iter()
             .map(|(id, diagnostic)| (id, CheckDiagnostic::Frontend(diagnostic.clone())))
@@ -2020,53 +2125,58 @@ impl Checker<'_> {
         );
 
         let mut interface_dispatch: BTreeMap<_, _> = self
+            .expressions
             .members
             .iter()
             .filter_map(|(expression, symbol)| {
                 let member = self
-                    .library_members
+                    .declarations
+                    .members
                     .iter()
                     .find(|member| member.symbol.symbol() == *symbol)?;
                 let DeclaredType::App(interface, _) = &member.owner else {
                     return None;
                 };
-                self.interfaces
+                self.interface
+                    .identities
                     .contains(interface)
                     .then(|| (*expression, interface.clone()))
             })
             .collect();
-        interface_dispatch.extend(self.operator_dispatch);
+        interface_dispatch.extend(self.interface.operator_dispatch);
 
         let warnings = self
+            .diagnostics
             .warnings
             .into_iter()
             .filter(|warning| policy.allows(warning))
             .collect();
         let class_layouts = self
+            .declarations
             .classes
             .values()
             .map(ClassLayout::from_source)
             .collect();
         FileAnalysis {
             declarations: FileDeclarations {
-                implementation_members: self.implementation_members,
-                prelude_interfaces: self.library_interfaces,
-                declared_members: self.library_members,
-                interface_self: self.interface_self,
-                type_templates: self.types,
-                implementations: self.implementations,
-                implementation_sources: self.implementation_sources,
-                signatures: self.signatures,
-                member_types: self.member_types,
+                implementation_members: self.interface.implementation_members,
+                prelude_interfaces: self.interface.library_identities,
+                declared_members: self.declarations.members,
+                interface_self: self.interface.self_parameters,
+                type_templates: self.declarations.types,
+                implementations: self.interface.implementations,
+                implementation_sources: self.interface.implementation_sources,
+                signatures: self.declarations.signatures,
+                member_types: self.declarations.member_types,
                 class_layouts,
             },
             expressions: FileExpressions {
                 interface_dispatch,
-                members: self.members,
+                members: self.expressions.members,
                 bodies,
             },
             diagnostics: FileDiagnostics {
-                ordinary_bound_sites: self.ordinary_bound_sites,
+                ordinary_bound_sites: self.interface.ordinary_bound_sites,
                 errors: diagnostics,
                 warnings,
             },
@@ -2234,9 +2344,9 @@ fn register_frontend_diagnostics(
         .flat_map(|source| source.root_node().errors())
     {
         let span = error.span;
-        let cause = checker.errors.push(error.into());
+        let cause = checker.diagnostics.errors.push(error.into());
         if let Some(id) = ids.get_expr_id(span) {
-            checker.roots.insert(id, cause);
+            checker.diagnostics.roots.insert(id, cause);
         }
     }
 
@@ -2245,15 +2355,15 @@ fn register_frontend_diagnostics(
     }
 
     for error in resolution.sink.errors() {
-        let cause = checker.errors.push(error.clone());
+        let cause = checker.diagnostics.errors.push(error.clone());
         if let Some(id) = ids.get_expr_id(error.span) {
-            checker.roots.insert(id, cause);
+            checker.diagnostics.roots.insert(id, cause);
         }
     }
     for unresolved in &resolution.unresolved_symbols {
         if let Some(span) = ids.get_span(unresolved.expr_id) {
             let cause = checker.error(span, format!("unresolved symbol `{}`", unresolved.name));
-            checker.roots.insert(unresolved.expr_id, cause);
+            checker.diagnostics.roots.insert(unresolved.expr_id, cause);
         }
     }
 }
@@ -2282,19 +2392,20 @@ fn validate_reserved_implementations(
     fallback_span: Span,
 ) {
     let interface_templates: Vec<_> = checker
+        .declarations
         .types
         .values()
         .filter(|ty| {
             matches!(
                 ty,
-                DeclaredType::App(identity, _) if checker.interfaces.contains(identity)
+                DeclaredType::App(identity, _) if checker.interface.identities.contains(identity)
             )
         })
         .cloned()
         .collect();
     for conflict in compose_typeinfo::coherence::reserved_conflicts(
         interface_templates,
-        &checker.implementations,
+        &checker.interface.implementations,
     ) {
         let message = match conflict {
             compose_typeinfo::coherence::ReservedConflict::Proven(interface) => format!(
@@ -2341,7 +2452,7 @@ fn validate_entrypoint(checker: &mut Checker<'_>, graph: &compose_project::Modul
     if let Some(signature) = main
         .try_name()
         .and_then(|name| checker.function(name.span()))
-        .and_then(|symbol| checker.signatures.get(&symbol))
+        .and_then(|symbol| checker.declarations.signatures.get(&symbol))
         && !matches!(
             signature.result,
             DeclaredType::Unit | DeclaredType::Never | DeclaredType::Unknown(_)
@@ -2363,6 +2474,7 @@ fn validate_declarations(
     use crate::declared::LowerDeclared;
 
     let declaration_sets: Vec<_> = checker
+        .declarations
         .signatures
         .iter()
         .filter_map(|(symbol, signature)| {
@@ -2383,6 +2495,7 @@ fn validate_declarations(
         })
         .chain(
             checker
+                .declarations
                 .classes
                 .values()
                 .flat_map(|class| class.fields.iter())
@@ -2397,25 +2510,30 @@ fn validate_declarations(
                     Some((span, vec![field.ty.clone()], vec![], true))
                 }),
         )
-        .chain(checker.implementation_sources.iter().map(|(span, index)| {
-            let implementation = &checker.implementations[index.index()];
-            (
-                *span,
-                vec![
-                    implementation.target.clone(),
-                    implementation.interface.clone(),
-                ],
-                implementation.bounds.clone(),
-                false,
-            )
-        }))
+        .chain(
+            checker
+                .interface
+                .implementation_sources
+                .iter()
+                .map(|(span, index)| {
+                    let implementation = &checker.interface.implementations[index.index()];
+                    (
+                        *span,
+                        vec![
+                            implementation.target.clone(),
+                            implementation.interface.clone(),
+                        ],
+                        implementation.bounds.clone(),
+                        false,
+                    )
+                }),
+        )
         .collect();
 
     let mut diagnostics = Vec::new();
     for (span, types, bounds, existential_uses) in declaration_sets {
         let mut solver = crate::TypeResolver::new();
-        solver.set_interfaces(checker.interfaces.clone(), checker.implementations.clone());
-        solver.set_interface_requirements(&checker.interface_requirements);
+        checker.configure_solver(&mut solver);
         let origin = checker.origin(span, OriginKind::Annotation);
         for (subject, interface, mode) in &bounds {
             let subject = subject.lower(&mut solver, &origin, &BTreeMap::new());
