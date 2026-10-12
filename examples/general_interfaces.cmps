@@ -20,7 +20,7 @@ impl PartialEq<Int> for Label {
 }
 
 fn convert_with_into<T, U>(value: T) -> U where T: Into<U> { value.into() }
-fn convert_with_from<T, U>(value: T) -> U where U: From<T> { U::from(value) }
+fn convert_with_from<T, U>(value: T) -> U where U: concrete From<T> { U::from(value) }
 
 fn main() {
     let label: Label = convert_with_into(42);

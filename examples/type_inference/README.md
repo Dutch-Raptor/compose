@@ -12,9 +12,8 @@ cargo run -p compose-cli -- check examples/type_inference/errors/01_conflicting_
 `check` prints diagnostics and exits unsuccessfully when there are errors. A clean
 file produces no checker output. `infer` runs the same checks and also displays
 partial expression types, including useful known structure around `Unknown`.
-The `file` command executes the separate runtime, whose feature set currently
-differs from this static subset. Vec construction and the limited checked member
-API now have runtime implementations; runtime type enforcement remains deferred.
+Execution is unavailable during the typed-IR transition; these examples exercise
+the compiler contract that the replacement runtime will consume.
 
 ## Valid programs
 
@@ -26,7 +25,7 @@ API now have runtime implementations; runtime type enforcement remains deferred.
 | [Function values](valid/04_function_values.cmps) | Function annotations, higher-order calls, and `Vec::new` versus `Vec::new()`. |
 | [Branches and Unit](valid/05_branches_and_unit.cmps) | Joined values, returning arms, implicit Unit alternatives, and explicit discard. |
 | [Nested functions](valid/06_nested_functions.cmps) | Forward references and independent nested items with explicit inputs. |
-| [Strings, Vec, and loops](valid/07_strings_vectors_loops.cmps) | Registered members, homogeneous literals, and Unit-returning loops. This example also runs with `file`. |
+| [Strings, Vec, and loops](valid/07_strings_vectors_loops.cmps) | Registered members, homogeneous literals, and Unit-returning loops. |
 
 ## Intentional errors
 

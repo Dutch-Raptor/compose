@@ -9,14 +9,10 @@ These examples demonstrate Compose's initial reference-type class support:
 - `03_inherent_methods.cmps` shows separate `impl` blocks, associated functions,
   `Self`, receiver methods, method chaining, and qualified receiver methods.
 
-Run an example from the repository root with:
-
-```console
-cargo run -p compose-cli -- file examples/user_defined_types/03_inherent_methods.cmps
-```
-
-Or statically check it without executing it:
+Check an example from the repository root with:
 
 ```console
 cargo run -p compose-cli -- check examples/user_defined_types/03_inherent_methods.cmps
 ```
+
+Execution will return after the typed-IR runtime is available.
