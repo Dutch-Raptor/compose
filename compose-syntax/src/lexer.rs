@@ -74,12 +74,6 @@ impl Lexer<'_> {
         self.error = Some(SyntaxError::new(message, Span::new(self.file_id, range)));
         SyntaxKind::Error
     }
-
-    fn hint(&mut self, message: impl Into<EcoString>) {
-        if let Some(error) = &mut self.error {
-            error.hints.push(message.into())
-        }
-    }
 }
 
 impl Lexer<'_> {

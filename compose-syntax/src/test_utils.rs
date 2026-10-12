@@ -220,35 +220,6 @@ pub fn assert_parse_with_errors(code: &str, expected_errors: &[ErrorCode]) -> No
     NodesTester::new(nodes)
 }
 
-#[extension(trait SyntaxNodeExt)]
-impl SyntaxNode {
-    #[track_caller]
-    fn test_assert(&self, kind: SyntaxKind, text: &str) {
-        assert_eq!(
-            self.kind(),
-            kind,
-            "expected: {:?}, got: {:?}",
-            kind,
-            self.kind()
-        );
-        assert_eq!(
-            self.text(),
-            text,
-            "expected: {:?}, got: {:?}",
-            text,
-            self.text()
-        );
-    }
-
-    #[track_caller]
-    fn test_children(&self, kind: SyntaxKind) -> NodesTester {
-        assert_eq!(self.kind(), kind);
-
-        let children = self.children().cloned().collect::<Vec<_>>();
-        NodesTester::new(children)
-    }
-}
-
 pub struct NodesTester {
     path: Vec<SyntaxKind>,
     pub nodes: Vec<SyntaxNode>,

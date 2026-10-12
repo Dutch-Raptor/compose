@@ -2,7 +2,7 @@
 
 use crate::ast::pattern::Pattern;
 use crate::ast::ty::Type;
-use crate::ast::{AstNode, Expr, Ident, node};
+use crate::ast::{AstNode, Expr, node};
 use crate::kind::SyntaxKind;
 use crate::{Span, SyntaxNode};
 
@@ -24,11 +24,6 @@ impl<'a> LetBinding<'a> {
             .children()
             .skip_while(|n| n.kind() != SyntaxKind::Eq)
             .find_map(SyntaxNode::cast)
-    }
-
-    fn bindings(self) -> Vec<Ident<'a>> {
-        let pattern: Pattern = self.0.try_cast_first().expect("expected pattern");
-        pattern.bindings()
     }
 
     pub fn pattern(self) -> Pattern<'a> {
@@ -78,14 +73,14 @@ impl<'a> LetBinding<'a> {
 mod tests {
     use super::*;
     use crate::assert_ast;
-    use crate::ast::Int;
+    use crate::ast::{Ident, Int};
 
     #[test]
     fn test_let_binding() {
         assert_ast!(
             "let x = 1",
             binding as LetBinding {
-                binding.bindings().into_iter() => [
+                binding.pattern().bindings().into_iter() => [
                     ident as Ident {
                         assert_eq!(ident.get(), "x");
                     }

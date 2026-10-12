@@ -1,7 +1,3 @@
-#![allow(
-    dead_code,
-    reason = "the lossless syntax model retains nodes and helpers for downstream tools beyond the current parser paths"
-)]
 //! Lossless source representation for the Compose static-analysis pipeline.
 //!
 //! This crate turns UTF-8 source into a recovery-capable concrete syntax tree,

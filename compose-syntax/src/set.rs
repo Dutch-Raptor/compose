@@ -61,17 +61,7 @@ pub(crate) use syntax_set;
 
 pub const STMT: SyntaxSet = syntax_set![LetKW].union(ATOMIC_EXPR);
 
-pub const ARG_RECOVER: SyntaxSet = syntax_set![Comma, RightParen, LineBreak,];
-
 pub const UNARY_OP: SyntaxSet = syntax_set![Plus, Minus, Bang, Tilde, Star];
-
-pub const BINARY_OP: SyntaxSet = syntax_set![
-    // Basic arithmetic
-    Plus, Minus, Star, Slash, Percent, // Bitwise
-    Hat, Amp, Pipe, // Comparison
-    Gt, GtEq, Lt, LtEq, EqEq, BangEq, // Logical
-    PipePipe, AmpAmp,
-];
 
 pub const ASSIGN_OP: SyntaxSet = syntax_set![
     Eq,
@@ -86,8 +76,6 @@ pub const ASSIGN_OP: SyntaxSet = syntax_set![
 
 pub const MODULE_ITEMS: SyntaxSet =
     syntax_set![PubKW, ModKW, UseKW, InterfaceKW, FnKW, ClassKW, ImplKW,];
-
-pub const CONTROL_FLOW: SyntaxSet = syntax_set!(ForKW, WhileKW, LoopKW, IfKW, MatchKW);
 
 pub const ATOMIC_EXPR: SyntaxSet = syntax_set![
     Lt,
@@ -121,8 +109,6 @@ pub const PATTERN: SyntaxSet =
     syntax_set![LeftBrace, LeftParen, LeftBracket, Underscore, Ident,].union(LITERAL);
 
 pub const DESTRUCTURING_ITEM: SyntaxSet = PATTERN.add(SyntaxKind::Dots);
-
-pub const STMT_TERMINATOR: SyntaxSet = syntax_set![RightBrace];
 
 pub const PARAM: SyntaxSet = PATTERN.union(syntax_set![RefKW, MutKW, Ellipsis]);
 

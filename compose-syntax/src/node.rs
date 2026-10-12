@@ -135,17 +135,6 @@ impl SyntaxNode {
         }
     }
 
-    /// Convert the node to another kind
-    ///
-    /// To convert to an error, use [Self::convert_to_error]
-    pub(crate) fn convert_to_kind(&mut self, kind: SyntaxKind) {
-        match &mut self.0 {
-            Repr::Leaf(l) => l.kind = kind,
-            Repr::Inner(i) => Arc::make_mut(i).kind = kind,
-            Repr::Error(_) => panic!("cannot convert error node to kind"),
-        }
-    }
-
     /// Convert the node to an error with the same span and text
     pub(crate) fn convert_to_error(&mut self, message: impl Into<EcoString>) -> &mut SyntaxError {
         if self.kind() != SyntaxKind::Error {

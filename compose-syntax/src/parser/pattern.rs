@@ -277,18 +277,6 @@ fn pattern_leaf<'s>(
     }
 }
 
-fn parenthesized_or_destructuring(
-    p: &mut Parser,
-    _reassignment: bool,
-    _seen: &mut HashSet<&str>,
-    _dupe: Option<&str>,
-) {
-    trace_fn!("parse_destructuring");
-    p.assert(SyntaxKind::At);
-
-    unimplemented!("destructuring")
-}
-
 #[cfg(test)]
 mod tests {
     use crate::assert_parse_tree;

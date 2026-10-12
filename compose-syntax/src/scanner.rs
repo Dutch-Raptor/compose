@@ -97,16 +97,6 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Returns unmatched opening delimiters from outermost to innermost.
-    pub fn delimiters(&self) -> &[Delimiter] {
-        &self.delimiters
-    }
-
-    /// Returns the current delimiter nesting depth.
-    pub fn delim_depth(&self) -> usize {
-        self.delimiters.len()
-    }
-
     /// jump to a specific offset in the containing lexer
     pub fn with_offset(mut self, byte_index: usize) -> Self {
         self.lexer.jump(byte_index);
@@ -148,13 +138,6 @@ impl<'a> Scanner<'a> {
     /// the given `kind` is contained within
     pub fn level_contains_kind(&mut self, expected_kind: SyntaxKind) -> Result<bool, EcoString> {
         self.find_in_matching_delims(expected_kind)
-            .map(|opt| opt.is_some())
-    }
-
-    /// Iterates through the current level of delimiters (does not check within nested delims) and checks if
-    /// any of the given `kind`s within the syntax set is contained within
-    pub fn level_contains_set(&mut self, syntax_set: SyntaxSet) -> Result<bool, EcoString> {
-        self.find_set_in_matching_delims(syntax_set)
             .map(|opt| opt.is_some())
     }
 

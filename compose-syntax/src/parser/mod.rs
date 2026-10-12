@@ -23,7 +23,6 @@ use crate::{Lexer, Span, SyntaxError};
 use compose_utils::trace_log;
 use ecow::{EcoString, eco_format};
 use expressions::err_unclosed_delim;
-use std::collections::HashMap;
 use std::ops::{Index, IndexMut, Range};
 
 /// Represents the context in which an expression is being parsed.
@@ -138,8 +137,8 @@ impl IndexMut<Marker> for Parser<'_> {
 ///   which wraps a contiguous range of child nodes.
 /// - **Lazy AST:** The CST nodes contain enough information to construct the AST
 ///   on demand, deferring costly semantic interpretation until needed.
-/// - **Memoized backtracking:** Internal memoization supports efficient parsing with
-///   lookahead and recovery.
+/// - **Forward recovery:** Invalid tokens are retained or skipped to explicit
+///   recovery boundaries without rewinding already-produced syntax.
 ///
 /// # Fields
 ///
@@ -149,8 +148,6 @@ impl IndexMut<Marker> for Parser<'_> {
 /// - `balanced`: Internal state used for delimiter tracking (e.g., braces, parentheses).
 /// - `nodes`: The flat list of syntax nodes making up the CST. Includes nested
 ///   structures via `SyntaxNode::Inner` and error recovery via `SyntaxNode::Error`.
-/// - `last_pos`: The byte offset of the last consumed token.
-/// - `memo`: A memoization arena used for backtracking and error recovery.
 #[derive(Debug)]
 pub struct Parser<'s> {
     /// The full source text being parsed.
@@ -171,56 +168,6 @@ pub struct Parser<'s> {
     /// for malformed or incomplete input. Nesting is expressed using
     /// `SyntaxNode::Inner`, which groups a contiguous sequence of child nodes.
     pub(crate) nodes: Vec<SyntaxNode>,
-
-    /// The byte offset of the last consumed token in the input text.
-    pub(crate) last_pos: usize,
-
-    /// Memoization table used to support efficient backtracking and recovery.
-    memo: MemoArena,
-}
-
-#[derive(Debug, Clone)]
-pub struct CheckPoint {
-    pub(crate) nodes_len: usize,
-    lexer_cursor: usize,
-    token: Token,
-}
-
-/// Represents the result of a fallible parsing expectation.
-///
-/// `ExpectResult` is returned when the parser tries to match an expected syntax element
-/// but may fail. If the expectation is not met, a [SyntaxError] is inserted into the CST,
-/// allowing error recovery without aborting parsing.
-///
-/// This allows for post-processing of errors or transforming them inline.
-///
-/// ## Variants
-/// - `Ok`: The expected syntax was found and consumed successfully.
-/// - `SyntaxError`: An error occurred, and a [SyntaxError] was inserted into the CST.
-pub enum ExpectResult<'a> {
-    Ok,
-    SyntaxError(&'a mut SyntaxError),
-}
-
-impl<'a> ExpectResult<'a> {
-    pub(crate) fn is_ok(&self) -> bool {
-        matches!(self, ExpectResult::Ok)
-    }
-}
-
-impl ExpectResult<'_> {
-    /// Applies a function to the inner `SyntaxError` if one exists.
-    ///
-    /// This is useful for annotating or augmenting syntax errors in-place.
-    pub fn map(self, f: impl FnOnce(&mut SyntaxError)) -> Self {
-        match self {
-            Self::Ok => self,
-            Self::SyntaxError(err) => {
-                f(err);
-                Self::SyntaxError(err)
-            }
-        }
-    }
 }
 
 // Error related methods
@@ -290,21 +237,6 @@ impl<'s> Parser<'s> {
             error,
             text,
             span
-        );
-        self.nodes.push(error);
-
-        self.last_err().unwrap()
-    }
-
-    pub(crate) fn insert_error(&mut self, error: SyntaxError) -> &mut SyntaxError {
-        trace_log!("inserting error: {:?}", error);
-        let span = error.span;
-
-        let error = SyntaxNode::error(
-            error,
-            span.range()
-                .and_then(|r| self.get_text(r))
-                .unwrap_or_default(),
         );
         self.nodes.push(error);
 
@@ -400,30 +332,6 @@ impl<'s> Parser<'s> {
             || (recover_set.contains(SyntaxKind::LineBreak) && self.had_leading_newline())
     }
 
-    /// Like `expect_or_recover`, but returns an [ExpectResult] for further error handling.
-    ///
-    /// An error node is inserted if the expected token is not found.
-    /// The parser then skips forward until a token in the recovery set is found.
-    pub(crate) fn expect_or_recover_until(
-        &mut self,
-        expected: SyntaxKind,
-        message: impl Into<EcoString>,
-        recover_set: SyntaxSet,
-    ) -> ExpectResult<'_> {
-        if self.at(expected) {
-            self.eat();
-            return ExpectResult::Ok;
-        }
-
-        self.insert_error_here(message);
-
-        self.recover_until(recover_set);
-        if self.current() == expected {
-            self.eat();
-        }
-        ExpectResult::SyntaxError(self.last_err().expect("An error was just inserted"))
-    }
-
     /// Skips tokens until a token in the `recovery_set` is found or EOF is reached.
     ///
     /// Used in combination with error reporting for safe continuation.
@@ -469,12 +377,6 @@ impl<'s> Parser<'s> {
     }
 }
 
-#[derive(Debug, Default)]
-struct MemoArena {
-    nodes: Vec<SyntaxNode>,
-    memo_map: HashMap<MemoKey, (Range<usize>, CheckPoint)>,
-}
-
 impl<'s> Parser<'s> {
     pub(crate) fn new(text: &'s str, offset: usize, file_id: FileId) -> Self {
         let mut lexer = Lexer::new(text, file_id);
@@ -489,8 +391,6 @@ impl<'s> Parser<'s> {
             token,
             balanced: true,
             nodes,
-            last_pos: 0,
-            memo: Default::default(),
         }
     }
 
@@ -530,10 +430,6 @@ impl<'s> Parser<'s> {
             .find(|node| !node.kind().is_trivia())
     }
 
-    pub(crate) fn last_node_mut(&mut self) -> Option<&mut SyntaxNode> {
-        self.nodes.last_mut()
-    }
-
     pub(crate) fn get_text(&self, range: Range<usize>) -> Option<&'s str> {
         self.text.get(range)
     }
@@ -570,16 +466,8 @@ impl<'s> Parser<'s> {
         }
     }
 
-    pub(crate) fn peeker(&self) -> SyntaxKindIter<'_> {
-        SyntaxKindIter::new(self.lexer.clone())
-    }
-
     pub(crate) fn peek_at(&self, kind: SyntaxKind) -> bool {
         self.peek() == kind
-    }
-
-    pub(crate) fn peek_at_set(&self, set: SyntaxSet) -> bool {
-        set.contains(self.peek())
     }
 
     pub(crate) fn at(&self, kind: SyntaxKind) -> bool {
@@ -630,26 +518,6 @@ impl<'s> Parser<'s> {
         at
     }
 
-    /// Move the parser forward without adding the node to the nodes vec
-    pub(crate) fn skip(&mut self) {
-        self.token = Self::lex(&mut self.lexer, &mut self.nodes);
-    }
-
-    /// Move the parser forward without adding the node to the nodes vec
-    /// if the current kind == `kind`
-    pub(crate) fn skip_if(&mut self, kind: SyntaxKind) -> bool {
-        let at = self.at(kind);
-        if at {
-            self.skip();
-        }
-        at
-    }
-
-    fn convert_and_eat(&mut self, kind: SyntaxKind) {
-        self.token.node.convert_to_kind(kind);
-        self.eat();
-    }
-
     pub(crate) fn wrap(&mut self, from: Marker, kind: SyntaxKind) {
         // The lexer has already placed trivia leading the current token in
         // `nodes`. Keep it outside this node so it can lead the next syntax
@@ -662,8 +530,7 @@ impl<'s> Parser<'s> {
     }
 
     fn lex(lexer: &mut Lexer, nodes: &mut Vec<SyntaxNode>) -> Token {
-        let prev_end = lexer.cursor();
-        let mut start = prev_end;
+        let mut start = lexer.cursor();
         let (mut kind, mut node) = lexer.next();
         let mut had_newline = false;
         let mut n_trivia = 0;
@@ -681,107 +548,14 @@ impl<'s> Parser<'s> {
             node,
             newline: had_newline,
             start,
-            prev_end,
             n_trivia,
         }
     }
-
-    pub(crate) fn checkpoint(&self) -> CheckPoint {
-        trace_log!("Creating checkpoint: {}", self.nodes.len());
-        CheckPoint {
-            nodes_len: self.nodes.len(),
-            lexer_cursor: self.lexer.cursor(),
-            token: self.token.clone(),
-        }
-    }
-
-    pub(crate) fn restore(&mut self, checkpoint: CheckPoint) {
-        trace_log!("Restoring checkpoint: {}", checkpoint.nodes_len);
-        self.nodes.truncate(checkpoint.nodes_len);
-        self.restore_partial(checkpoint);
-    }
-
-    pub(crate) fn restore_partial(&mut self, checkpoint: CheckPoint) {
-        self.lexer.jump(checkpoint.lexer_cursor);
-        self.token = checkpoint.token;
-    }
-
-    pub(crate) fn restore_memo_or_checkpoint(&mut self) -> Option<(MemoKey, CheckPoint)> {
-        let key: MemoKey = self.current_start();
-        match self.memo.memo_map.get(&key).cloned() {
-            Some((range, checkpoint)) => {
-                // restore the memo
-                self.nodes.extend_from_slice(&self.memo.nodes[range]);
-                self.restore_partial(checkpoint);
-                None
-            }
-            None => Some((key, self.checkpoint())),
-        }
-    }
-
-    pub(crate) fn memoize_parsed_nodes(&mut self, key: MemoKey, prev_len: usize) {
-        let prev_memo_len = self.memo.nodes.len();
-
-        self.memo.nodes.extend_from_slice(&self.nodes[prev_len..]);
-        let checkpoint = self.checkpoint();
-        self.memo
-            .memo_map
-            .insert(key, (prev_memo_len..self.memo.nodes.len(), checkpoint));
-    }
-
-    fn current_start(&self) -> MemoKey {
-        self.token.start
-    }
 }
-
-type MemoKey = usize;
 
 // Represents a node's position in the parser.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) struct Marker(pub(crate) usize);
-
-pub(crate) struct SkipTriviaSyntaxKindIter<'s>(SyntaxKindIter<'s>);
-
-impl<'s> Iterator for SkipTriviaSyntaxKindIter<'s> {
-    type Item = SyntaxKind;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.by_ref().find(|next| !next.is_trivia())
-    }
-}
-
-pub(crate) struct SyntaxKindIter<'s> {
-    lexer: Lexer<'s>,
-    yielded_at_end: bool,
-}
-
-impl<'a> SyntaxKindIter<'a> {
-    pub fn new(lexer: Lexer<'a>) -> Self {
-        Self {
-            lexer,
-            yielded_at_end: false,
-        }
-    }
-
-    pub fn skip_trivia(self) -> SkipTriviaSyntaxKindIter<'a> {
-        SkipTriviaSyntaxKindIter(self)
-    }
-}
-
-impl<'s> Iterator for SyntaxKindIter<'s> {
-    type Item = SyntaxKind;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.yielded_at_end {
-            return None;
-        }
-        let (kind, _) = self.lexer.next();
-        if kind == SyntaxKind::End {
-            self.yielded_at_end = true;
-        }
-        Some(kind)
-    }
-}
 
 #[derive(Debug, Clone)]
 pub(crate) struct Token {
@@ -792,7 +566,5 @@ pub(crate) struct Token {
 
     pub(crate) start: usize,
 
-    // The index into `text` of the end of the previous token
-    pub(crate) prev_end: usize,
     n_trivia: usize,
 }

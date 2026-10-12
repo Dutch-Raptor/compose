@@ -3,7 +3,6 @@
 #[derive(Debug, PartialEq, Clone, PartialOrd, Copy)]
 pub enum Precedence {
     Lowest,
-    Assign,      // =
     Range,       // .. or ..=
     LogicalOr,   // ||
     LogicalAnd,  // &&
