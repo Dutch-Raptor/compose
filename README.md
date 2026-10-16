@@ -110,5 +110,15 @@ This gives examples, explanations, and suggested fixes.
 
 ## Development
 
+Run the same fail-fast workspace checks used by CI with PowerShell 7:
+
+```powershell
+pwsh -NoProfile -File scripts/check.ps1
+```
+
+The command checks formatting, strict Clippy, and workspace tests in that order.
+When changing repository tooling, also run `pwsh -NoProfile -File scripts/test.ps1`.
+CI runs both commands on Linux and Windows.
+
 Source comments, API documentation, and workflow terminology follow the
 [source comments and workflow terminology guide](docs/source-comments-and-workflow-terminology.md).

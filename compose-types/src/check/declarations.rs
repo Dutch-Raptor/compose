@@ -302,8 +302,8 @@ mod tests {
             types: BTreeMap::new(),
             signatures: BTreeMap::new(),
             members: Vec::new(),
-            interface_self: Default::default(),
-            interfaces: Default::default(),
+            interface_self: std::collections::HashMap::new(),
+            interfaces: std::collections::HashSet::new(),
             implementations: Vec::new(),
             vector: None,
         })
