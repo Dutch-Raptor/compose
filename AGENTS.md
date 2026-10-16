@@ -2,6 +2,9 @@
 
 For code reviews, read and apply [Review standards](CODING_STANDARDS.md).
 
+For diffs, source windows, and search matches, use the bounded
+[inspection command](scripts/README.md#bounded-inspection). Refresh the target window before patching.
+
 ## Comments and documentation
 
 When writing or reviewing source comments, documentation comments (including crate- and

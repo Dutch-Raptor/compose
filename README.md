@@ -120,5 +120,8 @@ The command checks formatting, strict Clippy, and workspace tests in that order.
 When changing repository tooling, also run `pwsh -NoProfile -File scripts/test.ps1`.
 CI runs both commands on Linux and Windows.
 
+The [repository commands guide](scripts/README.md) also describes bounded, plain-text
+diffs, literal file windows, and ripgrep searches for agent-assisted work.
+
 Source comments, API documentation, and workflow terminology follow the
 [source comments and workflow terminology guide](docs/source-comments-and-workflow-terminology.md).
