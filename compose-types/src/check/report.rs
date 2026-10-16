@@ -66,6 +66,21 @@ struct ImplementationDeclarations {
 }
 
 /// Per-expression results produced while checking module and function bodies.
+///
+/// Member choices remain tied to the body and source facts that selected them.
+///
+/// ```
+/// fn inspect(facts: &compose_types::FileExpressions) {
+///     let _ = facts.members().len();
+///     let _ = facts.bodies().len();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn alter(facts: &mut compose_types::FileExpressions) {
+///     facts.members().clear();
+/// }
+/// ```
 pub struct FileExpressions {
     /// Interface contracts selected for member dispatch, keyed by source use.
     interface_dispatch: BTreeMap<ExprId, compose_typeinfo::TypeName>,
@@ -76,6 +91,18 @@ pub struct FileExpressions {
 }
 
 /// Errors, warnings, and source context retained for diagnostic presentation.
+///
+/// ```
+/// fn inspect(facts: &compose_types::FileDiagnostics) {
+///     let _ = facts.errors().len();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn alter(facts: &mut compose_types::FileDiagnostics) {
+///     facts.errors().clear();
+/// }
+/// ```
 pub struct FileDiagnostics {
     ordinary_bound_sites: Vec<(DeclaredType, DeclaredType, Span)>,
     /// File-wide lookup for every cause, including imported declaration errors.
@@ -89,9 +116,15 @@ pub struct FileDiagnostics {
 /// Retained indexes are read-only so declarations cannot be detached from their
 /// source metadata or edited independently of their layouts and signatures.
 ///
+/// ```
+/// fn inspect(report: &compose_types::FileCheckResult) {
+///     let _ = report.declarations().signatures().len();
+/// }
+/// ```
+///
 /// ```compile_fail
 /// fn alter(report: &mut compose_types::FileCheckResult) {
-///     report.declarations().callables.signatures().clear();
+///     report.declarations().signatures().clear();
 /// }
 /// ```
 pub struct FileCheckResult {

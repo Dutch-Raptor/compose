@@ -9,9 +9,22 @@ use super::{
 ///
 /// Indexes remain readable after errors but cannot be edited independently.
 ///
+/// ```
+/// fn inspect(result: &compose_resolve::ResolutionResult) {
+///     let _ = result.expr_to_symbol().len();
+///     let _ = result.lambda_captures().len();
+/// }
+/// ```
+///
 /// ```compile_fail
 /// fn alter(result: &mut compose_resolve::ResolutionResult) {
 ///     result.expr_to_symbol().clear();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn alter(result: &mut compose_resolve::ResolutionResult) {
+///     result.lambda_captures().clear();
 /// }
 /// ```
 pub struct ResolutionResult {

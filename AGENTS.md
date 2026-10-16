@@ -1,5 +1,7 @@
 # Repository instructions
 
+For code reviews, read and apply [Review standards](CODING_STANDARDS.md).
+
 ## Comments and documentation
 
 When writing or reviewing source comments, documentation comments (including crate- and

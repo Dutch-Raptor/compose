@@ -289,3 +289,101 @@ impl DeclarationState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use compose_utils::id::IdAllocator;
+
+    /// Starts declaration collection without library-provided identities.
+    fn declarations() -> DeclarationState {
+        DeclarationState::new(&LibraryDeclarations {
+            binder_groups: Vec::new(),
+            types: BTreeMap::new(),
+            signatures: BTreeMap::new(),
+            members: Vec::new(),
+            interface_self: Default::default(),
+            interfaces: Default::default(),
+            implementations: Vec::new(),
+            vector: None,
+        })
+    }
+
+    /// Creates a nongeneric class awaiting its field definition.
+    fn class(name: &str) -> SourceClass {
+        let identity = TypeName::new(name);
+        SourceClass {
+            ty: DeclaredType::App(identity.clone(), Vec::new()),
+            identity,
+            parameters: Vec::new(),
+            fields: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rejected_field_transfer_preserves_layouts_and_field_index() {
+        let mut ids = IdAllocator::<SymbolId>::new();
+        let first = ids.allocate();
+        let second = ids.allocate();
+        let original = SourceField {
+            symbol: FieldId::from_symbol(ids.allocate()),
+            name: "original".into(),
+            ty: DeclaredType::Int,
+            public: true,
+        };
+        let retained = SourceField {
+            symbol: FieldId::from_symbol(ids.allocate()),
+            name: "retained".into(),
+            ty: DeclaredType::Bool,
+            public: false,
+        };
+        let mut state = declarations();
+        state.declare_class(first, class("First"));
+        state.declare_class(second, class("Second"));
+        state.define_fields(first, vec![original.clone()]);
+        state.define_fields(second, vec![retained.clone()]);
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.define_fields(second, vec![original.clone()]);
+        }));
+        assert!(rejected.is_err());
+        assert_eq!(
+            state.class(first).expect("first class").fields[0].symbol,
+            original.symbol
+        );
+        assert_eq!(
+            state.class(second).expect("second class").fields[0].symbol,
+            retained.symbol
+        );
+        assert_eq!(state.member_public(retained.symbol.symbol()), Some(false));
+        let output = state.finish();
+        assert_eq!(output.member_types.len(), 2);
+        assert_eq!(output.member_types[&original.symbol], DeclaredType::Int);
+        assert_eq!(output.member_types[&retained.symbol], DeclaredType::Bool);
+    }
+
+    #[test]
+    fn rejected_duplicate_fields_preserve_the_existing_definition() {
+        let mut ids = IdAllocator::<SymbolId>::new();
+        let owner = ids.allocate();
+        let field = SourceField {
+            symbol: FieldId::from_symbol(ids.allocate()),
+            name: "value".into(),
+            ty: DeclaredType::Int,
+            public: true,
+        };
+        let mut state = declarations();
+        state.declare_class(owner, class("Holder"));
+        state.define_fields(owner, vec![field.clone()]);
+        let mut replacement = field.clone();
+        replacement.ty = DeclaredType::Bool;
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.define_fields(owner, vec![replacement.clone(), replacement]);
+        }));
+        assert!(rejected.is_err());
+        let output = state.finish();
+        assert_eq!(output.member_types.len(), 1);
+        assert_eq!(output.member_types[&field.symbol], DeclaredType::Int);
+        assert_eq!(output.class_layouts[0].fields.len(), 1);
+        assert_eq!(output.class_layouts[0].fields[0].ty, DeclaredType::Int);
+    }
+}

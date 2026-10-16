@@ -87,6 +87,27 @@ enum ConflictReason {
 }
 
 /// Final type information and diagnostics for one body, including partial results.
+///
+/// Read access preserves the joins between types and checked operations.
+///
+/// ```
+/// fn inspect(body: &compose_types::TypingResult) {
+///     let _ = body.expression_types().len();
+///     let _ = body.evidence().len();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn alter(body: &mut compose_types::TypingResult) {
+///     body.expression_types().clear();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn alter(body: &mut compose_types::TypingResult) {
+///     body.evidence().clear();
+/// }
+/// ```
 #[derive(Debug)]
 #[must_use]
 pub struct TypingResult {
