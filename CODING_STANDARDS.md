@@ -27,3 +27,12 @@ For every changed invariant-bearing type or relationship:
 Review is complete when each changed invariant has an identified owner, enforcement path, and
 relevant test evidence, or an explicit, justified exception. Report bypasses and missing
 enforcement at their code locations; a smaller struct alone is not evidence of a successful refactor.
+
+## Compiler phase contracts
+
+For changed semantic facts, identify the producing phase and the consuming phase. Supported
+HIR source features use the [shared IR contract fixtures](compose-ir/tests/README.md), with
+feature-specific assertions as well as successful emission, verification, and interchange.
+Check that unsupported-feature assertions name their construct and first prove successful
+checking. Report completion at the stage actually exercised; HIR coverage does not establish
+MIR or execution coverage.

@@ -17,6 +17,9 @@ use compose_ir::{
 use compose_typeinfo::{TypeName, TypeParameterId};
 use ecow::eco_vec;
 
+mod support;
+use support::{checked, program};
+
 #[test]
 fn verifies_and_prints_minimal_hir() {
     let mut program = hir::Program::default();
@@ -490,16 +493,9 @@ fn type_lowering_ignores_positional_labels_but_retains_named_slots() {
 
 #[test]
 fn checked_program_type_pass_consumes_declarations_and_body_facts() {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint(
-            "main.cmps",
-            "class Holder<T> { value: T } fn identity<T>(value: T) -> T { value } fn main() { let value = Holder { value: identity(1) }; }",
-        )
-        .build()
-        .unwrap();
-    let checked = compose_types::check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
+    let checked = checked(
+        "class Holder<T> { value: T } fn identity<T>(value: T) -> T { value } fn main() { let value = Holder { value: identity(1) }; }",
+    );
     let input = compose_ir::emit::Input::new(&checked);
 
     let types = compose_ir::emit::type_table(&input).unwrap();
@@ -517,18 +513,8 @@ fn checked_program_type_pass_consumes_declarations_and_body_facts() {
 
 #[test]
 fn emits_checked_functions_locals_and_generic_direct_calls() {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint(
-            "main.cmps",
-            "fn identity<T>(value: T) -> T { value } fn main() { let value = identity(1); }",
-        )
-        .build()
-        .unwrap();
-    let checked = compose_types::check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-
-    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let program =
+        program("fn identity<T>(value: T) -> T { value } fn main() { let value = identity(1); }");
     verify_hir(&program).unwrap();
     let text = print::hir(&program).to_string();
     assert!(text.contains("root::identity"), "{text}");
@@ -539,18 +525,9 @@ fn emits_checked_functions_locals_and_generic_direct_calls() {
 
 #[test]
 fn emits_source_defaults_and_variadic_call_slots() {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint(
-            "main.cmps",
-            "fn choose(first: Int, ...rest: Int, fallback: Int = 4) -> Int { first } fn main() { let value = choose(1, 2, 3); }",
-        )
-        .build()
-        .unwrap();
-    let checked = compose_types::check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-
-    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let program = program(
+        "fn choose(first: Int, ...rest: Int, fallback: Int = 4) -> Int { first } fn main() { let value = choose(1, 2, 3); }",
+    );
     verify_hir(&program).unwrap();
     let text = print::hir(&program).to_string();
     assert!(text.contains("Variadic"), "{text}");
@@ -560,15 +537,7 @@ fn emits_source_defaults_and_variadic_call_slots() {
 
 #[test]
 fn emits_mutable_local_reassignment_as_a_store() {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint("main.cmps", "fn main() { let mut value = 1; value = 2; }")
-        .build()
-        .unwrap();
-    let checked = compose_types::check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-
-    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let program = program("fn main() { let mut value = 1; value = 2; }");
     let text = print::hir(&program).to_string();
     assert!(text.contains("Initialize"), "{text}");
     assert!(text.contains("Store"), "{text}");
@@ -576,18 +545,9 @@ fn emits_mutable_local_reassignment_as_a_store() {
 
 #[test]
 fn emits_class_layout_order_field_reads_and_field_stores() {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint(
-            "main.cmps",
-            "class Pair<T> { value: T, label: String } fn main() { let pair = Pair { label: \"x\", value: 1 }; let value: Int = pair.value; pair.label = \"y\"; }",
-        )
-        .build()
-        .unwrap();
-    let checked = compose_types::check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-
-    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let program = program(
+        "class Pair<T> { value: T, label: String } fn main() { let pair = Pair { label: \"x\", value: 1 }; let value: Int = pair.value; pair.label = \"y\"; }",
+    );
     verify_hir(&program).unwrap();
     assert_eq!(program.classes.len(), 1);
     assert_eq!(program.classes[0].fields[0].name, "value");
@@ -625,17 +585,9 @@ fn emits_class_layout_order_field_reads_and_field_stores() {
 
 #[test]
 fn verifier_rejects_field_types_that_disagree_with_their_class_layout() {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint(
-            "main.cmps",
-            "class Item { value: Int } fn main() { let item = Item { value: 1 }; let value = item.value; }",
-        )
-        .build()
-        .unwrap();
-    let checked = compose_types::check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-    let mut program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let mut program = program(
+        "class Item { value: Int } fn main() { let item = Item { value: 1 }; let value = item.value; }",
+    );
     let boolean = program.types.intern(TypeKind::Bool);
     program.classes.make_mut()[0].fields.make_mut()[0].ty = boolean;
 
@@ -645,18 +597,9 @@ fn verifier_rejects_field_types_that_disagree_with_their_class_layout() {
 
 #[test]
 fn emits_language_core_primitives_as_typed_intrinsics() {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint(
-            "main.cmps",
-            "fn main() { let value = -(1 + 2) * 3 / 4 % 5; let flag = !false; let same = +value; }",
-        )
-        .build()
-        .unwrap();
-    let checked = compose_types::check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-
-    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let program = program(
+        "fn main() { let value = -(1 + 2) * 3 / 4 % 5; let flag = !false; let same = +value; }",
+    );
     let text = print::hir(&program).to_string();
     for operation in ["IntAdd", "IntNeg", "IntMul", "IntDiv", "IntRem", "BoolNot"] {
         assert!(text.contains(operation), "missing {operation} in {text}");
@@ -705,18 +648,9 @@ fn verifier_rejects_intrinsics_with_the_wrong_operand_type() {
 
 #[test]
 fn emits_conditionals_and_short_circuit_operands_as_owned_regions() {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint(
-            "main.cmps",
-            "fn probe() -> Bool { true } fn choose(flag: Bool) -> Int { if (flag) { 1 } else if (!flag) { 2 } else { 3 } } fn both(flag: Bool) -> Bool { flag && probe() || false } fn main() {}",
-        )
-        .build()
-        .unwrap();
-    let checked = compose_types::check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-
-    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let program = program(
+        "fn probe() -> Bool { true } fn choose(flag: Bool) -> Int { if (flag) { 1 } else if (!flag) { 2 } else { 3 } } fn both(flag: Bool) -> Bool { flag && probe() || false } fn main() {}",
+    );
     verify_hir(&program).unwrap();
     let choose = program
         .functions
@@ -755,18 +689,9 @@ fn emits_conditionals_and_short_circuit_operands_as_owned_regions() {
 
 #[test]
 fn emits_while_conditions_and_loop_control_as_structured_regions() {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint(
-            "main.cmps",
-            "fn main() { let mut running = true; while (running) { if (running) { running = false; continue; } else { break; } } }",
-        )
-        .build()
-        .unwrap();
-    let checked = compose_types::check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-
-    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let program = program(
+        "fn main() { let mut running = true; while (running) { if (running) { running = false; continue; } else { break; } } }",
+    );
     verify_hir(&program).unwrap();
     let function = &program.functions[0];
     assert!(function.regions.iter().any(|region| {
@@ -791,18 +716,9 @@ fn emits_while_conditions_and_loop_control_as_structured_regions() {
 
 #[test]
 fn emits_lambdas_as_functions_with_typed_environment_wiring() {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint(
-            "main.cmps",
-            "fn main() { let offset = 1; let add: Fn(Int) -> Int = { value => value + offset }; let result: Int = add(2); }",
-        )
-        .build()
-        .unwrap();
-    let checked = compose_types::check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-
-    let program = compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)).unwrap();
+    let program = program(
+        "fn main() { let offset = 1; let add: Fn(Int) -> Int = { value => value + offset }; let result: Int = add(2); }",
+    );
     verify_hir(&program).unwrap();
     assert_eq!(program.functions.len(), 2);
     let lambda = program

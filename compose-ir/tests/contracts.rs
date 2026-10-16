@@ -4,8 +4,22 @@
     reason = "contract fixtures fail immediately when setup or verification fails"
 )]
 
-use compose_ir::{emit, hir, verify::verify_hir};
-use compose_types::check_checked_program;
+use compose_ir::{hir, verify::verify_hir};
+
+mod support;
+use support::program;
+
+#[test]
+fn unsupported_compound_assignment_is_distinct_from_a_checking_failure() {
+    let checked = support::checked("fn main() { let mut value = 1; value += 1; }");
+    assert!(matches!(
+        compose_ir::emit::emit(&compose_ir::emit::Input::new(&checked)),
+        Err(compose_ir::emit::Error::Unsupported {
+            construct: "compound assignment",
+            ..
+        })
+    ));
+}
 
 #[test]
 fn verifier_rejects_foreign_implementation_and_bound_evidence() {
@@ -54,18 +68,6 @@ fn verifier_rejects_foreign_implementation_and_bound_evidence() {
                 .contains("out of range")
         );
     }
-}
-
-/// Emits one complete source fixture through the valid-program boundary.
-fn program(source: &str) -> hir::Program {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint("main.cmps", source)
-        .build()
-        .unwrap();
-    let checked = check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-    emit::emit(&emit::Input::new(&checked)).unwrap()
 }
 
 #[test]

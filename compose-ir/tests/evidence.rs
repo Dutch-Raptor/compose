@@ -4,20 +4,10 @@
     reason = "checked emission fixtures fail immediately when setup or verification fails"
 )]
 
-use compose_ir::{emit, hir, verify::verify_hir};
-use compose_types::check_checked_program;
+use compose_ir::{hir, verify::verify_hir};
 
-/// Emits and verifies a complete checked source fixture.
-fn program(source: &str) -> hir::Program {
-    let world = compose_test_support::TestWorld::builder()
-        .entrypoint("main.cmps", source)
-        .build()
-        .unwrap();
-    let checked = check_checked_program(&world, world.graph.clone())
-        .unwrap()
-        .unwrap_or_else(|invalid| panic!("{:?}", invalid.report().source_diagnostics()));
-    emit::emit(&emit::Input::new(&checked)).unwrap()
-}
+mod support;
+use support::program;
 
 /// Returns each call's witnesses in one emitted function.
 fn proofs<'a>(program: &'a hir::Program, name: &str) -> Vec<&'a hir::EvidencePlan> {
