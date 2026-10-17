@@ -182,7 +182,7 @@ impl ProgramResolution {
     }
 
     pub(crate) fn binding_symbol(&self, module: ModuleId, name: &str) -> Option<crate::SymbolId> {
-        let binding = self.index.modules[module.index()].bindings.get(name)?;
+        let binding = self.index.binding(module, name)?;
         Some(
             self.alias_symbols
                 .get(&binding.span)
@@ -246,9 +246,9 @@ impl NameResolver<'_, '_> {
             self.scopes.current().source(),
             ScopeSource::ModuleRoot { .. }
         ) && self.modules.program().is_some_and(|program| {
-            program.index.modules[self.modules.graph().index()]
-                .ambiguous
-                .contains(name.as_str())
+            program
+                .index
+                .is_ambiguous(self.modules.graph(), name.as_str())
         }) {
             return;
         }
@@ -300,7 +300,7 @@ impl NameResolver<'_, '_> {
         for (graph_id, _) in graph.modules().filter(|(id, _)| *id != graph.root_id()) {
             let resolver_id = self
                 .modules
-                .push(index.modules[graph_id.index()].path.clone().into());
+                .push(index.module(graph_id).path.clone().into());
             graph_modules.insert(resolver_id, graph_id);
         }
         let resolver_modules = graph_modules
@@ -491,10 +491,10 @@ impl NameResolver<'_, '_> {
                         if matches!(
                             self.scopes.current().source(),
                             ScopeSource::ModuleRoot { .. }
-                        ) && self.program_resolution().index.modules
-                            [self.current_graph_module().index()]
-                        .ambiguous
-                        .contains(name.as_str())
+                        ) && self
+                            .program_resolution()
+                            .index
+                            .is_ambiguous(self.current_graph_module(), name.as_str())
                         {
                             continue;
                         }
@@ -679,6 +679,21 @@ struct PendingImport {
 }
 
 impl ProgramIndex {
+    /// Returns the linked namespace for `id`.
+    fn module(&self, id: ModuleId) -> &LinkedModule {
+        &self.modules[id.index()]
+    }
+
+    /// Returns the unambiguous binding named `name` in `module`.
+    fn binding(&self, module: ModuleId, name: &str) -> Option<&ImportBinding> {
+        self.module(module).bindings.get(name)
+    }
+
+    /// Reports whether `name` was excluded because declarations conflict in `module`.
+    fn is_ambiguous(&self, module: ModuleId, name: &str) -> bool {
+        self.module(module).ambiguous.contains(name)
+    }
+
     /// Returns linked namespaces in graph-module identity order.
     #[must_use]
     pub fn modules(&self) -> &[LinkedModule] {
