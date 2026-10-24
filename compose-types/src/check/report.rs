@@ -3,7 +3,7 @@
 use super::{
     BTreeMap, BTreeSet, CheckDiagnostic, ClassFieldLayout, ClassLayout, DeclarationOutput,
     DeclaredSignature, DeclaredType, DiagnosticId, ExprId, ExprIdTable, FieldId, FieldInfo,
-    FunctionId, FunctionInfo, ImplementationId, InterfaceOutput, Member, Origin, OriginKind,
+    FunctionId, FunctionInfo, ImplementationId, InterfaceDeclarations, Member, Origin, OriginKind,
     ResolutionResult, SourceDiagnostic, Span, SymbolId, TypeParameterId, TypingResult,
     interface_visible,
 };
@@ -21,7 +21,6 @@ pub struct FileDeclarations {
     types: TypeDeclarations,
     callables: CallableDeclarations,
     interfaces: InterfaceDeclarations,
-    implementations: ImplementationDeclarations,
     /// Declaring identity and position of every portable generic binder.
     binders: BTreeMap<TypeParameterId, crate::GenericBinder>,
 }
@@ -41,28 +40,6 @@ struct CallableDeclarations {
     signatures: BTreeMap<FunctionId, DeclaredSignature>,
     /// Receiver and associated members, retaining their owning type templates.
     members: Vec<Member>,
-}
-
-/// Applied interface contracts shared by body solvers and read-only discovery.
-struct InterfaceDeclarations {
-    /// Immutable requirements and coherent implementation templates.
-    environment: std::sync::Arc<crate::solver::InterfaceEnvironment>,
-    /// Application binders and stable dynamic dispatch slots.
-    layouts: std::collections::HashMap<compose_typeinfo::TypeName, crate::InterfaceLayout>,
-    /// Synthetic receiver binder belonging to each interface that declares one.
-    self_parameters: std::collections::HashMap<compose_typeinfo::TypeName, TypeParameterId>,
-    /// Library interfaces participating in implicit lexical lookup.
-    prelude: std::collections::HashSet<compose_typeinfo::TypeName>,
-}
-
-/// Implementation identities, source routes, and callable overrides retained together.
-struct ImplementationDeclarations {
-    /// Coherent templates in implementation identity order.
-    entries: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
-    /// Source declarations routed to their allocated implementation identities.
-    sources: BTreeMap<Span, ImplementationId>,
-    /// Source overrides selected after establishing an implementation witness.
-    members: BTreeMap<(ImplementationId, String), FunctionId>,
 }
 
 /// Per-expression results produced while checking module and function bodies.
@@ -157,7 +134,7 @@ impl FileDeclarations {
     pub const fn interfaces(
         &self,
     ) -> &std::collections::HashMap<compose_typeinfo::TypeName, crate::InterfaceLayout> {
-        &self.interfaces.layouts
+        self.interfaces.layouts()
     }
     /// Returns binder declarations, independently of their occurrence in signatures.
     #[must_use]
@@ -169,7 +146,7 @@ impl FileDeclarations {
     pub const fn implementation_members(
         &self,
     ) -> &BTreeMap<(ImplementationId, String), FunctionId> {
-        &self.implementations.members
+        self.interfaces.implementation_members()
     }
     /// Returns callable lookup contracts, including receiver and associated members.
     #[must_use]
@@ -181,7 +158,7 @@ impl FileDeclarations {
     pub const fn interface_self(
         &self,
     ) -> &std::collections::HashMap<compose_typeinfo::TypeName, TypeParameterId> {
-        &self.interfaces.self_parameters
+        self.interfaces.self_parameters()
     }
     /// Returns portable annotation templates indexed by resolved type symbol.
     #[must_use]
@@ -193,12 +170,12 @@ impl FileDeclarations {
     pub const fn implementations(
         &self,
     ) -> &Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>> {
-        &self.implementations.entries
+        self.interfaces.implementations()
     }
     /// Returns implementation identities allocated for source declarations.
     #[must_use]
     pub const fn implementation_sources(&self) -> &BTreeMap<Span, ImplementationId> {
-        &self.implementations.sources
+        self.interfaces.implementation_sources()
     }
     /// Returns callable signatures indexed independently of body and call sites.
     #[must_use]
@@ -328,8 +305,7 @@ impl FileCheckResult {
             return vec![];
         };
         let origin = Origin::new(expression, span, OriginKind::Annotation);
-        let mut solver = crate::TypeResolver::new();
-        solver.set_interface_environment(self.declarations.interfaces.environment.clone());
+        let mut solver = self.declarations.interfaces.new_solver();
         for (subject, interface, mode) in bounds {
             let subject = subject.lower(&mut solver, &origin, &BTreeMap::new());
             let interface = interface.lower(&mut solver, &origin, &BTreeMap::new());
@@ -395,11 +371,7 @@ impl FileCheckResult {
         let DeclaredType::App(identity, _) = owner else {
             return false;
         };
-        self.declarations
-            .interfaces
-            .self_parameters
-            .contains_key(identity)
-            || self.declarations.interfaces.prelude.contains(identity)
+        self.declarations.interfaces.contains(identity)
     }
 
     fn has_full_interface_evidence(
@@ -442,7 +414,7 @@ impl FileCheckResult {
             &self.source.resolution,
             &self.source.expression_ids,
             &self.declarations.types.templates,
-            &self.declarations.interfaces.prelude,
+            self.declarations.interfaces.prelude(),
             identity,
             span,
         )
@@ -533,8 +505,8 @@ impl FileSource {
     }
 }
 impl FileDeclarations {
-    /// Freezes indexes transferred by their declaration owners.
-    pub(super) fn new(declarations: DeclarationOutput, interface: InterfaceOutput) -> Self {
+    /// `new` retains completed interface declarations alongside type and callable indexes.
+    pub(super) fn new(declarations: DeclarationOutput, interface: InterfaceDeclarations) -> Self {
         Self {
             types: TypeDeclarations {
                 templates: declarations.types,
@@ -545,17 +517,7 @@ impl FileDeclarations {
                 signatures: declarations.signatures,
                 members: declarations.members,
             },
-            interfaces: InterfaceDeclarations {
-                environment: interface.environment,
-                layouts: interface.layouts,
-                self_parameters: interface.self_parameters,
-                prelude: interface.prelude,
-            },
-            implementations: ImplementationDeclarations {
-                entries: interface.implementations,
-                sources: interface.sources,
-                members: interface.members,
-            },
+            interfaces: interface,
             binders: declarations.binders,
         }
     }

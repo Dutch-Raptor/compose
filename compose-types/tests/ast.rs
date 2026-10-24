@@ -331,6 +331,38 @@ fn evidence_retains_bound_slots_and_nested_implementation_requirements() {
 }
 
 #[test]
+fn body_checking_and_member_discovery_use_collected_interface_contracts() {
+    let world = TestWorld::new(
+        r"
+        interface Named { fn name(self) -> String; }
+        class Wrapper<T> { value: T }
+        impl<T> Named for Wrapper<T> where T: Display {
+            fn name(self) -> String { self.value.display() }
+        }
+        fn integer_name() -> String { Wrapper { value: 1 }.name() }
+        fn boolean_name() -> String { Wrapper { value: true }.name() }
+        let item = Wrapper { value: 1 };
+        let text = item.name();
+        ",
+    );
+    let report = world.check_file();
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+    let (span, receiver) = report
+        .expressions()
+        .bodies()
+        .values()
+        .flat_map(compose_types::TypingResult::expression_types)
+        .find_map(|(expression, ty)| {
+            let span = report.source().expression_ids().get_span(*expression)?;
+            let range = span.range()?;
+            (&world.source.text()[range] == "item").then_some((span, ty))
+        })
+        .expect("checked receiver");
+    let members = report.receiver_members(receiver, &[], span);
+    assert!(members.iter().any(|member| member.name == "name"));
+}
+
+#[test]
 fn callable_modes_and_dead_code_preserve_type_identity() {
     assert_valid(
         "let f: Fn(a?: Int, b?: Bool) -> Int = { b: Bool = true, a: Int = 1 => a }; let x = f(b: false);",

@@ -453,8 +453,15 @@ pub struct TypeResolver {
 
 impl Default for TypeResolver {
     fn default() -> Self {
+        Self::with_environment(std::sync::Arc::default())
+    }
+}
+
+impl TypeResolver {
+    /// `with_environment` creates an isolated session with interface contracts fixed for its lifetime.
+    pub(crate) fn with_environment(environment: std::sync::Arc<InterfaceEnvironment>) -> Self {
         Self {
-            interfaces: std::sync::Arc::default(),
+            interfaces: environment,
             evidence: EvidenceState::default(),
             instantiations: BTreeMap::new(),
             inference: InferenceState::new(),
@@ -467,16 +474,6 @@ impl Default for TypeResolver {
             external_errors: BTreeSet::new(),
             annotation_sites: Vec::new(),
         }
-    }
-}
-
-impl TypeResolver {
-    /// Installs an immutable declaration environment shared across body sessions.
-    pub(crate) fn set_interface_environment(
-        &mut self,
-        environment: std::sync::Arc<InterfaceEnvironment>,
-    ) {
-        self.interfaces = environment;
     }
 
     /// Records the concrete binder substitutions chosen for one callable use.
@@ -498,7 +495,7 @@ impl TypeResolver {
         self.inference.take_committed_bindings()
     }
 
-    /// Create an empty body session for manually submitted typing operations.
+    /// `new` creates an empty body session without interface declarations.
     #[must_use]
     pub fn new() -> Self {
         Self::default()

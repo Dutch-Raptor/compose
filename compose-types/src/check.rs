@@ -23,7 +23,7 @@ use compose_syntax::ast::{
 use compose_syntax::{Span, SyntaxNode};
 use compose_typeinfo::{FieldId, FieldSlot, FunctionId, ImplementationId, TypeParameterId};
 use declarations::DeclarationState;
-use interfaces::InterfaceState;
+use interfaces::{InterfaceCollector, InterfaceDeclarations};
 use messages::DiagnosticState;
 use selections::ExpressionState;
 use std::collections::{BTreeMap, BTreeSet};
@@ -245,18 +245,6 @@ struct DeclarationOutput {
     class_layouts: Vec<ClassLayout>,
 }
 
-/// Interface indexes transferred together after collection completes.
-struct InterfaceOutput {
-    layouts: std::collections::HashMap<compose_typeinfo::TypeName, crate::InterfaceLayout>,
-    /// Frozen solver contracts shared with editor queries and body checking.
-    environment: std::sync::Arc<crate::solver::InterfaceEnvironment>,
-    prelude: std::collections::HashSet<compose_typeinfo::TypeName>,
-    self_parameters: std::collections::HashMap<compose_typeinfo::TypeName, TypeParameterId>,
-    implementations: Vec<compose_typeinfo::InterfaceImplementation<DeclaredType>>,
-    sources: BTreeMap<Span, ImplementationId>,
-    members: BTreeMap<(ImplementationId, String), FunctionId>,
-}
-
 struct ImplementationHeader {
     parameters: Vec<TypeParameterId>,
     bounds: Vec<crate::solver::DeclaredBound>,
@@ -338,48 +326,71 @@ fn substitute_declared_type(
     }
 }
 
-/// Shared immutable resolution and portable declarations, plus file-owned errors.
-/// Every body creates its own solver; no inference state is shared through this.
-pub(crate) struct Checker<'a> {
+/// `Checker` retains file state whose interface type determines the available operations.
+///
+/// Collection consumes `Checker<InterfaceCollector>` to produce the default
+/// `Checker<InterfaceDeclarations>` before any body solver can be created.
+/// Every body owns its inference state; only declaration contracts are shared.
+pub(crate) struct Checker<'a, Interfaces = InterfaceDeclarations> {
     /// Syntax identities and resolved names shared by later checking stages.
     pub(crate) source: CheckerSource<'a>,
     /// Portable declarations collected before checking executable bodies.
     pub(crate) declarations: DeclarationState,
-    /// Interface environment and evidence templates visible to body solvers.
-    pub(crate) interface: InterfaceState,
+    /// Interface contracts under collection or completed for body checking.
+    pub(crate) interface: Interfaces,
     /// Expression selections accumulated while checking bodies.
     pub(crate) expressions: ExpressionState,
     /// File-owned diagnostics and their recovery identities.
     pub(crate) diagnostics: DiagnosticState,
 }
 
-impl Checker<'_> {
-    /// Start source checking from resolved names and imported library declarations.
-    fn new<'a>(
+impl<'a> Checker<'a, InterfaceCollector> {
+    /// `new` starts declaration collection from resolved names and library contracts.
+    fn new(
         ids: &'a ExprIdTable,
         resolution: &'a ResolutionResult,
         library: &LibraryDeclarations,
         warnings: Vec<SourceDiagnostic>,
-    ) -> Checker<'a> {
-        Checker {
+    ) -> Self {
+        Self {
             source: CheckerSource { ids, resolution },
             declarations: DeclarationState::new(library),
-            interface: InterfaceState::new(library),
+            interface: InterfaceCollector::new(library),
             expressions: ExpressionState::default(),
             diagnostics: DiagnosticState::new(warnings),
         }
     }
 
-    /// Installs this file's interface environment into an isolated body solver.
-    pub(crate) fn configure_solver(&self, solver: &mut crate::TypeResolver) {
-        self.interface.configure(solver);
+    /// `finish_declarations` completes collection before declaration validation and body checking.
+    ///
+    /// Existing diagnostics and recovery types survive the transition; completion
+    /// makes contracts available and does not certify that declarations are valid.
+    fn finish_declarations(self) -> Checker<'a> {
+        Checker {
+            source: self.source,
+            declarations: self.declarations,
+            interface: self.interface.finish(),
+            expressions: self.expressions,
+            diagnostics: self.diagnostics,
+        }
     }
+}
 
+impl Checker<'_> {
+    /// `new_solver` creates an isolated solver with this file's completed interface declarations.
+    pub(crate) fn new_solver(&self) -> crate::TypeResolver {
+        self.interface.new_solver()
+    }
+}
+
+impl<Interfaces> Checker<'_, Interfaces> {
     /// Retains a complete frontend diagnostic and returns its recovery identity.
     pub(crate) fn add_diagnostic(&mut self, diagnostic: SourceDiagnostic) -> DiagnosticId {
         self.diagnostics.record(diagnostic)
     }
+}
 
+impl Checker<'_> {
     pub(crate) fn warn_existential(&mut self, ty: &DeclaredType, span: Span) {
         match ty {
             DeclaredType::App(identity, arguments) => {
@@ -440,11 +451,14 @@ impl Checker<'_> {
             self.source.resolution,
             self.source.ids,
             self.declarations.types(),
-            &self.interface.prelude(),
+            self.interface.prelude(),
             identity,
             span,
         )
     }
+}
+
+impl<Interfaces> Checker<'_, Interfaces> {
     pub(crate) fn check_member_access<K: SymbolKey>(&mut self, symbol: K, span: Span) {
         if self
             .declarations
@@ -497,6 +511,9 @@ impl Checker<'_> {
             );
         }
     }
+}
+
+impl Checker<'_, InterfaceCollector> {
     fn bounds(
         &mut self,
         bounds: Vec<compose_syntax::ast::Bound<'_>>,
@@ -727,6 +744,9 @@ impl Checker<'_> {
             self.diagnostics.fix(cause, fix.build());
         }
     }
+}
+
+impl<Interfaces> Checker<'_, Interfaces> {
     /// Look up the identity of an AST node already indexed for this file.
     pub(crate) fn id(&self, span: Span) -> ExprId {
         self.source
@@ -906,7 +926,9 @@ impl Checker<'_> {
             }
         }
     }
+}
 
+impl Checker<'_, InterfaceCollector> {
     /// Collect a function signature before checking its body or call sites.
     fn collect(&mut self, item: FnItem<'_>) {
         if item.try_body().is_none() {
@@ -1555,7 +1577,9 @@ impl Checker<'_> {
         }
         (parameters, receiver)
     }
+}
 
+impl Checker<'_> {
     /// Assemble the independently collected checker outputs into file analysis.
     ///
     /// Frontend, declaration, and body diagnostics are merged by identity;
@@ -1574,9 +1598,8 @@ impl Checker<'_> {
             .expressions
             .finish(&self.declarations, &self.interface, bodies);
         let declarations = self.declarations.finish();
-        let interface = self.interface.finish();
         FileAnalysis {
-            declarations: FileDeclarations::new(declarations, interface),
+            declarations: FileDeclarations::new(declarations, self.interface),
             expressions,
             diagnostics,
         }
@@ -1611,7 +1634,7 @@ impl<'a> SourceDeclarations<'a> {
     }
 
     /// Register declaration shapes in dependency order before any body is checked.
-    fn register(&self, checker: &mut Checker<'_>) {
+    fn register(&self, checker: &mut Checker<'_, InterfaceCollector>) {
         for interface in &self.interfaces {
             checker.declare_interface(*interface);
         }
@@ -1731,7 +1754,7 @@ impl CheckInput {
 /// causes are also associated with expression IDs so later body checking can
 /// suppress diagnostics that merely cascade from an earlier failure.
 fn register_frontend_diagnostics(
-    checker: &mut Checker<'_>,
+    checker: &mut Checker<'_, InterfaceCollector>,
     input: &CheckInput,
     ids: &ExprIdTable,
     resolution: &ResolutionResult,
@@ -1770,7 +1793,7 @@ fn register_frontend_diagnostics(
 }
 
 /// Reject project-only syntax when checking an isolated source file.
-fn reject_unlinked_items(node: &SyntaxNode, checker: &mut Checker<'_>) {
+fn reject_unlinked_items(node: &SyntaxNode, checker: &mut Checker<'_, InterfaceCollector>) {
     if matches!(
         node.kind(),
         compose_syntax::SyntaxKind::ModuleDecl | compose_syntax::SyntaxKind::UseDecl
@@ -1931,8 +1954,7 @@ fn validate_declarations(
 
     let mut diagnostics = Vec::new();
     for (span, types, bounds, existential_uses) in declaration_sets {
-        let mut solver = crate::TypeResolver::new();
-        checker.configure_solver(&mut solver);
+        let mut solver = checker.new_solver();
         let origin = checker.origin(span, OriginKind::Annotation);
         for (subject, interface, mode) in &bounds {
             let subject = subject.lower(&mut solver, &origin, &BTreeMap::new());
@@ -2027,7 +2049,7 @@ fn check_sources(
 
     let declarations = SourceDeclarations::collect(sources);
     declarations.register(&mut checker);
-    checker.interface.freeze();
+    let mut checker = checker.finish_declarations();
     validate_reserved_implementations(&mut checker, &declarations, source.root_node().span());
 
     if let Some(graph) = graph {

@@ -40,7 +40,7 @@ impl ExpressionState {
     pub(super) fn finish(
         self,
         declarations: &super::DeclarationState,
-        interfaces: &super::InterfaceState,
+        interfaces: &super::InterfaceDeclarations,
         bodies: BTreeMap<ExprId, crate::TypingResult>,
     ) -> super::FileExpressions {
         let mut interface_dispatch: BTreeMap<_, _> = self

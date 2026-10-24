@@ -50,7 +50,7 @@ pub(super) enum ObligationUse {
     Conversion,
 }
 
-/// Read-mostly declarations used to validate and construct interface evidence.
+/// `InterfaceEnvironment` supplies immutable declarations for interface evidence solving.
 #[derive(Default)]
 pub(crate) struct InterfaceEnvironment {
     /// Per-interface requirements instantiated when an application is lowered.
@@ -73,7 +73,8 @@ pub(super) struct EvidenceState {
 }
 
 impl InterfaceEnvironment {
-    /// Freezes the validated interface identities, templates, and application requirements.
+    /// `new` retains interface identities, templates, and application requirements.
+    /// The supplied implementations must already be coherent.
     pub(crate) const fn new(
         declarations: HashSet<TypeName>,
         implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,

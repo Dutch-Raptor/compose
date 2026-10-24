@@ -48,10 +48,9 @@ struct Body<'a, 'b> {
 }
 
 impl<'a, 'b> Body<'a, 'b> {
-    /// `new` creates an isolated body with the file's declaration and evidence environment.
+    /// `new` creates an isolated body using the file's completed interface declarations.
     fn new(file: &'a mut Checker<'b>) -> Self {
-        let mut solver = TypeResolver::new();
-        file.configure_solver(&mut solver);
+        let solver = file.new_solver();
         Self {
             file,
             solver,

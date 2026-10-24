@@ -92,6 +92,12 @@ Compose's determination of types inside one function using its declared paramete
 and return types and the requirements of its body; checking other function bodies
 is not a prerequisite.
 
+**Interface declarations**:
+The collected interface contracts, dispatch layouts, and coherent implementation
+templates available to checking and member discovery. Completed collection may
+retain unavailable annotation parts and does not imply error-free declarations.
+_Avoid_: Frozen interfaces, validated interfaces
+
 **Return expectation**:
 The type required of a returned expression by a Compose function's declaration.
 It participates at the return site, under the same precedence as other requirements.
