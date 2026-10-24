@@ -3,19 +3,127 @@
 //! Blocks settle newly actionable member accesses after each statement. Return
 //! and loop checks use the current callable's context, including dead syntax.
 
-use super::{
-    AssignOp, Body, CallArgumentSlot, CodeBlock, Completion, Condition, Conditional,
-    ConditionalBranchSlot, Expr, Origin, OriginKind, Pattern, SourceDiagnostic, Span, Statement,
-    SyntaxNode, Ty, code_statements, result_span,
+use super::{Body, result_span};
+use crate::{CallArgumentSlot, Completion, ConditionalBranchSlot, Origin, OriginKind, Ty};
+use compose_library::SourceDiagnostic;
+use compose_syntax::ast::{
+    AssignOp, AstNode, CodeBlock, Condition, Conditional, Expr, Pattern, Statement, code_statements,
 };
-use compose_syntax::ast::AstNode;
+use compose_syntax::{Span, SyntaxNode};
+
+/// `FlowContext` supplies return and loop expectations for the current callable.
+///
+/// Entering a callable starts reachable code with no enclosing loop destinations.
+/// The enclosing context is restored by the scoped checking operation.
+pub(super) struct FlowContext {
+    result: ResultExpectation,
+    /// Whether the current syntax lacks a normal predecessor.
+    unreachable: bool,
+    /// Number of enclosing loops in the current callable.
+    loop_depth: usize,
+}
+
+/// `ResultExpectation` distinguishes module code, fixed results, and inferred lambda results.
+enum ResultExpectation {
+    /// Executable module code has no return destination.
+    Module,
+    Fixed {
+        /// Result required by a declaration or contextual callable type.
+        ty: Ty,
+        /// Written result annotation, when one exists, retained for diagnostics.
+        requirement: Option<crate::TypeRequirement>,
+    },
+    /// Lambda result remains open to reachable return and tail constraints.
+    Inferred(Ty),
+}
+
+impl FlowContext {
+    /// `module` creates reachable top-level code without a return destination.
+    pub(super) const fn module() -> Self {
+        Self {
+            result: ResultExpectation::Module,
+            unreachable: false,
+            loop_depth: 0,
+        }
+    }
+
+    /// `callable` creates a return destination with fresh reachability and loop context.
+    ///
+    /// Inferred results do not accept information from unreachable returns.
+    ///
+    /// # Panics
+    /// Panics if an inferred result is supplied with a written requirement.
+    pub(super) fn callable(
+        ty: Ty,
+        inferred: bool,
+        requirement: Option<crate::TypeRequirement>,
+    ) -> Self {
+        Self {
+            result: if inferred {
+                assert!(
+                    requirement.is_none(),
+                    "an inferred result has no declaration requirement"
+                );
+                ResultExpectation::Inferred(ty)
+            } else {
+                ResultExpectation::Fixed { ty, requirement }
+            },
+            unreachable: false,
+            loop_depth: 0,
+        }
+    }
+
+    /// `result` returns the current callable's result, if returns are permitted.
+    const fn result(&self) -> Option<&Ty> {
+        match &self.result {
+            ResultExpectation::Module => None,
+            ResultExpectation::Fixed { ty, .. } | ResultExpectation::Inferred(ty) => Some(ty),
+        }
+    }
+
+    /// `checks_return` reports whether this source position may constrain the result.
+    const fn checks_return(&self) -> bool {
+        !(self.unreachable && matches!(self.result, ResultExpectation::Inferred(_)))
+    }
+
+    /// `requirement` returns the written return type used to explain result constraints.
+    const fn requirement(&self) -> Option<&crate::TypeRequirement> {
+        match &self.result {
+            ResultExpectation::Fixed { requirement, .. } => requirement.as_ref(),
+            _ => None,
+        }
+    }
+}
 
 impl Body<'_, '_> {
-    /// Check statements in source order, preserving typeable tails after an exit.
+    /// `with_callable` checks a nested callable and restores the enclosing flow on return.
+    ///
+    /// The nested check shares this body's solver, locals, and member requests.
+    /// Return requirements, reachability, and loop destinations are scoped to it.
+    pub(super) fn with_callable<T>(
+        &mut self,
+        result: Ty,
+        inferred: bool,
+        check: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let enclosing = std::mem::replace(
+            &mut self.context,
+            FlowContext::callable(result, inferred, None),
+        );
+        let value = check(self);
+        self.context = enclosing;
+        value
+    }
+
+    /// `block` checks statements in source order without a contextual tail type.
     pub(super) fn block(&mut self, node: &SyntaxNode) -> Completion {
         self.block_with_expected(node, None)
     }
 
+    /// `block_with_expected` checks statements and supplies context to a reachable tail.
+    /// Each statement settles newly actionable member accesses before the next
+    /// `statement` is checked. Dead syntax is checked without restoring normal completion.
+    /// The enclosing reachability state is restored when the block returns.
     pub(super) fn block_with_expected(
         &mut self,
         node: &SyntaxNode,
@@ -61,7 +169,8 @@ impl Body<'_, '_> {
         result
     }
 
-    pub(super) fn statement_with_expected(
+    /// `statement_with_expected` supplies a tail expectation only to expression statements.
+    fn statement_with_expected(
         &mut self,
         statement: Statement<'_>,
         expected: Option<&Ty>,
@@ -72,15 +181,14 @@ impl Body<'_, '_> {
         }
     }
 
-    /// Retain the return expression and declared result as diagnostic context.
+    /// `return_origin` retains the returned expression and any written result requirement.
+    /// Returning a named local also retains its identity for inference explanations.
     pub(super) fn return_origin(&self, expression: Option<Expr<'_>>, fallback: Span) -> Origin {
         let mut origin = self.file.origin(
             expression.map_or(fallback, |expr| expr.span()),
             OriginKind::Return,
         );
-        origin
-            .requirement
-            .clone_from(&self.context.result_requirement);
+        origin.requirement = self.context.requirement().cloned();
         if let Some(Expr::Ident(name)) = expression
             && let Some(symbol) = self.file.symbol(name.span())
         {
@@ -89,8 +197,10 @@ impl Body<'_, '_> {
         origin
     }
 
-    /// Lower a statement while tracking return, break, and continue completion.
-    pub(super) fn statement(&mut self, statement: Statement<'_>) -> Completion {
+    /// `statement` checks binding, assignment, expression, and control-transfer syntax.
+    /// Return and loop destinations come from the current callable context;
+    /// unsupported statements retain recovery information.
+    fn statement(&mut self, statement: Statement<'_>) -> Completion {
         match statement {
             Statement::Expr(expr) => self.expr(expr),
             Statement::Let(binding) => self.let_binding(binding),
@@ -131,20 +241,20 @@ impl Body<'_, '_> {
                 }
             }
             Statement::Return(ret) => {
-                let expected = if self.context.unreachable && self.context.inferred_result {
-                    None
+                let expected = if self.context.checks_return() {
+                    self.context.result().cloned()
                 } else {
-                    self.context.result.clone()
+                    None
                 };
                 let value = ret.value().map_or(Completion::Value(Ty::Unit), |expr| {
                     self.expr_expected(expr, expected.as_ref())
                 });
-                if self.context.unreachable && self.context.inferred_result {
+                if !self.context.checks_return() {
                     // Still check the operand, but dead returns do not infer the result.
-                } else if let Some(expected) = &self.context.result {
+                } else if let Some(expected) = self.context.result().cloned() {
                     if let Some(actual) = value.type_for_check() {
                         self.solver.compatible(
-                            expected,
+                            &expected,
                             actual,
                             self.return_origin(ret.value(), ret.span()),
                         );
@@ -180,8 +290,9 @@ impl Body<'_, '_> {
         }
     }
 
-    /// Check a branch's syntactic result type and whether it completes normally.
-    pub(super) fn branch(
+    /// `branch` checks a branch and constrains its normally completing value.
+    /// Only a reachable branch can establish or contribute to the joined type.
+    fn branch(
         &mut self,
         block: CodeBlock<'_>,
         origin: crate::Origin,
@@ -201,11 +312,14 @@ impl Body<'_, '_> {
         reachable && value.completes_normally()
     }
 
-    /// Unify completing branches while retaining exits from each branch.
+    /// `conditional` checks a conditional without a contextual result type.
     pub(super) fn conditional(&mut self, cond: Conditional<'_>) -> Completion {
         self.conditional_expected(cond, None)
     }
 
+    /// `conditional_expected` joins reachable, normally completing branches.
+    /// A missing else fixes the result to `Unit`. Context is supplied to branch
+    /// bodies only when an explicit else permits a non-`Unit` result.
     pub(super) fn conditional_expected(
         &mut self,
         cond: Conditional<'_>,
@@ -272,8 +386,8 @@ impl Body<'_, '_> {
         }
     }
 
-    /// Require Bool and report whether the condition can complete normally.
-    pub(super) fn condition(&mut self, condition: Condition<'_>) -> bool {
+    /// `condition` checks an expression and requires Bool when it completes normally.
+    fn condition(&mut self, condition: Condition<'_>) -> bool {
         let value = self.expr(condition.expr());
         if value.completes_normally()
             && let Some(actual) = value.type_for_check()
@@ -288,7 +402,7 @@ impl Body<'_, '_> {
         value.completes_normally()
     }
 
-    /// Check a boolean condition and body; normal completion produces Unit.
+    /// `while_loop` checks its condition and loop body and produces `Unit` on fallthrough.
     pub(super) fn while_loop(&mut self, node: compose_syntax::ast::WhileLoop<'_>) -> Completion {
         let completes = self.condition(node.condition());
         self.loop_body(node.body());
@@ -300,7 +414,9 @@ impl Body<'_, '_> {
         }
     }
 
-    /// Bind one Vec element per iteration; normal completion produces Unit.
+    /// `for_loop` checks a vector iterable and binds its element type for the body.
+    /// An unresolved iterable can acquire vector structure from this requirement;
+    /// unsupported binding forms and iterables retain diagnostics.
     pub(super) fn for_loop(&mut self, node: compose_syntax::ast::ForLoop<'_>) -> Completion {
         let iterable = self.expr(node.iterable());
         let completes = iterable.completes_normally();
@@ -366,7 +482,8 @@ impl Body<'_, '_> {
         }
     }
 
-    pub(super) fn loop_body(&mut self, body: CodeBlock<'_>) {
+    /// `loop_body` checks a block with a loop destination scoped to that block.
+    fn loop_body(&mut self, body: CodeBlock<'_>) {
         self.context.loop_depth += 1;
         self.block(body.to_untyped());
         self.context.loop_depth -= 1;

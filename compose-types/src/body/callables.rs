@@ -3,14 +3,17 @@
 //! Declared functions use isolated body solvers. Lambdas share enclosing
 //! inference while replacing return and loop context for their bodies.
 
-use super::{
-    BTreeMap, Binding, Body, Completion, EnclosingBodyContext, FnItem, FunctionId, Lambda, Origin,
-    OriginKind, ParamKind, Ty, TypeRequirement, result_expression,
-};
+use super::{Body, result_expression};
 use crate::declared::LowerDeclared;
-use compose_syntax::ast::AstNode;
+use crate::{Completion, Origin, OriginKind, Ty, TypeRequirement};
+use compose_syntax::ast::{AstNode, FnItem, Lambda, ParamKind};
+use compose_typeinfo::FunctionId;
+use std::collections::BTreeMap;
 
 impl Body<'_, '_> {
+    /// `lambda` checks captures, parameters, and the body in the enclosing inference session.
+    /// A supplied callable expectation constrains parameters before body checking;
+    /// later uses may resolve holes and pending member accesses left by the body.
     pub(super) fn lambda(&mut self, lambda: Lambda<'_>, expected: Option<&Ty>) -> Completion {
         let owner = self.file.origin(lambda.span(), OriginKind::Definition);
         self.bind_lambda_captures(lambda);
@@ -31,7 +34,9 @@ impl Body<'_, '_> {
         Completion::Value(function)
     }
 
-    pub(super) fn bind_lambda_captures(&mut self, lambda: Lambda<'_>) {
+    /// `bind_lambda_captures` registers resolved free bindings as read-only snapshots.
+    /// Unavailable source bindings produce a capture diagnostic without inventing a value.
+    fn bind_lambda_captures(&mut self, lambda: Lambda<'_>) {
         let captures = self
             .file
             .source
@@ -49,28 +54,19 @@ impl Body<'_, '_> {
             else {
                 continue;
             };
-            let Some(source_binding) = self.bindings.get(&source).cloned() else {
+            if !self.bindings.capture(&mut self.solver, capture, source) {
                 self.file.error(
                     lambda.span(),
                     "captured value is unavailable in the enclosing body",
                 );
-                continue;
-            };
-            if let Some(ty) = source_binding.value.type_for_check() {
-                self.solver.bind_symbol(capture, ty.clone());
             }
-            self.bindings.insert(
-                capture,
-                Binding {
-                    value: source_binding.value,
-                    mutable: false,
-                    immutable_local: None,
-                },
-            );
         }
     }
 
-    pub(super) fn lambda_parameters(
+    /// `lambda_parameters` lowers annotated parameters and allocates missing types.
+    /// All fresh holes belong to the lambda's definition. Invalid parameter forms
+    /// produce recovery types while retaining supported parameter modes.
+    fn lambda_parameters(
         &mut self,
         lambda: Lambda<'_>,
         owner: &Origin,
@@ -82,7 +78,7 @@ impl Body<'_, '_> {
             } else if param.name().is_none() {
                 self.error(param.span(), "only simple lambda parameters are supported")
             } else if let Some(annotation) = param.type_annotation() {
-                let (ty, declared) = self.local_annotation(annotation, owner);
+                let (ty, declared) = self.local_annotation(annotation, owner).into_parts();
                 if let Some(declared) = declared {
                     self.solver.declared(
                         ty,
@@ -118,7 +114,8 @@ impl Body<'_, '_> {
         parameters
     }
 
-    pub(super) fn check_lambda_defaults(
+    /// `check_lambda_defaults` checks defaults before registering parameter names.
+    fn check_lambda_defaults(
         &mut self,
         lambda: Lambda<'_>,
         parameters: &[compose_typeinfo::FunctionParameter<Ty>],
@@ -139,7 +136,9 @@ impl Body<'_, '_> {
         }
     }
 
-    pub(super) fn bind_lambda_parameters(
+    /// `bind_lambda_parameters` registers parameter values with their authored mutability.
+    /// A variadic parameter's local binding is a vector of its element type.
+    fn bind_lambda_parameters(
         &mut self,
         lambda: Lambda<'_>,
         parameters: &[compose_typeinfo::FunctionParameter<Ty>],
@@ -159,53 +158,35 @@ impl Body<'_, '_> {
         }
     }
 
-    pub(super) fn check_lambda_body(
+    /// `check_lambda_body` checks returns and the tail against the lambda result.
+    /// The enclosing return and loop context is restored on normal return.
+    /// A body without normal completion establishes `Never` for an unresolved result.
+    fn check_lambda_body(
         &mut self,
         lambda: Lambda<'_>,
         result: &Ty,
         owner: &Origin,
         inferred_result: bool,
     ) {
-        let enclosing = self.enter_nested_body(result.clone(), inferred_result);
-        let completion = self.block_with_expected(lambda.to_untyped(), Some(result));
-        if completion.completes_normally()
-            && let Some(actual) = completion.type_for_check()
-        {
-            self.solver.compatible(
-                result,
-                actual,
-                self.return_origin(result_expression(lambda.to_untyped()), lambda.span()),
-            );
-        }
-        if !completion.completes_normally() && matches!(self.solver.head(result), Ty::Var(_)) {
-            self.solver.equal(result, &Ty::Never, owner.clone());
-        }
-        self.restore_enclosing_body(enclosing);
+        self.with_callable(result.clone(), inferred_result, |body| {
+            let completion = body.block_with_expected(lambda.to_untyped(), Some(result));
+            if completion.completes_normally()
+                && let Some(actual) = completion.type_for_check()
+            {
+                body.solver.compatible(
+                    result,
+                    actual,
+                    body.return_origin(result_expression(lambda.to_untyped()), lambda.span()),
+                );
+            }
+            if !completion.completes_normally() && matches!(body.solver.head(result), Ty::Var(_)) {
+                body.solver.equal(result, &Ty::Never, owner.clone());
+            }
+        });
     }
 
-    /// Enters a nested callable body and returns its enclosing context.
-    pub(super) const fn enter_nested_body(
-        &mut self,
-        result: Ty,
-        inferred_result: bool,
-    ) -> EnclosingBodyContext {
-        std::mem::replace(
-            &mut self.context,
-            EnclosingBodyContext {
-                result: Some(result),
-                inferred_result,
-                unreachable: false,
-                result_requirement: None,
-                loop_depth: 0,
-            },
-        )
-    }
-
-    /// Restores the control-flow and result context after a nested callable body.
-    pub(super) fn restore_enclosing_body(&mut self, enclosing: EnclosingBodyContext) {
-        self.context = enclosing;
-    }
-
+    /// `configure_function` installs rigid binders, `Self`, bounds, and a fixed result.
+    /// The signature must be the collected declaration for the resolved function.
     pub(super) fn configure_function(
         &mut self,
         symbol: FunctionId,
@@ -219,15 +200,20 @@ impl Body<'_, '_> {
         let result = signature
             .result
             .lower(&mut self.solver, origin, &BTreeMap::new());
-        self.context.result = Some(result.clone());
-        self.context.result_requirement = item.return_type().map(|annotation| TypeRequirement {
-            span: annotation.annotation_span(),
-            ty: signature.result.clone(),
-        });
+        self.context = super::flow::FlowContext::callable(
+            result.clone(),
+            false,
+            item.return_type().map(|annotation| TypeRequirement {
+                span: annotation.annotation_span(),
+                ty: signature.result.clone(),
+            }),
+        );
         result
     }
 
-    pub(super) fn assume_function_bounds(
+    /// `assume_function_bounds` supplies declared evidence while checking a definition.
+    /// An interface default method receives concrete evidence for its own `Self` bound.
+    fn assume_function_bounds(
         &mut self,
         symbol: FunctionId,
         signature: &crate::DeclaredSignature,
@@ -250,6 +236,7 @@ impl Body<'_, '_> {
         }
     }
 
+    /// `check_parameter_defaults` checks defaults before introducing function parameters.
     pub(super) fn check_parameter_defaults(
         &mut self,
         item: FnItem<'_>,
@@ -275,6 +262,9 @@ impl Body<'_, '_> {
         }
     }
 
+    /// `bind_function_parameters` registers declared types with annotation evidence.
+    /// Parameter mutability controls only rebinding inside this function;
+    /// variadic parameters bind vectors rather than individual element values.
     pub(super) fn bind_function_parameters(
         &mut self,
         item: FnItem<'_>,

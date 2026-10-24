@@ -3,20 +3,21 @@
 //! Expected types guide contextual forms, including lambdas, branches, and
 //! vectors. Recorded results retain partial types after recoverable errors.
 
-use super::{
-    BTreeMap, BTreeSet, BinOp, Binary, Body, CallArgumentSlot, Completion, Expr,
-    MemberObligationKind, OriginKind, Ty, UnOp, Unary,
-};
-use crate::declared::InstantiateDeclaration;
-use crate::declared::LowerDeclared;
-use compose_syntax::ast::AstNode;
+use super::Body;
+use crate::declared::{InstantiateDeclaration, LowerDeclared};
+use crate::{CallArgumentSlot, Completion, OriginKind, Ty};
+use compose_syntax::ast::{AstNode, BinOp, Binary, Expr, UnOp, Unary};
+use std::collections::{BTreeMap, BTreeSet};
 
 impl Body<'_, '_> {
-    /// Check an expression and record its completion under its syntax identity.
+    /// `expr` checks and records an expression without an expected type.
     pub(super) fn expr(&mut self, expr: Expr<'_>) -> Completion {
         self.expr_expected(expr, None)
     }
 
+    /// `expr_expected` checks an expression using contextual information where supported.
+    /// It records type and completion, then retains any existential conversion.
+    /// Unreachable operands keep available checking types without normal completion.
     pub(super) fn expr_expected(&mut self, expr: Expr<'_>, expected: Option<&Ty>) -> Completion {
         if let Some(capability) = self.place_capability(expr) {
             self.place_capabilities
@@ -56,12 +57,15 @@ impl Body<'_, '_> {
         value
     }
 
-    /// Unify completing elements under the library's Vec identity.
-    pub(super) fn vector_literal(&mut self, literal: compose_syntax::ast::Array<'_>) -> Completion {
+    /// `vector_literal` checks vector elements without a contextual element type.
+    fn vector_literal(&mut self, literal: compose_syntax::ast::Array<'_>) -> Completion {
         self.vector_literal_expected(literal, None)
     }
 
-    pub(super) fn vector_literal_expected(
+    /// `vector_literal_expected` checks elements against one shared element type.
+    /// A matching contextual vector supplies that type; otherwise a fresh hole is
+    /// introduced. Element errors retain independent usable type information.
+    fn vector_literal_expected(
         &mut self,
         literal: compose_syntax::ast::Array<'_>,
         expected: Option<&Ty>,
@@ -113,10 +117,10 @@ impl Body<'_, '_> {
         }
     }
 
-    pub(super) fn class_literal(
-        &mut self,
-        literal: compose_syntax::ast::ClassLiteral<'_>,
-    ) -> Completion {
+    /// `class_literal` instantiates a nominal class and checks supplied fields.
+    /// Duplicate, absent, and unknown fields retain source diagnostics; supported
+    /// fields continue checking against the same generic substitutions.
+    fn class_literal(&mut self, literal: compose_syntax::ast::ClassLiteral<'_>) -> Completion {
         let Some(symbol) = self.file.symbol(literal.target().span()) else {
             return Completion::Value(self.error(literal.target().span(), "unresolved class"));
         };
@@ -185,21 +189,17 @@ impl Body<'_, '_> {
         }
     }
 
-    pub(super) fn class_field(
-        &mut self,
-        access: compose_syntax::ast::FieldAccess<'_>,
-    ) -> Completion {
+    /// `class_field` requests a field type while preserving receiver completion.
+    fn class_field(&mut self, access: compose_syntax::ast::FieldAccess<'_>) -> Completion {
         let receiver = self.expr(access.target());
         let Some(receiver_ty) = receiver.type_for_check().cloned() else {
             return Completion::NoNormalValue;
         };
-        let ty = self.defer_member(
+        let ty = self.members.field(
+            &mut self.solver,
             receiver_ty,
-            access.target().span(),
-            access.field().span(),
-            access.field().as_str().to_owned(),
-            access.span(),
-            MemberObligationKind::Field,
+            access,
+            self.file.origin(access.span(), OriginKind::Definition),
         );
         if receiver.completes_normally() {
             Completion::Value(ty)
@@ -208,8 +208,9 @@ impl Body<'_, '_> {
         }
     }
 
-    /// Lower supported expression forms into body-local constraints.
-    pub(super) fn expr_inner(&mut self, expr: Expr<'_>) -> Completion {
+    /// `expr_inner` lowers expression forms without contextual syntax handling.
+    /// Unsupported forms and unresolved values retain diagnostic-backed recovery types.
+    fn expr_inner(&mut self, expr: Expr<'_>) -> Completion {
         let span = expr.span();
         let origin = self.file.origin(span, OriginKind::Definition);
         let ty = match expr {
@@ -231,8 +232,8 @@ impl Body<'_, '_> {
                 if let Some(cause) = self.file.diagnostics.root(self.file.id(span)) {
                     self.solver.import_error(*cause, origin)
                 } else if let Some(symbol) = self.file.symbol(name.span()) {
-                    if let Some(binding) = self.bindings.get(&symbol) {
-                        return binding.value.clone();
+                    if let Some(binding) = self.bindings.value(symbol) {
+                        return binding.clone();
                     } else if let Some(signature) = self
                         .file
                         .function(name.span())
@@ -253,7 +254,8 @@ impl Body<'_, '_> {
         Completion::Value(ty)
     }
 
-    pub(super) fn unary_expression(&mut self, unary: Unary<'_>) -> Completion {
+    /// `unary_expression` checks the operand against the operator's required type.
+    fn unary_expression(&mut self, unary: Unary<'_>) -> Completion {
         let value = self.expr(unary.expr());
         let expected = match unary.op() {
             UnOp::Plus | UnOp::Minus => Ty::Int,
@@ -279,7 +281,10 @@ impl Body<'_, '_> {
         }
     }
 
-    pub(super) fn binary_expression(&mut self, binary: Binary<'_>) -> Completion {
+    /// `binary_expression` checks supported operators and their normal completion.
+    /// Equality requests directional interface evidence. Arithmetic and boolean
+    /// operators constrain operands to their respective fixed types.
+    fn binary_expression(&mut self, binary: Binary<'_>) -> Completion {
         let lhs = self.expr(binary.lhs());
         let rhs = self.expr(binary.rhs());
         if matches!(binary.op(), BinOp::Eq | BinOp::Neq) {

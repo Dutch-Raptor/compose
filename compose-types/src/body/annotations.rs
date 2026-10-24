@@ -3,12 +3,35 @@
 //! Local placeholders allocate holes in the supplied body session; complete
 //! annotations also retain portable types for declaration evidence.
 
-use super::{AstType, BTreeMap, Body, Origin, OriginKind, Ty, TypeForm};
+use super::Body;
 use crate::declared::LowerDeclared;
+use crate::{Origin, OriginKind, Ty};
 use compose_syntax::ast::AstNode;
+use compose_syntax::ast::ty::{Type as AstType, TypeForm};
+use std::collections::BTreeMap;
+
+/// `LocalAnnotation` retains a body type and its complete written declaration, when available.
+///
+/// A placeholder-containing annotation has no portable declaration. Its holes
+/// belong to the supplied definition origin and remain open to later constraints.
+pub(super) struct LocalAnnotation {
+    ty: Ty,
+    declaration: Option<crate::DeclaredType>,
+}
+
+impl LocalAnnotation {
+    /// `into_parts` returns the working type and any corresponding portable declaration.
+    ///
+    /// The portable declaration records syntax without inference placeholders;
+    /// it may still contain diagnostic recovery information.
+    pub(super) fn into_parts(self) -> (Ty, Option<crate::DeclaredType>) {
+        (self.ty, self.declaration)
+    }
+}
 
 impl Body<'_, '_> {
-    pub(super) fn annotation_contains_infer(annotation: AstType<'_>) -> bool {
+    /// `annotation_contains_infer` reports whether any nested annotation uses a placeholder.
+    fn annotation_contains_infer(annotation: AstType<'_>) -> bool {
         match annotation.form() {
             TypeForm::Infer => true,
             TypeForm::Function { parameters, result } => {
@@ -23,7 +46,10 @@ impl Body<'_, '_> {
         }
     }
 
-    pub(super) fn lower_local_annotation(&mut self, annotation: AstType<'_>, owner: &Origin) -> Ty {
+    /// `lower_local_annotation` lowers partial syntax into this body's inference session.
+    /// Placeholder holes retain the supplied definition owner. Invalid names and
+    /// shapes produce recovery types with their originating diagnostics.
+    fn lower_local_annotation(&mut self, annotation: AstType<'_>, owner: &Origin) -> Ty {
         match annotation.form() {
             TypeForm::Infer => self.solver.fresh(owner.clone()),
             TypeForm::Unit => Ty::Unit,
@@ -106,20 +132,29 @@ impl Body<'_, '_> {
         }
     }
 
+    /// `local_annotation` lowers a local type while retaining complete written syntax.
+    /// Annotations containing placeholders return body-owned holes without a
+    /// portable declaration. Complete syntax retains a declaration for evidence.
     pub(super) fn local_annotation(
         &mut self,
         annotation: AstType<'_>,
         owner: &Origin,
-    ) -> (Ty, Option<crate::DeclaredType>) {
+    ) -> LocalAnnotation {
         if Self::annotation_contains_infer(annotation) {
-            (self.lower_local_annotation(annotation, owner), None)
+            LocalAnnotation {
+                ty: self.lower_local_annotation(annotation, owner),
+                declaration: None,
+            }
         } else {
             let declared =
                 self.file
                     .annotation_with_self(annotation, &self.generics, self.self_type.as_ref());
             self.file.warn_existential(&declared, annotation.span());
             let lowered = declared.lower(&mut self.solver, owner, &BTreeMap::new());
-            (lowered, Some(declared))
+            LocalAnnotation {
+                ty: lowered,
+                declaration: Some(declared),
+            }
         }
     }
 }

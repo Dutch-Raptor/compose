@@ -427,6 +427,107 @@ fn captured_bindings_cannot_be_reassigned() {
 }
 
 #[test]
+fn deferred_member_cascades_cross_higher_order_calls_and_captures() {
+    let text = r#"
+        class Document { text: String }
+        class Envelope { document: Document }
+        impl Envelope {
+            fn open(self) -> Document { self.document }
+        }
+        impl Document {
+            fn contents(self) -> String { self.text }
+        }
+        let measure = { envelope => envelope.open().contents().len() };
+        let apply = { operation, input => operation(input) };
+        let lengths = Vec::new();
+        let append = { value => lengths.push(value) };
+        append(apply(measure, Envelope { document: Document { text: "hello" } }));
+    "#;
+    let report = check(text);
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+    let envelope = expression_type(
+        &report,
+        text,
+        r#"Envelope { document: Document { text: "hello" } }"#,
+    );
+    let measure = Type::function(vec![envelope.clone()], Type::Int);
+    assert_eq!(expression_type(&report, text, "measure"), measure);
+    assert_eq!(
+        expression_type(&report, text, "apply"),
+        Type::function(vec![measure, envelope], Type::Int),
+    );
+    assert_eq!(
+        expression_type(&report, text, "append"),
+        Type::function(vec![Type::Int], Type::Unit),
+    );
+    assert_eq!(
+        expression_type(&report, text, "envelope.open().contents().len()"),
+        Type::Int,
+    );
+    let captures: Vec<_> = report
+        .expressions()
+        .bodies()
+        .values()
+        .flat_map(|body| body.captures().values())
+        .flatten()
+        .collect();
+    assert_eq!(captures.len(), 1);
+    assert_eq!(captures[0].ty, vector_type(Type::Int));
+}
+
+#[test]
+fn deferred_members_follow_receiver_aliases_through_later_lambdas() {
+    let text = r#"
+        let length = { value => value.len() };
+        let relay = { operation, input => operation(input) };
+        let forward = { argument => relay(length, argument) };
+        let result = forward("hello");
+    "#;
+    let report = check(text);
+    assert!(report.is_valid(), "{:?}", report.source_diagnostics());
+    assert_eq!(expression_type(&report, text, "value.len()"), Type::Int,);
+    assert_eq!(
+        expression_type(&report, text, "forward"),
+        Type::function(vec![Type::Str], Type::Int),
+    );
+}
+
+#[test]
+fn deferred_member_checks_ignore_rejected_parameter_bindings() {
+    // The rejected callable match reaches the parameter before its result conflicts.
+    // Its temporary String binding must not resolve the pending len access.
+    let text = r#"
+        fn reject(operation: Fn(String) -> Bool) {}
+        let length = { value => value.len(); 1 };
+        reject(length);
+        let result = length([true]);
+    "#;
+    let report = check(text);
+    let errors = report.source_diagnostics();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(
+        expression_type(&report, text, "length"),
+        Type::function(vec![vector_type(Type::Bool)], Type::Int),
+    );
+    assert_eq!(expression_type(&report, text, "value.len()"), Type::Int);
+}
+
+#[test]
+fn unresolved_member_chains_request_annotations_without_lookup_errors() {
+    let report = check("let inspect = { value => value.open().contents().len() };");
+    let errors = report.source_diagnostics();
+    // Intermediate call results retain their own annotation origins, in addition
+    // to the lambda's parameter and final result.
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|error| error.message.contains("cannot infer")),
+        "{errors:?}",
+    );
+}
+
+#[test]
 fn lambdas_are_monomorphic_and_must_resolve_concretely() {
     assert_valid("let identity = { value => value }; let one: Int = identity(1);");
 

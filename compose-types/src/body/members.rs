@@ -1,76 +1,213 @@
-//! Member checking selects declarations and resolves deferred receiver types.
+//! Member checking returns provisional field and bound-method types.
 //!
-//! Requests return provisional types immediately. Settlement resolves available
-//! receivers and continues through accesses enabled by newly learned types.
-//! Lambdas share their enclosing body's pending requests and solver.
+//! Requests and settlement must use the same body solver. Call `settle` after
+//! constraints may have supplied receiver types; unresolved requests remain pending.
 
-use super::{
-    AssociatedOwner, BTreeMap, Body, CallArgumentSlot, Completion, Expr, FunctionId,
-    MemberObligation, MemberObligationId, MemberObligationKind, OriginKind, Span, Ty, TyVarId,
-    TypeParameterId, TypeResolver,
-};
-use crate::declared::InstantiateDeclaration;
-use crate::declared::LowerDeclared;
-use compose_syntax::ast::AstNode;
+use crate::check::Checker;
+use crate::declared::{InstantiateDeclaration, LowerDeclared};
+use crate::{CallArgumentSlot, Origin, OriginKind, Ty, TyVarId, TypeResolver};
+use compose_syntax::Span;
+use compose_syntax::ast::{AstNode, FieldAccess};
+use compose_typeinfo::{FunctionId, TypeParameterId};
+use compose_utils::id::ScopedIdStore;
+use std::collections::{BTreeMap, VecDeque};
 
-impl Body<'_, '_> {
-    pub(super) fn defer_member(
+compose_utils::define_scoped_id! {
+    /// `MemberObligationId` identifies an access within its owning member checker.
+    struct MemberObligationId;
+}
+
+/// `MemberKind` distinguishes a field's value from a method bound to its receiver.
+#[derive(Clone, Copy)]
+enum MemberKind {
+    Field,
+    Method,
+}
+
+/// `ObligationState` records whether an access can run, awaits a receiver, or is finished.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObligationState {
+    Ready,
+    Waiting(TyVarId),
+    Complete,
+}
+
+/// `MemberObligation` retains an access and its provisional result until resolution.
+struct MemberObligation {
+    /// Receiver type, which may acquire structure through later constraints.
+    receiver: Ty,
+    /// Provisional field value or bound callable shared with surrounding expressions.
+    output: Ty,
+    /// Receiver expression location used for receiver-parameter diagnostics.
+    target: Span,
+    /// Authored member name location used for selection and lookup errors.
+    member: Span,
+    /// Name to select after the receiver's type becomes available.
+    name: String,
+    /// Whole access location used for inferred member structure.
+    access: Span,
+    kind: MemberKind,
+    state: ObligationState,
+}
+
+/// `MemberChecking` retains unresolved accesses and resolves each available receiver.
+///
+/// Callers request a field or method and use its provisional type immediately.
+/// Settlement records selected declarations and constraints, including failures.
+/// All requests must belong to the solver and file supplied to settlement.
+pub(super) struct MemberChecking {
+    /// Accesses retained until their provisional types are no longer needed.
+    entries: ScopedIdStore<MemberObligationId, MemberObligation>,
+    /// Requests available for another resolution attempt.
+    ready: VecDeque<MemberObligationId>,
+    /// Requests to reconsider when their unresolved receiver representative is bound.
+    watchers: BTreeMap<TyVarId, Vec<MemberObligationId>>,
+}
+
+impl MemberChecking {
+    /// `new` creates an empty member checker for one inference session.
+    pub(super) fn new() -> Self {
+        Self {
+            entries: ScopedIdStore::new(),
+            ready: VecDeque::new(),
+            watchers: BTreeMap::new(),
+        }
+    }
+
+    /// `field` requests a field's type without requiring its receiver to be known.
+    pub(super) fn field(
         &mut self,
+        solver: &mut TypeResolver,
         receiver: Ty,
-        target: Span,
-        member: Span,
-        name: String,
-        access: Span,
-        kind: MemberObligationKind,
+        access: FieldAccess<'_>,
+        origin: Origin,
     ) -> Ty {
-        let output = self
-            .solver
-            .fresh_dependent(&receiver, self.file.origin(access, OriginKind::Definition));
-        self.member_obligations.push(MemberObligation {
+        self.request(solver, receiver, access, origin, MemberKind::Field)
+    }
+
+    /// `method` requests a bound callable, excluding its explicit receiver parameter.
+    pub(super) fn method(
+        &mut self,
+        solver: &mut TypeResolver,
+        receiver: Ty,
+        access: FieldAccess<'_>,
+        origin: Origin,
+    ) -> Ty {
+        self.request(solver, receiver, access, origin, MemberKind::Method)
+    }
+
+    /// `request` returns a provisional type and retains the access for settlement.
+    fn request(
+        &mut self,
+        solver: &mut TypeResolver,
+        receiver: Ty,
+        access: FieldAccess<'_>,
+        origin: Origin,
+        kind: MemberKind,
+    ) -> Ty {
+        let output = solver.fresh_dependent(&receiver, origin);
+        let id = self.entries.push(MemberObligation {
             receiver,
             output: output.clone(),
-            target,
-            member,
-            name,
-            access,
+            target: access.target().span(),
+            member: access.field().span(),
+            name: access.field().as_str().to_owned(),
+            access: access.span(),
             kind,
-            waiting_on: None,
-            complete: false,
+            state: ObligationState::Ready,
         });
+        self.ready.push_back(id);
         output
     }
 
-    /// Requeues member lookups whose inference dependencies have just settled.
-    pub(super) fn wake_committed_obligations(&mut self) {
-        self.member_obligations
-            .wake(self.solver.take_committed_bindings());
+    /// `settle` resolves available receivers and accesses enabled by their constraints.
+    ///
+    /// Unresolved receivers remain pending. Lookup errors retain their source
+    /// locations and propagate their causes through the provisional output.
+    /// The supplied solver and file must own this checker's requested types.
+    pub(super) fn settle(&mut self, solver: &mut TypeResolver, file: &mut Checker<'_>) {
+        MemberResolution {
+            pending: self,
+            solver,
+            file,
+        }
+        .settle_obligations();
     }
 
-    pub(super) fn fail_obligation(
-        &mut self,
-        id: MemberObligationId,
-        span: Span,
-        message: impl Into<String>,
-    ) {
+    /// `wait_for` suspends a ready access on its receiver's current representative.
+    fn wait_for(&mut self, id: MemberObligationId, variable: TyVarId) {
+        debug_assert!(self.entries[id].state == ObligationState::Ready);
+        self.entries[id].state = ObligationState::Waiting(variable);
+        self.watchers.entry(variable).or_default().push(id);
+    }
+
+    /// `complete` finishes an access so subsequent notifications cannot retry it.
+    fn complete(&mut self, id: MemberObligationId) {
+        debug_assert!(self.entries[id].state == ObligationState::Ready);
+        self.entries[id].state = ObligationState::Complete;
+    }
+
+    /// `wake` makes accesses waiting on committed bindings available for another attempt.
+    fn wake(&mut self, variables: impl IntoIterator<Item = TyVarId>) {
+        for variable in variables {
+            if let Some(waiting) = self.watchers.remove(&variable) {
+                for id in waiting {
+                    if self.entries[id].state == ObligationState::Waiting(variable) {
+                        self.entries[id].state = ObligationState::Ready;
+                        self.ready.push_back(id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `pop_ready` returns the next unfinished access eligible for resolution.
+    fn pop_ready(&mut self) -> Option<MemberObligationId> {
+        while let Some(id) = self.ready.pop_front() {
+            if self.entries[id].state == ObligationState::Ready {
+                return Some(id);
+            }
+        }
+        None
+    }
+}
+
+/// `MemberResolution` checks accesses against borrowed declarations and inference state.
+struct MemberResolution<'a, 'b> {
+    pending: &'a mut MemberChecking,
+    solver: &'a mut TypeResolver,
+    file: &'a mut Checker<'b>,
+}
+
+impl MemberResolution<'_, '_> {
+    /// `wake_committed_obligations` retries requests enabled by accepted solver bindings.
+    fn wake_committed_obligations(&mut self) {
+        // Equality rollback also removes tentative binding notifications. Lookup
+        // must observe only accepted bindings when choosing a declaration.
+        self.pending.wake(self.solver.take_committed_bindings());
+    }
+
+    /// `fail_obligation` records a lookup error and finishes its provisional result.
+    /// Dependent expressions retain the same cause rather than reporting another lookup error.
+    fn fail_obligation(&mut self, id: MemberObligationId, span: Span, message: impl Into<String>) {
         let cause = self.file.error(span, message);
         let unknown = self
             .solver
             .import_error(cause, self.file.origin(span, OriginKind::Definition));
-        let output = self.member_obligations[id].output.clone();
+        let output = self.pending.entries[id].output.clone();
         self.solver.compatible(
             &output,
             &unknown,
             self.file.origin(span, OriginKind::Definition),
         );
-        self.member_obligations[id].complete = true;
+        self.pending.complete(id);
     }
 
-    pub(super) fn method_candidates(
-        &self,
-        name: &str,
-        receiver: &Ty,
-        access: Span,
-    ) -> Vec<FunctionId> {
+    /// `method_candidates` selects receiver methods applicable to a known type.
+    /// Applicable inherent methods take precedence over interface members.
+    /// Interface applicability includes visibility; selected member access is
+    /// checked separately before its type is exposed.
+    fn method_candidates(&self, name: &str, receiver: &Ty, access: Span) -> Vec<FunctionId> {
         let candidates: Vec<_> = self
             .file
             .declarations
@@ -86,7 +223,7 @@ impl Body<'_, '_> {
         let inherent: Vec<_> = candidates
             .iter()
             .copied()
-            .filter(|symbol| !self.method_is_interface_member(*symbol))
+            .filter(|symbol| !is_interface_member(self.file, *symbol))
             .collect();
         if inherent.is_empty() {
             candidates
@@ -95,7 +232,9 @@ impl Body<'_, '_> {
         }
     }
 
-    pub(super) fn method_owner_applies(
+    /// `method_owner_applies` reports whether the receiver matches a member owner.
+    /// Interface owners require both visibility and available evidence.
+    fn method_owner_applies(
         &self,
         owner: &crate::DeclaredType,
         receiver: &Ty,
@@ -117,21 +256,9 @@ impl Body<'_, '_> {
         }
     }
 
-    pub(super) fn method_is_interface_member(&self, symbol: FunctionId) -> bool {
-        self.file
-            .declarations
-            .members()
-            .find(|member| member.symbol == symbol)
-            .is_some_and(|member| {
-                matches!(
-                    &member.owner,
-                    crate::DeclaredType::App(identity, _)
-                        if self.file.interface.contains(identity)
-                )
-            })
-    }
-
-    pub(super) fn interface_evidence_mode(
+    /// `interface_evidence_mode` selects the method's own interface dispatch requirement.
+    /// Methods without an explicit requirement use dynamic evidence.
+    fn interface_evidence_mode(
         &self,
         symbol: FunctionId,
         identity: &compose_typeinfo::TypeName,
@@ -157,7 +284,8 @@ impl Body<'_, '_> {
             .unwrap_or(compose_typeinfo::EvidenceMode::Dynamic)
     }
 
-    pub(super) fn method_type_arguments(
+    /// `method_type_arguments` presets interface parameters from known receiver evidence.
+    fn method_type_arguments(
         &self,
         symbol: FunctionId,
         receiver: &Ty,
@@ -192,40 +320,42 @@ impl Body<'_, '_> {
             .collect()
     }
 
-    pub(super) fn resolve_member_obligation(&mut self, id: MemberObligationId) {
-        let head = self.solver.head(&self.member_obligations[id].receiver);
+    /// `resolve_member_obligation` resolves an access or waits on its current receiver.
+    /// Unavailable receivers propagate their existing cause without another lookup error.
+    fn resolve_member_obligation(&mut self, id: MemberObligationId) {
+        let head = self.solver.head(&self.pending.entries[id].receiver);
         match head {
             Ty::Var(variable) => self.wait_for_member_receiver(id, variable),
             Ty::Unknown(unknown) => self.propagate_member_failure(id, unknown),
-            head => match self.member_obligations[id].kind {
-                MemberObligationKind::Field => self.resolve_field_obligation(id, &head),
-                MemberObligationKind::Method => self.resolve_method_obligation(id, &head),
+            head => match self.pending.entries[id].kind {
+                MemberKind::Field => self.resolve_field_obligation(id, &head),
+                MemberKind::Method => self.resolve_method_obligation(id, &head),
             },
         }
     }
 
-    pub(super) fn wait_for_member_receiver(&mut self, id: MemberObligationId, variable: TyVarId) {
-        self.member_obligations.wait_for(id, variable);
+    /// `wait_for_member_receiver` suspends an access on its unresolved representative.
+    fn wait_for_member_receiver(&mut self, id: MemberObligationId, variable: TyVarId) {
+        self.pending.wait_for(id, variable);
     }
 
-    pub(super) fn propagate_member_failure(
-        &mut self,
-        id: MemberObligationId,
-        unknown: crate::Unknown,
-    ) {
-        let output = self.member_obligations[id].output.clone();
+    /// `propagate_member_failure` finishes an access with its receiver's existing error cause.
+    fn propagate_member_failure(&mut self, id: MemberObligationId, unknown: crate::Unknown) {
+        let output = self.pending.entries[id].output.clone();
         self.solver.compatible(
             &output,
             &Ty::Unknown(unknown),
             self.file
-                .origin(self.member_obligations[id].access, OriginKind::Definition),
+                .origin(self.pending.entries[id].access, OriginKind::Definition),
         );
-        self.member_obligations[id].complete = true;
+        self.pending.complete(id);
     }
 
-    pub(super) fn resolve_field_obligation(&mut self, id: MemberObligationId, receiver: &Ty) {
+    /// `resolve_field_obligation` selects a nominal field and constrains its provisional type.
+    /// Class arguments substitute field parameters before the selected type is recorded.
+    fn resolve_field_obligation(&mut self, id: MemberObligationId, receiver: &Ty) {
         let Ty::App(identity, arguments) = receiver else {
-            let span = self.member_obligations[id].member;
+            let span = self.pending.entries[id].member;
             self.fail_obligation(id, span, "unknown field");
             return;
         };
@@ -236,18 +366,18 @@ impl Body<'_, '_> {
             .find(|class| &class.identity == identity)
             .cloned()
         else {
-            let span = self.member_obligations[id].member;
+            let span = self.pending.entries[id].member;
             self.fail_obligation(id, span, "unknown field");
             return;
         };
-        let name = self.member_obligations[id].name.clone();
+        let name = self.pending.entries[id].name.clone();
         let Some(field) = class
             .fields
             .iter()
             .find(|field| field.name == name)
             .cloned()
         else {
-            let span = self.member_obligations[id].member;
+            let span = self.pending.entries[id].member;
             self.fail_obligation(id, span, format!("unknown field `{name}`"));
             return;
         };
@@ -258,44 +388,47 @@ impl Body<'_, '_> {
             .zip(arguments.iter().cloned())
             .collect();
         let ty = field.ty.lower(
-            &mut self.solver,
+            self.solver,
             &self
                 .file
-                .origin(self.member_obligations[id].access, OriginKind::Definition),
+                .origin(self.pending.entries[id].access, OriginKind::Definition),
             &substitutions,
         );
-        let member_id = self.file.id(self.member_obligations[id].member);
+        let member_id = self.file.id(self.pending.entries[id].member);
         self.file
-            .check_member_access(field.symbol, self.member_obligations[id].member);
+            .check_member_access(field.symbol, self.pending.entries[id].member);
         self.file
             .expressions
             .select_member(member_id, field.symbol.symbol());
         self.solver.record_expression(member_id, ty.clone());
-        let output = self.member_obligations[id].output.clone();
+        let output = self.pending.entries[id].output.clone();
         self.solver.compatible(
             &output,
             &ty,
             self.file
-                .origin(self.member_obligations[id].access, OriginKind::Definition),
+                .origin(self.pending.entries[id].access, OriginKind::Definition),
         );
-        self.member_obligations[id].complete = true;
+        self.pending.complete(id);
     }
 
-    pub(super) fn resolve_method_obligation(&mut self, id: MemberObligationId, receiver_head: &Ty) {
-        let name = self.member_obligations[id].name.clone();
+    /// `resolve_method_obligation` selects one applicable method and binds its receiver.
+    /// The remaining parameters and result constrain the provisional callable.
+    /// Missing or ambiguous selection finishes the access with a lookup diagnostic.
+    fn resolve_method_obligation(&mut self, id: MemberObligationId, receiver_head: &Ty) {
+        let name = self.pending.entries[id].name.clone();
         let candidates =
-            self.method_candidates(&name, receiver_head, self.member_obligations[id].access);
+            self.method_candidates(&name, receiver_head, self.pending.entries[id].access);
         let [symbol] = candidates.as_slice() else {
-            let span = self.member_obligations[id].member;
+            let span = self.pending.entries[id].member;
             self.fail_obligation(id, span, format!("unknown or ambiguous method `{name}`"));
             return;
         };
-        let access = self.member_obligations[id].access;
+        let access = self.pending.entries[id].access;
         self.file
             .expressions
             .select_member(self.file.id(access), symbol.symbol());
         self.file
-            .check_member_access(*symbol, self.member_obligations[id].member);
+            .check_member_access(*symbol, self.pending.entries[id].member);
         let preset = self.method_type_arguments(*symbol, receiver_head);
         let Ty::Fn(parameters, result) = self
             .file
@@ -303,7 +436,7 @@ impl Body<'_, '_> {
             .signature(*symbol)
             .expect("declared callable")
             .instantiate_with(
-                &mut self.solver,
+                self.solver,
                 &self.file.origin(access, OriginKind::Definition),
                 preset,
             )
@@ -315,27 +448,30 @@ impl Body<'_, '_> {
             self.fail_obligation(id, access, "method signature is missing its receiver");
             return;
         };
-        let receiver = self.member_obligations[id].receiver.clone();
+        let receiver = self.pending.entries[id].receiver.clone();
         self.solver.compatible(
             &expected.ty,
             &receiver,
             self.file.origin(
-                self.member_obligations[id].target,
+                self.pending.entries[id].target,
                 OriginKind::argument(CallArgumentSlot::from_index(0)),
             ),
         );
         let method_parameters: Vec<_> = parameters.collect();
         let method_result = *result;
         let ty = Ty::function_with_parameters(method_parameters.clone(), method_result.clone());
-        let member_id = self.file.id(self.member_obligations[id].member);
+        let member_id = self.file.id(self.pending.entries[id].member);
         self.file
             .expressions
             .select_member(member_id, symbol.symbol());
         self.constrain_method_output(id, access, &method_parameters, &method_result, &ty);
-        self.member_obligations[id].complete = true;
+        self.pending.complete(id);
     }
 
-    pub(super) fn constrain_method_output(
+    /// `constrain_method_output` reconciles a selected method with its provisional callable.
+    /// An existing shape is checked per argument and result, retaining argument
+    /// origins. Incompatible arities use a whole-callable equality.
+    fn constrain_method_output(
         &mut self,
         id: MemberObligationId,
         access: Span,
@@ -343,7 +479,7 @@ impl Body<'_, '_> {
         result: &Ty,
         ty: &Ty,
     ) {
-        let output = self.member_obligations[id].output.clone();
+        let output = self.pending.entries[id].output.clone();
         let Ty::Fn(supplied, supplied_result) = self.solver.head(&output) else {
             self.solver.equal(
                 &output,
@@ -371,7 +507,7 @@ impl Body<'_, '_> {
                     )
                 })
                 .with_call_site(crate::CallSite {
-                    callee: self.member_obligations[id].member,
+                    callee: self.pending.entries[id].member,
                     kind: crate::CallableKind::Method,
                 });
             self.solver.compatible(&expected.ty, &actual.ty, origin);
@@ -383,231 +519,26 @@ impl Body<'_, '_> {
         );
     }
 
-    pub(super) fn settle_obligations(&mut self) {
+    /// `settle_obligations` resolves available accesses until no newly enabled work remains.
+    fn settle_obligations(&mut self) {
         self.wake_committed_obligations();
-        while let Some(id) = self.member_obligations.pop_ready() {
+        while let Some(id) = self.pending.pop_ready() {
             self.resolve_member_obligation(id);
             self.wake_committed_obligations();
         }
     }
+}
 
-    /// Resolve a type member; instance methods remain unbound with their receiver parameter.
-    pub(super) fn associated(
-        &mut self,
-        path: compose_syntax::ast::PathAccess<'_>,
-        span: Span,
-    ) -> Completion {
-        if self.file.source.resolution.program().is_some()
-            && let Some(symbol) = self.file.function(path.span())
-            && self.file.declarations.signature(symbol).is_some()
-        {
-            let ty = self.builtin(symbol, span);
-            self.solver
-                .record_expression(self.file.id(span), ty.clone());
-            return Completion::Value(ty);
-        }
-        let associated = self.associated_owner(path);
-        let qualifier_is_interface = associated.qualifier.as_ref().is_none_or(|ty| {
+/// `is_interface_member` reports whether a callable belongs to an interface declaration.
+pub(super) fn is_interface_member(file: &Checker<'_>, symbol: FunctionId) -> bool {
+    file.declarations
+        .members()
+        .find(|member| member.symbol == symbol)
+        .is_some_and(|member| {
             matches!(
-                ty,
+                &member.owner,
                 crate::DeclaredType::App(identity, _)
-                    if self.file.interface.contains(identity)
+                    if file.interface.contains(identity)
             )
-        });
-        if !qualifier_is_interface {
-            return Completion::Value(self.error(
-                path.target().span(),
-                "qualified implementation path requires an interface after `as`",
-            ));
-        }
-        let members = self.associated_candidates(path, span, &associated);
-        let [symbol] = members.as_slice() else {
-            return Completion::Value(self.error(path.span(), "unsupported associated member"));
-        };
-        let symbol = *symbol;
-        self.file.check_member_access(symbol, path.member().span());
-        let substitutions = self.associated_substitutions(symbol, span, &associated);
-        let ty = self
-            .file
-            .declarations
-            .signature(symbol)
-            .expect("declared callable")
-            .instantiate_with(
-                &mut self.solver,
-                &self.file.origin(span, OriginKind::Definition),
-                substitutions,
-            );
-        self.record_associated_member(path, span, symbol, &ty);
-        Completion::Value(ty)
-    }
-
-    pub(super) fn associated_owner(
-        &mut self,
-        path: compose_syntax::ast::PathAccess<'_>,
-    ) -> AssociatedOwner {
-        let owner_symbol = self.file.symbol(path.target().span());
-        if let Expr::QualifiedType(qualified) = path.target() {
-            let target = self.file.annotation_with_self(
-                qualified.target(),
-                &self.generics,
-                self.self_type.as_ref(),
-            );
-            let mut qualifier = qualified.interface().map(|interface| {
-                self.file
-                    .annotation_with_self(interface, &self.generics, self.self_type.as_ref())
-            });
-            if qualifier.is_none()
-                && matches!(&target,crate::DeclaredType::App(identity,_) if self.file.interface.contains(identity))
-            {
-                qualifier = Some(target.clone());
-            }
-            return AssociatedOwner {
-                owner: Some(target),
-                qualifier,
-            };
-        }
-        let owner = self
-            .file
-            .symbol(path.target().span())
-            .and_then(|id| self.file.declarations.types().get(&id))
-            .cloned()
-            .or_else(|| {
-                owner_symbol
-                    .and_then(|symbol| {
-                        self.file
-                            .source
-                            .resolution
-                            .symbol_table()
-                            .type_parameter_id(symbol)
-                            .filter(|id| self.generics.contains(id))
-                    })
-                    .map(crate::DeclaredType::Param)
-            });
-        AssociatedOwner {
-            owner,
-            qualifier: None,
-        }
-    }
-
-    pub(super) fn associated_candidates(
-        &self,
-        path: compose_syntax::ast::PathAccess<'_>,
-        span: Span,
-        associated: &AssociatedOwner,
-    ) -> Vec<FunctionId> {
-        let mut members: Vec<_> = self
-            .file
-            .declarations
-            .members()
-            .filter(|member| {
-                member.name == path.member().as_str()
-                    && if let Some(crate::DeclaredType::App(identity, _)) = &associated.qualifier {
-                        matches!(&member.owner,crate::DeclaredType::App(name,_) if name == identity)
-                    } else {
-                        match (&associated.owner, &member.owner) {
-                            (Some(ty), crate::DeclaredType::App(interface, _))
-                                if self.file.interface.contains(interface) =>
-                            {
-                                let ty = ty.lower(
-                                    &mut TypeResolver::new(),
-                                    &self.file.origin(span, OriginKind::Annotation),
-                                    &BTreeMap::new(),
-                                );
-                                (self.solver.declares_interface(&ty, interface)
-                                    || self.file.interface_visible(interface, span))
-                                    && self.solver.supports_interface(&ty, interface)
-                            }
-                            (
-                                Some(crate::DeclaredType::App(a, _)),
-                                crate::DeclaredType::App(b, _),
-                            ) => a == b,
-                            (Some(a), b) => a == b,
-                            (None, _) => false,
-                        }
-                    }
-            })
-            .map(|member| member.symbol)
-            .collect();
-        let inherent: Vec<_> = members
-            .iter()
-            .copied()
-            .filter(|symbol| !self.method_is_interface_member(*symbol))
-            .collect();
-        if !inherent.is_empty() {
-            members = inherent;
-        }
-        members
-    }
-
-    pub(super) fn associated_substitutions(
-        &mut self,
-        symbol: FunctionId,
-        span: Span,
-        associated: &AssociatedOwner,
-    ) -> BTreeMap<TypeParameterId, Ty> {
-        let mut substitutions = BTreeMap::new();
-        if let Some(member) = self
-            .file
-            .declarations
-            .members()
-            .find(|member| member.symbol == symbol)
-            && let crate::DeclaredType::App(identity, _) = &member.owner
-        {
-            if let Some(crate::DeclaredType::App(_, args)) = &associated.qualifier {
-                let template =
-                    self.file.declarations.types().values().find(
-                        |ty| matches!(ty,crate::DeclaredType::App(name,_) if name == identity),
-                    );
-                if let Some(crate::DeclaredType::App(_, parameters)) = template {
-                    for (parameter, argument) in parameters.iter().zip(args) {
-                        if let crate::DeclaredType::Param(id) = parameter {
-                            substitutions.insert(
-                                *id,
-                                argument.lower(
-                                    &mut self.solver,
-                                    &self.file.origin(span, OriginKind::Annotation),
-                                    &BTreeMap::new(),
-                                ),
-                            );
-                        }
-                    }
-                }
-            }
-            if let Some(self_parameter) = self.file.interface.self_parameter(identity)
-                && let Some(owner) = &associated.owner
-            {
-                // Qualification by an implementation type fixes Self. Qualification
-                // by the interface leaves Self for contextual inference.
-                if !matches!(owner, crate::DeclaredType::App(name, _) if name == identity) {
-                    let ty = owner.lower(
-                        &mut self.solver,
-                        &self.file.origin(span, OriginKind::Annotation),
-                        &BTreeMap::new(),
-                    );
-                    substitutions.insert(*self_parameter, ty);
-                }
-            }
-        }
-        substitutions
-    }
-
-    pub(super) fn record_associated_member(
-        &mut self,
-        path: compose_syntax::ast::PathAccess<'_>,
-        span: Span,
-        symbol: FunctionId,
-        ty: &Ty,
-    ) {
-        self.file
-            .expressions
-            .select_member(self.file.id(path.span()), symbol.symbol());
-        self.file
-            .expressions
-            .select_member(self.file.id(span), symbol.symbol());
-        self.file
-            .expressions
-            .select_member(self.file.id(path.member().span()), symbol.symbol());
-        self.solver
-            .record_expression(self.file.id(path.span()), ty.clone());
-    }
+        })
 }
