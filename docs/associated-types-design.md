@@ -1,8 +1,9 @@
 # Associated types design
 
-Status: design in progress. This document records accepted scope and decisions;
-it does not describe currently supported syntax. ADR 0029 records the settled
-implementation-output and existential-binding semantics.
+Status: ready for final shared-understanding confirmation; implementation pending.
+This document records the agreed language model and proposed compiler integration.
+ADRs 0029 through 0032 record the consequential decisions. The syntax described here
+is planned, rather than currently supported.
 
 ## Accepted scope
 
@@ -116,12 +117,15 @@ evidence for the existential's own interface. This keeps `next` and `nth` on the
 dynamic interface surface while letting generic adapter construction work on both
 concrete and erased inputs. Standard iterator adapter extensions are activated by
 default in every module, prioritizing convenient composition. Ordinary imports do
-not become activation directives. ADR 0032 records this policy; conflict precedence
-for these default providers still needs a decision.
+not become activation directives. Under ADR 0032, an applicable inherent member wins
+same-named dot or target-qualified lookup. Distinct applicable interface/extension
+providers otherwise require qualification. Default and explicit activations have
+equal priority; their order never chooses a provider. Providers may coexist, with
+ambiguity diagnosed at lookup instead of invalidating declarations or activation.
 
 Source generic extensions are an implementation prerequisite. Their lexical and
-module activation, qualified access, and conflict semantics follow ADR 0009 and the
-existing extension design, with the additional default-activation facility. Generic
+module activation and qualified access follow ADR 0009, with the coexistence and
+lookup rules superseding its historical collision prohibitions. Generic
 extension binder syntax and the internal representation of library-provided default
 activations belong to the implementation design.
 
@@ -218,10 +222,9 @@ promise that a preceding mapper's effects are omitted.
 - Source extension declarations, including blanket extensions over bounded generic
   targets, are approved designs but are not implemented by the current item parser.
 
-## Remaining design decision
+## Final review
 
-Default activation needs a precedence rule for collisions with inherent members,
-visible interface members, and explicitly activated extensions. Explicit activation
-keeps its established deterministic conflict rules; deciding whether automatic
-providers behave identically or as fallback candidates is necessary before final
-confirmation. The implementation stages above are also pending that final review.
+The interview's language-policy decisions are settled. This consolidated model and
+the proposed compiler integration and delivery stages await final confirmation of
+shared understanding before implementation. The general enum/`Option` design and
+generic extension syntax remain explicit prerequisite work for their delivery stages.

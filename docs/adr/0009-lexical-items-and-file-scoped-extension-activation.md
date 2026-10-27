@@ -1,6 +1,12 @@
 # Lexical items and file-scoped extension activation
 
-Status: accepted.
+Status: accepted. Member-collision rules are superseded by
+[ADR 0032](0032-core-iterator-extensions-activate-by-default.md).
+
+The declaration- and activation-time collision prohibitions below are historical.
+ADR 0032 permits coexistence, gives inherent members lookup priority, and diagnoses
+ambiguous interface/extension lookup at the use site. The remaining scope, privacy,
+selection, and qualification rules continue to apply.
 
 Module-system clarification: the [LSP completion plan](../lsp-completion-plan.md)
 replaces physical-file explicit activation with logical-module activation.

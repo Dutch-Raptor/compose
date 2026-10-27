@@ -163,9 +163,10 @@ any generic parameters they use themselves.
 _Avoid_: Runtime declaration, module-only item
 
 **Callable-member namespace**:
-The shared name lookup for receiver methods and associated functions on a type. Callable
-members do not overload: two visible callables with the same name conflict regardless of
-receiver shape or parameter types. Fields use a separate namespace, so `value.name` and
+The shared name lookup for receiver methods and associated functions on a type. Duplicate
+names within one provider conflict regardless of receiver shape or parameter types;
+across providers, lookup uses inherent priority or requires qualification rather than
+argument-based overloading. Fields use a separate namespace, so `value.name` and
 `value.name()` may refer to a field and method with the same name. A qualified callable
 member may be used as an unbound function value; initial dot syntax does not create a
 function value bound to its receiver.
@@ -232,10 +233,10 @@ _Avoid_: Receiver binding, inferred return type
 A named collection of receiver methods and associated functions added to a type outside
 its inherent implementation. Its members participate in lookup only where that extension
 is active. A declaration implicitly activates itself wherever it is visible: throughout
-its block when local, or throughout its defining module when module scoped. An extension
-declaration is invalid if one of its contributed names conflicts with an inherent member
-of the target type. A module-scoped extension's visibility controls whether it can be
-imported, while each member controls whether external callers can use that member.
+its block when local, or throughout its defining module when module scoped. Its members
+may coexist with inherent members, which win ordinary lookup. A module-scoped extension's
+visibility controls whether it can be imported, while each member controls whether
+external callers can use that member.
 _Avoid_: Extension function, monkey patch
 
 **Clone interface**:
@@ -255,8 +256,8 @@ _Avoid_: Activated lookup, target qualification
 **Interface member lookup**:
 Participation of a coherently implemented interface's members in dot and target-qualified
 lookup after the interface is imported. An inherent callable wins a same-named lookup;
-otherwise a conflicting active extension prevents that extension's activation. Qualified
-access through the interface remains available independently.
+otherwise distinct applicable interface or extension providers with the same name require
+qualification. Default and explicit activation have equal lookup priority.
 _Avoid_: Global interface method injection, implementation activation
 
 **Extension use**:
@@ -269,8 +270,8 @@ _Avoid_: Activation import, wildcard implementation, global registration
 
 **Extension use filter**:
 An optional inclusion list and concrete target on `use extension` that narrows activation
-to named callable members and selected generic target arguments. Full activation is atomic:
-any conflict rejects it rather than silently activating a non-conflicting subset.
+to named callable members and selected generic target arguments. An invalid selection
+rejects the directive as a whole; coexisting providers may require qualified lookup.
 _Avoid_: Specialization, implementation definition
 
 **Coherent interface implementation**:
@@ -324,7 +325,7 @@ _Avoid_: Mandatory existential wrapper, erased adapter chain
 **Default extension activation**:
 Availability of a designated extension's members in a Compose module without an
 explicit `use extension` directive. Standard iterator adapters use this facility;
-ordinary imports remain distinct from extension activation.
+ordinary imports remain distinct, and explicit activation has no priority over defaults.
 _Avoid_: Ordinary import, interface implementation
 
 **IntoIterator**:

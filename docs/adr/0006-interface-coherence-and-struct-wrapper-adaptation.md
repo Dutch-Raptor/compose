@@ -1,6 +1,8 @@
 # Interface coherence and struct-wrapper adaptation
 
-Status: accepted.
+Status: accepted. The extension collision policy below is superseded by
+[ADR 0032](0032-core-iterator-extensions-activate-by-default.md), which permits
+coexisting providers and requires qualification for ambiguous lookup.
 
 Compose has one category of interface implementation. An implementation is globally
 discoverable and is legal only when its statically analysed coherence unit owns the

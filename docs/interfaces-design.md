@@ -237,7 +237,8 @@ are not overloads: ordinary arguments and expected types determine its arguments
 Do not select interfaces or implementations by registration order. Preserve
 inherent-member precedence and imported-interface visibility, including prelude
 imports. Different imported interfaces with a conflicting member name require
-qualification. Existing extension-conflict rules remain in force.
+qualification. The extension coexistence and lookup rules follow
+[ADR 0032](adr/0032-core-iterator-extensions-activate-by-default.md).
 
 Support:
 

@@ -200,18 +200,20 @@ use extension collections::PairTools::{swap} for Pair<Int>;
 ```
 
 Omitted members remain accessible through qualification. Inclusion lists are stable when
-libraries add members. Full activation is atomic: any conflict rejects the entire use.
-Unknown, repeated, inaccessible, or conflicting selected names are errors.
+libraries add members. Directive validation is atomic: unknown, repeated, or inaccessible
+selected names reject the entire use. Coexisting providers are resolved at lookup under
+[ADR 0032](adr/0032-core-iterator-extensions-activate-by-default.md).
 
 In the defining file, an explicit selective `use extension RectTools::{...}` replaces
 the module-scoped extension's implicit full activation. Local extensions remain fully
 active in their blocks.
 
-An extension may not contribute a callable name already inherent to its target. A later
-target version adding that name invalidates the extension. Two active extensions with an
-overlapping callable name are an error at their declarations or use sites; order never
-chooses a winner. A nested inherent member that creates a conflict is diagnosed at that
-member. Qualification remains available whenever the extension is nameable.
+An extension may contribute a callable name also supplied by an inherent member. The
+applicable inherent member wins ordinary lookup, while qualified extension access remains
+available. Without an inherent member, distinct applicable interface/extension providers
+with the same name make lookup ambiguous and require qualification. Default and explicit
+activation have equal priority; declaration, import, and activation order never select a
+winner. These rules also apply when a nested inherent implementation adds the member.
 
 ## Future interface coherence and lookup
 
@@ -230,8 +232,9 @@ through the ordinary orphan rule.
 
 An interface must be imported before its coherently implemented members participate in
 dot or target-qualified lookup. Inherent callables win over same-named interface members;
-interface qualification remains available. A visible interface member blocks activation
-of a same-named extension member. These rules apply to receiver and associated functions.
+interface qualification remains available. A distinct applicable extension with the same
+name requires qualification when ordinary lookup would be ambiguous. These rules apply
+to receiver and associated functions, following ADR 0032.
 
 An interface-qualified associated call such as `Default::default()` relies on ordinary
 expected-type inference to select `Self`. If no context determines the type, the call is
@@ -287,8 +290,8 @@ The initial class and extension milestone is complete when tests demonstrate:
 - separate, local, multiple, generic, and concrete-target inherent blocks;
 - callable duplicate detection without field/method name collisions;
 - qualified, implicit, full, selective, generic-targeted, and aliased extension activation;
-- conflicts against inherent, extension, and visible future-interface members at the
-  declaration or use that introduces them;
+- coexistence with inherent, extension, and visible interface members, inherent lookup
+  priority, and use-site ambiguity requiring qualification;
 - source-order initializer evaluation and allocation only after successful initialization;
 - runtime identity and GC tracing, including cycles formed after construction;
 - qualified methods as unbound function values and no initial bound-method extraction.

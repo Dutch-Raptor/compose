@@ -374,9 +374,11 @@ prevent startup, and a panic retains its cross-module source trace.
   is allowed at module level only for now; local extension declarations retain
   their accepted implicit lexical activation. Child modules do not inherit explicit
   parent activation merely by residing in the same physical file.
-- Enforce existing non-overloaded callable lookup/coherence rules, inherent-member
-  priority over interface lookup, and activation conflicts against inherent,
-  interface, and other active extension members. Full activation remains atomic.
+- Enforce non-overloaded callable lookup/coherence rules and inherent-member priority.
+  Under [ADR 0032](adr/0032-core-iterator-extensions-activate-by-default.md), allow
+  provider coexistence, give default and explicit activation equal priority, and
+  diagnose ambiguous interface/extension lookup at the use site. Selective directive
+  validation remains atomic; ordinary member collisions do not invalidate activation.
 - Expose a compiler-owned member query supporting ordinary lookup, generic receiver
   substitution, generic-bound evidence, current activation, and potential providers
   requiring imports/activation. Unproven obligations must not be treated as proven
