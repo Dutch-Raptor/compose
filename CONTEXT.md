@@ -321,6 +321,12 @@ preserves the inner iterator type. Generic extension constructors accept concret
 or existential inputs; a completed chain may itself become an interface value.
 _Avoid_: Mandatory existential wrapper, erased adapter chain
 
+**Default extension activation**:
+Availability of a designated extension's members in a Compose module without an
+explicit `use extension` directive. Standard iterator adapters use this facility;
+ordinary imports remain distinct from extension activation.
+_Avoid_: Ordinary import, interface implementation
+
 **IntoIterator**:
 The Compose interface contract for obtaining an iterator from a value, used by `for`.
 Collections obtain cursors and existing iterators use an identity implementation;

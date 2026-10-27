@@ -14,9 +14,9 @@ Adapter construction belongs to generic library extensions requiring ordinary
 accepts an already existential iterator by using that interface-value type as `I`.
 The latter retains its existing dynamic boundary without imposing erasure on each
 new adapter. Keeping constructors outside the interface's concrete method surface
-lets both cases use them under Compose's existing evidence rules. Extension
-activation follows the module-scoped extension model; its standard-prelude policy
-still needs a decision.
+lets both cases use them under Compose's existing evidence rules. Standard iterator
+adapter extensions are activated by default as recorded in ADR 0032; ordinary
+imports and explicit extension activation remain distinct operations.
 
 Near-zero adapter overhead is a long-term optimization goal. Allocation elimination
 must preserve Compose's observable class identity and shared cursor state; callback

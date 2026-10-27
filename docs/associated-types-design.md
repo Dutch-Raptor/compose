@@ -28,6 +28,10 @@ implementation-output and existential-binding semantics.
   parameters, results, and fields, must fully specify their associated types. Locals
   may infer associated bindings using the ordinary local inference rules. A projection
   from a bounded generic parameter can remain symbolic in a complete declaration.
+- Projection results do not drive reverse implementation search initially. For example,
+  `I::Item = Int` does not identify `I`; once known inputs or declared equalities resolve
+  a projection, ordinary inference can determine variables in the resulting type.
+  Reverse implementation inference may be reconsidered for demonstrated use cases.
 
 ## Accepted syntax
 
@@ -84,6 +88,10 @@ implementation-output and existential-binding semantics.
   using canonical core interfaces with associated `Output` types. Preserve existing
   equality semantics. Compound assignment, comparison, indexing, and bitwise operator
   integration are separate follow-up designs.
+- `Iterator`, `IntoIterator`, and `Option` have canonical language-core identities.
+  `for` uses those contracts independently of imports and shadowing. `Option` is an
+  ordinary core-defined generic enum; the selected library supplies collection
+  implementations and adapter APIs.
 
 ## Concrete adapter chains
 
@@ -106,12 +114,83 @@ itself an existential `Iterator<Item = T>`. Constructing another adapter does no
 require recovering the original hidden implementing type or requesting concrete
 evidence for the existential's own interface. This keeps `next` and `nth` on the
 dynamic interface surface while letting generic adapter construction work on both
-concrete and erased inputs. Extension activation still needs an explicit decision.
+concrete and erased inputs. Standard iterator adapter extensions are activated by
+default in every module, prioritizing convenient composition. Ordinary imports do
+not become activation directives. ADR 0032 records this policy; conflict precedence
+for these default providers still needs a decision.
 
 Source generic extensions are an implementation prerequisite. Their lexical and
 module activation, qualified access, and conflict semantics follow ADR 0009 and the
-existing extension design. This associated-types design does not treat ordinary
-imports as extension activation or specify new generic-extension binder syntax.
+existing extension design, with the additional default-activation facility. Generic
+extension binder syntax and the internal representation of library-provided default
+activations belong to the implementation design.
+
+## Proposed compiler integration
+
+These implementation details follow the accepted semantics and are proposed for the
+final design review, rather than describing existing code.
+
+- Give each associated declaration a role-specific typed identity and retain input
+  arguments separately from associated equality bindings. Coherence and orphan checks
+  continue to use implementation inputs, without treating assignments as extra keys.
+- Preserve projections by target type, fully applied interface, and associated member
+  identity. Extend substitution, equality, occurs checks, diagnostics, and finalization
+  together so projections do not masquerade as independent inference variables.
+- Check generic bodies from declared evidence and equalities. A bound `I: Iterator`
+  exposes symbolic `I::Item`; it does not identify the caller's concrete iterator.
+  Associated declaration bounds must be validated by implementations and available
+  to callers, retaining their ordinary or concrete evidence requirements.
+- Settle deferred projection obligations alongside existing body obligations, early
+  enough for projected results to constrain surrounding expressions and lambdas.
+  Normalize using the selected implementation and its substitutions, preserving
+  implementation identity when concrete evidence weakens to dynamic evidence.
+- Fixed existential bindings supply known projected types without revealing hidden
+  `Self`. An occurrence of `Self::Item` alone must not trigger the restriction for
+  directly returning or accepting hidden `Self`; existing member restrictions remain.
+- Collect and validate associated assignments before comparing implementation method
+  signatures with interface contracts. Diagnose missing, duplicate, unknown, and
+  bound-violating assignments, preserving known surrounding types during recovery.
+- Reject cyclic associated definition expansion rather than introducing recursive type
+  aliases. This does not prohibit ordinary recursive nominal class definitions.
+- Carry symbolic projections and explicit selected evidence through generic HIR.
+  Resolve them for concrete MIR instances; lowering must not rerun implementation
+  search. Extend native declaration metadata and adapter validation with the same
+  associated contracts as source declarations.
+- Operators and `for` select canonical core members. Ordinary member names, extension
+  activation, imports, and shadowing cannot replace the contracts used by syntax.
+  Preserve operand evaluation order and existing equality behavior.
+
+## Proposed delivery stages
+
+Each stage should remain independently buildable and have checks for its newly
+supported behavior. Enum design and generic extension design are prerequisites for
+the complete iteration surface, not prerequisites for starting associated types.
+
+1. Add associated declarations, implementation assignments, projection syntax, and
+   named equality bindings to the structured CST and typed views. Extend source and
+   native metadata and typed identities, keeping input and output roles distinct.
+2. Implement generic projection/equality checking and normalization, implementation
+   validation, local binding inference, recovery diagnostics, and cycle detection.
+3. Support fixed bindings on existential values and forwarded evidence, extend HIR/MIR
+   type/evidence representation and verification, and test concrete-to-erased boundaries.
+4. Introduce core arithmetic contracts with associated `Output` and migrate binary
+   arithmetic and unary negation onto selected evidence. Preserve existing Int behavior.
+5. Complete a separately reviewed generic enum/`Option` foundation, including the
+   representation and matching needed by iteration. Signed/unsigned integer expansion
+   remains outside this work.
+6. Implement generic extensions, applicability queries, activation, default activation,
+   and deterministic conflict handling according to the extension design.
+7. Add core `Iterator`/`IntoIterator`, live vector cursors, `nth`, identity conversion,
+   and `for` checking/lowering through explicit calls and `Option` branching. Execution
+   validation depends on the runnable MIR backend rather than the retired evaluator.
+8. Add concrete `MapIter`, `StepByIter`, and fused adapters through default-active generic
+   extensions, documenting skipped callback behavior and shared state. Verify concrete
+   generic chains, erased inputs, final erasure, live mutations, and stepping order.
+
+Later optimization work can measure monomorphized chains and remove non-escaping
+wrapper allocations or known callback indirection while preserving observable
+aliasing and the documented adapter contracts. No immediate zero-allocation claim
+is part of these delivery gates.
 
 ## Rust reference behavior
 
@@ -139,12 +218,10 @@ promise that a preceding mapper's effects are omitted.
 - Source extension declarations, including blanket extensions over bounded generic
   targets, are approved designs but are not implemented by the current item parser.
 
-## Open design areas
+## Remaining design decision
 
-- Dynamic method signatures containing associated projections, and implementation
-  selection versus equality checking in generic bodies.
-- Projection-driven input inference, ownership of syntax-linked iteration contracts,
-  and standard adapter extension activation.
-- Operator dispatch contracts and interaction with ordinary method lookup.
-- Projection equality and normalization in generic bodies and inference, cycles,
-  implementation validation, native adapters, and symbolic type representation in HIR.
+Default activation needs a precedence rule for collisions with inherent members,
+visible interface members, and explicitly activated extensions. Explicit activation
+keeps its established deterministic conflict rules; deciding whether automatic
+providers behave identically or as fallback candidates is necessary before final
+confirmation. The implementation stages above are also pending that final review.

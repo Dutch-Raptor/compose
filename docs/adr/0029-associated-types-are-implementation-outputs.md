@@ -20,6 +20,12 @@ assignment alone cannot provide that determination. Member-level type families
 remain outside the design. Bounds and equalities relating associated types are
 supported.
 
+Projection results do not initially drive a backwards search for implementation
+inputs. A known `I::Item = Int` does not select `I`, because several implementations
+can yield that type. After known inputs or declared equalities resolve a projection,
+ordinary inference still applies to its resulting type. Revisit reverse inference
+only for demonstrated use cases rather than making projections implicitly injective.
+
 Interfaces with associated types support existential values with fixed associated
 type bindings. Those bindings preserve the associated type equalities while the
 implementing type remains hidden. This extends the existing distinction between
