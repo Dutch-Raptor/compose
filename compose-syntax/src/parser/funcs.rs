@@ -624,11 +624,11 @@ mod tests {
                 Ident("add")
                 TypeArgs [
                     Lt("<")
-                    Type [
+                    NamedType [
                         Ident("Foo")
                         TypeArgs [
                             Lt("<")
-                            Type [
+                            NamedType [
                                 Ident("T")
                             ]
                             Gt(">")
@@ -641,7 +641,7 @@ mod tests {
                     Param [
                         Ident("a")
                         Colon(":")
-                        Type [
+                        NamedType [
                             Ident("T")
                         ]
                     ]
@@ -649,14 +649,14 @@ mod tests {
                     Param [
                         Ident("b")
                         Colon(":")
-                        Type [
+                        NamedType [
                             Ident("T")
                         ]
                     ]
                     RightParen(")")
                 ]
                 ThinArrow("->")
-                Type [
+                NamedType [
                     Ident("T")
                 ]
                 CodeBlock [

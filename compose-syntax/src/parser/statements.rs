@@ -345,7 +345,7 @@ mod tests {
                 LetKW("let")
                 Ident("x")
                 Colon(":")
-                Type [
+                NamedType [
                     Ident("i32")
                 ]
                 Eq("=")
@@ -362,11 +362,11 @@ mod tests {
                 LetKW("let")
                 Ident("xs")
                 Colon(":")
-                Type [
+                NamedType [
                     Ident("Array")
                     TypeArgs [
                         Lt("<")
-                        Type [
+                        NamedType [
                             Ident("Int")
                         ]
                         Gt(">")

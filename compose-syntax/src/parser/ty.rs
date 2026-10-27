@@ -9,11 +9,11 @@ use compose_utils::trace_fn;
 pub fn parse_type(p: &mut Parser) {
     let m = p.marker();
     if p.eat_if(SyntaxKind::Bang) {
-        p.wrap(m, SyntaxKind::Type);
+        p.wrap(m, SyntaxKind::NeverType);
         return;
     }
     if p.eat_if(SyntaxKind::Underscore) {
-        p.wrap(m, SyntaxKind::Type);
+        p.wrap(m, SyntaxKind::InferType);
         return;
     }
     if p.at(SyntaxKind::LeftParen) {
@@ -25,19 +25,20 @@ pub fn parse_type(p: &mut Parser) {
             }
         }
         p.expect_closing_delimiter(m, SyntaxKind::RightParen);
-        p.wrap(m, SyntaxKind::Type);
+        p.wrap(m, SyntaxKind::UnitType);
         return;
     }
-    let function = p.current_text() == "Fn";
+    let mut function = p.current_text() == "Fn";
     if !p.expect(SyntaxKind::Ident) {
         if !p.current().is_terminator() {
             p.eat();
         }
-        p.wrap(m, SyntaxKind::Type);
+        p.wrap(m, SyntaxKind::MissingType);
         return;
     }
 
     while p.eat_if(SyntaxKind::ColonColon) {
+        function = false;
         if !p.expect(SyntaxKind::Ident) {
             break;
         }
@@ -70,7 +71,7 @@ pub fn parse_type(p: &mut Parser) {
         if p.expect(SyntaxKind::ThinArrow) {
             parse_type(p);
         }
-        p.wrap(m, SyntaxKind::Type);
+        p.wrap(m, SyntaxKind::FunctionType);
         return;
     }
 
@@ -78,7 +79,7 @@ pub fn parse_type(p: &mut Parser) {
         parse_type_args(p);
     }
 
-    p.wrap(m, SyntaxKind::Type);
+    p.wrap(m, SyntaxKind::NamedType);
 }
 
 /// Parses comma-separated type arguments enclosed by angle brackets.
@@ -125,4 +126,55 @@ pub fn where_bounds(p: &mut Parser) {
         }
     }
     p.wrap(start, SyntaxKind::Bounds);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collect_type_kinds(node: &crate::SyntaxNode, kinds: &mut Vec<SyntaxKind>) {
+        if matches!(
+            node.kind(),
+            SyntaxKind::NamedType
+                | SyntaxKind::UnitType
+                | SyntaxKind::NeverType
+                | SyntaxKind::FunctionType
+                | SyntaxKind::InferType
+                | SyntaxKind::MissingType
+        ) {
+            kinds.push(node.kind());
+        }
+        for child in node.children() {
+            collect_type_kinds(child, kinds);
+        }
+    }
+
+    #[test]
+    fn parser_records_each_type_form_in_the_cst() {
+        let syntax = crate::test_utils::test_parse(
+            "let named: Map<Int> = value; let unit: () = value; let never: ! = value; let infer: _ = value; let function: Fn(Int) -> Bool = value;",
+        );
+        assert!(syntax.errors().is_empty(), "{:#?}", syntax.errors());
+
+        let mut kinds = Vec::new();
+        collect_type_kinds(&syntax, &mut kinds);
+        assert_eq!(
+            kinds,
+            [
+                SyntaxKind::NamedType,
+                SyntaxKind::NamedType,
+                SyntaxKind::UnitType,
+                SyntaxKind::NeverType,
+                SyntaxKind::InferType,
+                SyntaxKind::FunctionType,
+                SyntaxKind::NamedType,
+                SyntaxKind::NamedType,
+            ]
+        );
+
+        let missing = crate::test_utils::test_parse("let missing: = value;");
+        let mut kinds = Vec::new();
+        collect_type_kinds(&missing, &mut kinds);
+        assert_eq!(kinds, [SyntaxKind::MissingType]);
+    }
 }
