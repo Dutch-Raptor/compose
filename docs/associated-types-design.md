@@ -58,8 +58,18 @@ implementation-output and existential-binding semantics.
   Signed/unsigned integer types and related literal inference changes are out of scope.
 - Optimized `nth` implementations may omit callbacks for discarded items. The default
   repeated-`next` implementation does not impose a universal callback-equivalence rule.
-  Callback behavior must be documented by the adapter; whether standard `MapIter::nth`
-  should deliberately forward skipping to its inner iterator remains a decision.
+  Standard `MapIter::nth(n)` delegates to `inner.nth(n)` and applies the mapper only
+  to the returned item. Document this callback behavior, including its consequences
+  for stateful mappers and mutations. Predicates needed to determine selected items
+  still run. Permission to omit discarded-item mapping is an adapter contract,
+  rather than permission for the compiler to drop arbitrary observable effects.
+- `StepByIter` follows the current advancement order. For step `s`, its first `next`
+  delegates to `inner.nth(0)`; later calls delegate to `inner.nth(s - 1)`, without
+  prefetching. Its first `nth(n)` delegates to offset `s * n`, and later calls to
+  `s * (n + 1) - 1`. The initial phase ends on the first attempted advancement,
+  including one returning `None`, matching the current implementation. Steps are
+  positive integers. Overflow handling must preserve the advancement contract
+  rather than silently wrapping an offset.
 - Standard vector iteration retains the vector's shared storage and a cursor. Reads
   observe live mutations and check the current bounds on advancement; construction
   does not copy the collection. Each successful `next` advances the numeric cursor
@@ -90,9 +100,18 @@ that preserves observable class identity and aliasing. The current class model i
 heap allocated, and callable types are structural. This design does not claim an
 immediate allocation-free or fully inlined implementation.
 
-The API placement of adapter construction still needs a decision: concrete interface
-methods and generic library helpers have different evidence requirements and access
-through an already existential iterator.
+Adapter constructors belong to generic library extensions over `I: Iterator`.
+They preserve `I` as a concrete type parameter, including when the supplied `I` is
+itself an existential `Iterator<Item = T>`. Constructing another adapter does not
+require recovering the original hidden implementing type or requesting concrete
+evidence for the existential's own interface. This keeps `next` and `nth` on the
+dynamic interface surface while letting generic adapter construction work on both
+concrete and erased inputs. Extension activation still needs an explicit decision.
+
+Source generic extensions are an implementation prerequisite. Their lexical and
+module activation, qualified access, and conflict semantics follow ADR 0009 and the
+existing extension design. This associated-types design does not treat ordinary
+imports as extension activation or specify new generic-extension binder syntax.
 
 ## Rust reference behavior
 
@@ -117,13 +136,15 @@ promise that a preceding mapper's effects are omitted.
   methods, with no associated type declarations or assignments.
 - Enums and a checked `Option<T>` iteration protocol are not established by the current
   implementation and are prerequisites of the accepted iterator contract.
+- Source extension declarations, including blanket extensions over bounded generic
+  targets, are approved designs but are not implemented by the current item parser.
 
 ## Open design areas
 
 - Dynamic method signatures containing associated projections, and implementation
   selection versus equality checking in generic bodies.
-- Standard `MapIter::nth` callback behavior, `StepByIter` advancement timing, and API
-  placement and evidence requirements for concrete adapter construction.
+- Projection-driven input inference, ownership of syntax-linked iteration contracts,
+  and standard adapter extension activation.
 - Operator dispatch contracts and interaction with ordinary method lookup.
 - Projection equality and normalization in generic bodies and inference, cycles,
   implementation validation, native adapters, and symbolic type representation in HIR.

@@ -317,8 +317,8 @@ _Avoid_: Snapshot iterator, mutation-invalidated iterator
 
 **Iterator adapter**:
 A Compose iterator wrapping another iterator with a concrete generic type that
-preserves the inner iterator type. A completed adapter chain may be packaged as an
-existential iterator value.
+preserves the inner iterator type. Generic extension constructors accept concrete
+or existential inputs; a completed chain may itself become an interface value.
 _Avoid_: Mandatory existential wrapper, erased adapter chain
 
 **IntoIterator**:

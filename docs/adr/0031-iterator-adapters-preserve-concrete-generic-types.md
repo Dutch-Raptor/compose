@@ -9,6 +9,15 @@ does not require an existential wrapper at each layer. This gives monomorphizati
 the concrete structure needed for static dispatch and later optimization, instead
 of making per-adapter dynamic indirection part of the representation contract.
 
+Adapter construction belongs to generic library extensions requiring ordinary
+`I: Iterator` evidence. This preserves the concrete type of an input and also
+accepts an already existential iterator by using that interface-value type as `I`.
+The latter retains its existing dynamic boundary without imposing erasure on each
+new adapter. Keeping constructors outside the interface's concrete method surface
+lets both cases use them under Compose's existing evidence rules. Extension
+activation follows the module-scoped extension model; its standard-prelude policy
+still needs a decision.
+
 Near-zero adapter overhead is a long-term optimization goal. Allocation elimination
 must preserve Compose's observable class identity and shared cursor state; callback
 devirtualization is also needed where source callable values have structural function
