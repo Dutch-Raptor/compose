@@ -18,9 +18,12 @@ implementation-output and existential-binding semantics.
   equalities while hiding the implementing type. Keep the existing distinction between
   ordinary and concrete interface bounds.
 - Associated type members have no generic parameters or defaults of their own. Every
-  implementation assigns each member explicitly. Assignments may refer to interface-level
-  type parameters, as in `Factory<T, Product = Vec<T>>`. Use of other existing binders
-  needs clarification. Interface bounds and equality relationships remain in scope.
+  implementation assigns each member explicitly. Assignments and bindings may refer to
+  existing interface, implementation, or caller parameters, as in
+  `Factory<T, Product = Vec<T>>` or `Item = T` in an implementation of nongeneric
+  `Iterator` for `VecIter<T>`. Implementation parameters must be determined by the
+  target or applied interface arguments, not by associated assignments alone.
+  Interface bounds and equality relationships remain in scope.
 - Interface-value types in declarations already requiring complete annotations, such as
   parameters, results, and fields, must fully specify their associated types. Locals
   may infer associated bindings using the ordinary local inference rules. A projection
@@ -53,9 +56,17 @@ implementation-output and existential-binding semantics.
   the current cursor, consuming skipped items and the returned item. An overrun
   consumes available items until `None`; negative arguments fail before advancement.
   Signed/unsigned integer types and related literal inference changes are out of scope.
+- Optimized `nth` implementations may omit callbacks for discarded items. The default
+  repeated-`next` implementation does not impose a universal callback-equivalence rule.
+  Callback behavior must be documented by the adapter; whether standard `MapIter::nth`
+  should deliberately forward skipping to its inner iterator remains a decision.
 - Standard vector iteration retains the vector's shared storage and a cursor. Reads
   observe live mutations and check the current bounds on advancement; construction
-  does not copy the collection. Index behavior under insertions/removals needs detail.
+  does not copy the collection. Each successful `next` advances the numeric cursor
+  by one, and mutation does not adjust it. Insertions/removals before it may repeat/skip
+  elements; appends are visible and can prevent termination. A `next` returning `None`
+  does not advance it. Each vector conversion creates an independent cursor, while
+  aliases of one iterator share consumption.
 - `None` need not be permanent: an iterator may resume on a later call. Supply a fused
   adapter that permanently closes after its first `None`. Fusion is not required of
   the base iterator protocol.
@@ -63,6 +74,37 @@ implementation-output and existential-binding semantics.
   using canonical core interfaces with associated `Output` types. Preserve existing
   equality semantics. Compound assignment, comparison, indexing, and bitwise operator
   integration are separate follow-up designs.
+
+## Concrete adapter chains
+
+Adapters retain their inner iterator as a generic parameter. For example, a concrete
+chain can have the shape `MapIter<StepByIter<VecIter<T>>, U>`, then be packaged as
+`Iterator<Item = U>` where a caller requires an interface value. Construction and
+composition do not require an existential at each adapter layer. ADR 0031 records
+this representation decision.
+
+The long-term goal is near-zero adapter overhead through monomorphization and
+optimization. Concrete generic types make static selection possible; removing
+wrapper allocations and callback indirection also requires compiler optimization
+that preserves observable class identity and aliasing. The current class model is
+heap allocated, and callable types are structural. This design does not claim an
+immediate allocation-free or fully inlined implementation.
+
+The API placement of adapter construction still needs a decision: concrete interface
+methods and generic library helpers have different evidence requirements and access
+through an already existential iterator.
+
+## Rust reference behavior
+
+Checked on 2026-10-27: Rust's `Map` implementation supplies `next`, `try_fold`, and
+`fold`, but does not override `nth` or `advance_by`. Consequently, for a finite source
+yielding `0..6` drained through `step_by(2)`, `map(f).step_by(2)` invokes `f` on all
+six inputs, whereas `step_by(2).map(f)` invokes it only on `0`, `2`, and `4`. This is
+an inference from the [Map implementation](https://doc.rust-lang.org/src/core/iter/adapters/map.rs.html#99-140)
+and [StepBy implementation](https://doc.rust-lang.org/src/core/iter/adapters/step_by.rs.html).
+The [step_by contract](https://doc.rust-lang.org/std/iter/trait.Iterator.html#method.step_by)
+permits variation in when ignored elements are pulled; it does not by itself
+promise that a preceding mapper's effects are omitted.
 
 ## Existing implementation
 
@@ -78,11 +120,10 @@ implementation-output and existential-binding semantics.
 
 ## Open design areas
 
-- Use of existing generic binders in associated assignments and interface bindings.
 - Dynamic method signatures containing associated projections, and implementation
   selection versus equality checking in generic bodies.
-- Live cursor positions under mutation, multiple iteration, callback effects of
-  optimized `nth`, and the adapter surface on concrete and existential iterators.
+- Standard `MapIter::nth` callback behavior, `StepByIter` advancement timing, and API
+  placement and evidence requirements for concrete adapter construction.
 - Operator dispatch contracts and interaction with ordinary method lookup.
 - Projection equality and normalization in generic bodies and inference, cycles,
   implementation validation, native adapters, and symbolic type representation in HIR.

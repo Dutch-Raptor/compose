@@ -292,6 +292,11 @@ An interface value with fixed associated type bindings preserves those type
 equalities while hiding its implementing type.
 _Avoid_: Interface input argument, runtime type selection
 
+**Associated type projection**:
+A Compose type expression denoting an associated type of a target's applied interface,
+written `<T as Interface>::Item` or an unambiguous shorthand such as `T::Item`.
+_Avoid_: New generic parameter, runtime type lookup
+
 **Iterator**:
 A Compose interface value or implementing value representing an advancing sequence
 with an associated item type. Its `next` operation returns an optional item, and its
@@ -305,9 +310,16 @@ A Compose iterator wrapper that permanently stops yielding items after its first
 _Avoid_: Required iterator guarantee, collection snapshot
 
 **Live vector iterator**:
-A Compose iterator retaining the shared vector and a cursor, reading the vector's
-current contents when advanced rather than copying its elements at construction.
+A Compose iterator retaining the shared vector and a numeric cursor, reading the
+element currently at that position when advanced. Structural changes may skip or
+repeat elements; construction does not copy the collection.
 _Avoid_: Snapshot iterator, mutation-invalidated iterator
+
+**Iterator adapter**:
+A Compose iterator wrapping another iterator with a concrete generic type that
+preserves the inner iterator type. A completed adapter chain may be packaged as an
+existential iterator value.
+_Avoid_: Mandatory existential wrapper, erased adapter chain
 
 **IntoIterator**:
 The Compose interface contract for obtaining an iterator from a value, used by `for`.
