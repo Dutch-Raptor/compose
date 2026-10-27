@@ -280,6 +280,18 @@ in an interface argument, so at most one implementation can apply to a given tar
 type and fully applied interface combination in the analysed program.
 _Avoid_: Inherent interface implementation, activated implementation
 
+**Associated type**:
+A type member of a Compose interface whose value is determined by the coherent
+implementation for a target type and applied interface arguments. Operator result
+types and iterator item types are associated types of their respective contracts.
+_Avoid_: Interface input parameter, implementation selection argument
+
+**Associated type binding**:
+An equality requirement fixing an interface's associated type to a specified type.
+An interface value with fixed associated type bindings preserves those type
+equalities while hiding its implementing type.
+_Avoid_: Interface input argument, runtime type selection
+
 **Newtype pattern**:
 Use of an ordinary nominal struct with one field to adapt or distinguish another type.
 Because the wrapper belongs to its declaring coherence unit, it can coherently implement
