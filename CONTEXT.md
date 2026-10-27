@@ -281,16 +281,33 @@ type and fully applied interface combination in the analysed program.
 _Avoid_: Inherent interface implementation, activated implementation
 
 **Associated type**:
-A type member of a Compose interface whose value is determined by the coherent
-implementation for a target type and applied interface arguments. Operator result
-types and iterator item types are associated types of their respective contracts.
+A type member of a Compose interface whose definition is chosen by the coherent
+implementation for a target type and applied interface arguments. A member may have
+its own type parameters; operator results and iterator items use associated types.
 _Avoid_: Interface input parameter, implementation selection argument
+
+**Associated type family**:
+A Compose associated type with its own type parameters, yielding a type when those
+parameters are supplied. The coherent implementation determines the family definition.
+_Avoid_: Interface input argument, runtime type factory
 
 **Associated type binding**:
 An equality requirement fixing an interface's associated type to a specified type.
 An interface value with fixed associated type bindings preserves those type
 equalities while hiding its implementing type.
 _Avoid_: Interface input argument, runtime type selection
+
+**Iterator**:
+A Compose interface value or implementing value representing an advancing sequence
+with an associated item type. Its `next` operation returns an optional item, and its
+`nth` operation has an overridable default that advances through `next`.
+_Avoid_: Collection, iterable conversion
+
+**IntoIterator**:
+The Compose interface contract for obtaining an iterator from a value, used by `for`.
+Collections obtain cursors and existing iterators use an identity implementation;
+conversion does not itself imply ownership transfer.
+_Avoid_: Iterator, consuming move
 
 **Newtype pattern**:
 Use of an ordinary nominal struct with one field to adapt or distinguish another type.
