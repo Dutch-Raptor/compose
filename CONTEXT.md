@@ -282,14 +282,9 @@ _Avoid_: Inherent interface implementation, activated implementation
 
 **Associated type**:
 A type member of a Compose interface whose definition is chosen by the coherent
-implementation for a target type and applied interface arguments. A member may have
-its own type parameters; operator results and iterator items use associated types.
+implementation for a target type and applied interface arguments. Each implementation
+assigns it explicitly; the member has no parameters or default definition of its own.
 _Avoid_: Interface input parameter, implementation selection argument
-
-**Associated type family**:
-A Compose associated type with its own type parameters, yielding a type when those
-parameters are supplied. The coherent implementation determines the family definition.
-_Avoid_: Interface input argument, runtime type factory
 
 **Associated type binding**:
 An equality requirement fixing an interface's associated type to a specified type.
@@ -300,8 +295,19 @@ _Avoid_: Interface input argument, runtime type selection
 **Iterator**:
 A Compose interface value or implementing value representing an advancing sequence
 with an associated item type. Its `next` operation returns an optional item, and its
-`nth` operation has an overridable default that advances through `next`.
+`nth` operation has an overridable default that advances through `next`; returning
+`None` does not promise permanent exhaustion.
 _Avoid_: Collection, iterable conversion
+
+**Fused iterator adapter**:
+A Compose iterator wrapper that permanently stops yielding items after its first
+`None`, even if the wrapped iterator could later resume.
+_Avoid_: Required iterator guarantee, collection snapshot
+
+**Live vector iterator**:
+A Compose iterator retaining the shared vector and a cursor, reading the vector's
+current contents when advanced rather than copying its elements at construction.
+_Avoid_: Snapshot iterator, mutation-invalidated iterator
 
 **IntoIterator**:
 The Compose interface contract for obtaining an iterator from a value, used by `for`.

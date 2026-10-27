@@ -17,8 +17,10 @@ implementation-output and existential-binding semantics.
 - Existential interface values support fixed associated type bindings, preserving those
   equalities while hiding the implementing type. Keep the existing distinction between
   ordinary and concrete interface bounds.
-- Associated types may declare their own type parameters. Defaults, interface bounds,
-  and equality relationships between associated types are in scope.
+- Associated type members have no generic parameters or defaults of their own. Every
+  implementation assigns each member explicitly. Assignments may refer to interface-level
+  type parameters, as in `Factory<T, Product = Vec<T>>`. Use of other existing binders
+  needs clarification. Interface bounds and equality relationships remain in scope.
 - Interface-value types in declarations already requiring complete annotations, such as
   parameters, results, and fields, must fully specify their associated types. Locals
   may infer associated bindings using the ordinary local inference rules. A projection
@@ -32,19 +34,31 @@ implementation-output and existential-binding semantics.
 - Interface bindings use `Iterator<Item = Int>` or `Add<Rhs, Output = Result>`.
 - Ambiguous shorthand projections require qualification rather than selecting a
   declaration by lookup order.
-- The syntax of family parameters, family bindings, and defaults still needs detail.
+- Member-level families such as `type Product<T>;` and defaults such as
+  `type Product = Self;` in an interface are outside the design. A matching assignment
+  in an implementation is still valid.
 
 ## Accepted language integration
 
 - Separate `Iterator` from `IntoIterator`. The latter obtains an iterator for `for`,
   with an identity implementation for existing iterators. Conversion does not imply
-  ownership transfer. Mutation, aliasing, and cursor guarantees still need detail.
+  ownership transfer. Iterators follow ordinary value semantics: aliases of a class
+  iterator share state, and conversion of an existing iterator preserves its cursor.
 - `Iterator::next(self)` returns `Option<Self::Item>`. Enum and `Option` support is an
   explicit prerequisite, to be designed separately rather than bypassed with a
   different iterator exhaustion protocol.
 - `Iterator::nth` is a member with an overridable default implementation that advances
   through `next` to the requested item. Implementations may inherit this body; the
-  method is part of the contract. Indexing and exhaustion details remain open.
+  method is part of the contract. It uses a zero-based nonnegative `Int` relative to
+  the current cursor, consuming skipped items and the returned item. An overrun
+  consumes available items until `None`; negative arguments fail before advancement.
+  Signed/unsigned integer types and related literal inference changes are out of scope.
+- Standard vector iteration retains the vector's shared storage and a cursor. Reads
+  observe live mutations and check the current bounds on advancement; construction
+  does not copy the collection. Index behavior under insertions/removals needs detail.
+- `None` need not be permanent: an iterator may resume on a later call. Supply a fused
+  adapter that permanently closes after its first `None`. Fusion is not required of
+  the base iterator protocol.
 - The operator milestone covers binary `+`, `-`, `*`, `/`, `%` and unary negation,
   using canonical core interfaces with associated `Output` types. Preserve existing
   equality semantics. Compound assignment, comparison, indexing, and bitwise operator
@@ -64,12 +78,11 @@ implementation-output and existential-binding semantics.
 
 ## Open design areas
 
-- Default associated definitions, overrides, and assumptions available to default methods.
-- Family parameter and binding syntax, bounds, and existential use of generic families.
+- Use of existing generic binders in associated assignments and interface bindings.
 - Dynamic method signatures containing associated projections, and implementation
   selection versus equality checking in generic bodies.
-- Iterator mutation and aliasing, `nth` indexing and exhaustion, and guarantees
-  available to `for` and iterator combinators.
+- Live cursor positions under mutation, multiple iteration, callback effects of
+  optimized `nth`, and the adapter surface on concrete and existential iterators.
 - Operator dispatch contracts and interaction with ordinary method lookup.
 - Projection equality and normalization in generic bodies and inference, cycles,
   implementation validation, native adapters, and symbolic type representation in HIR.
