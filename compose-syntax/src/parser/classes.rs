@@ -51,7 +51,12 @@ pub fn class_literal(p: &mut Parser) {
 
     while !p.current().is_terminator() {
         let field = p.marker();
-        p.expect(SyntaxKind::Ident);
+        if !p.at(SyntaxKind::Ident) {
+            p.unexpected("expected a class literal field name", None);
+            p.wrap(field, SyntaxKind::ClassLiteralField);
+            continue;
+        }
+        p.assert(SyntaxKind::Ident);
         if p.eat_if(SyntaxKind::Colon) {
             code_expression(p);
         }
@@ -64,4 +69,18 @@ pub fn class_literal(p: &mut Parser) {
     }
 
     p.expect_closing_delimiter(body, SyntaxKind::RightBrace);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn malformed_class_literal_field_recovers_from_keyword() {
+        let source = crate::parse_body(
+            "String { fn }",
+            crate::FileId::fake("malformed-class-literal.cmps"),
+        );
+
+        assert_eq!(source.to_text(), "String { fn }");
+        assert_eq!(source.errors().len(), 1);
+    }
 }
