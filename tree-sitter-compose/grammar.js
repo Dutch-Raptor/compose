@@ -28,8 +28,8 @@ module.exports = grammar({
     extension_declaration: $ => prec(2, seq(
       optional('pub'),
       'extension',
-      field('name', $.identifier),
       optional($.type_parameters),
+      field('name', $.identifier),
       'for',
       field('target', $.type),
       optional($.where_clause),
@@ -116,7 +116,7 @@ module.exports = grammar({
     inferred_type: _ => '_',
     type_path: $ => seq($._path_segment, repeat(seq('::', $._path_segment))),
     function_type: $ => seq(
-      alias('Fn', $.identifier), $.function_type_parameters, '->', field('result', $.type),
+      'fn', $.function_type_parameters, '->', field('result', $.type),
     ),
     function_type_parameters: $ => seq('(', optional(seq(
       $.function_type_parameter, repeat(seq(',', $.function_type_parameter)), optional(','),

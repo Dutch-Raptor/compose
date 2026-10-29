@@ -144,7 +144,7 @@ fn make() -> super::models::Item<Int> {}
 ================================================================================
 Function types preserve optional named and variadic modes
 ================================================================================
-fn accept(f: Fn(mut Int, ...Display, suffix?: String) -> !, value: _) -> () {}
+fn accept(f: fn(mut Int, ...Display, suffix?: String) -> !, value: _) -> () {}
 --------------------------------------------------------------------------------
 
 (source_file
@@ -155,7 +155,6 @@ fn accept(f: Fn(mut Int, ...Display, suffix?: String) -> !, value: _) -> () {}
         (identifier)
         (type
           (function_type
-            (identifier)
             (function_type_parameters
               (function_type_parameter
                 (type
@@ -506,3 +505,31 @@ fn convert<T>(value: T) where T: Display + concrete Into<String>, T: concrete Fr
       (identifier)
       (parentheses
         (number)))))
+
+================================================================================
+Extension parameters precede the provider name
+================================================================================
+pub extension<T> VecTools for Vec<T> where T: Display {}
+--------------------------------------------------------------------------------
+
+(source_file
+  (extension_declaration
+    (type_parameters
+      (identifier))
+    (identifier)
+    (type
+      (type_path
+        (identifier))
+      (type_arguments
+        (type
+          (type_path
+            (identifier)))))
+    (where_clause
+      (where_bound
+        (type
+          (type_path
+            (identifier)))
+        (type
+          (type_path
+            (identifier)))))
+    (braces)))

@@ -437,15 +437,11 @@
       }
     },
     "children": {
-      "multiple": true,
+      "multiple": false,
       "required": true,
       "types": [
         {
           "type": "function_type_parameters",
-          "named": true
-        },
-        {
-          "type": "identifier",
           "named": true
         }
       ]

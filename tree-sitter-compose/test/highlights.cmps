@@ -19,7 +19,7 @@ mod inline {
 fn emit<T>(...values: Display, suffix: String = "!") -> () where T: Display + Other, T: Third {
     println(values, suffix);
 }
-fn accept(callback: Fn(mut Int, ...Display, suffix?: String) -> !) -> ! { panic("stop"); }
+fn accept(callback: fn(mut Int, ...Display, suffix?: String) -> !) -> ! { panic("stop"); }
 fn qualified() -> root::models::Record {}
 interface Contract { fn display(self) -> String; }
 interface Builder<T> where T: concrete From<Int> {

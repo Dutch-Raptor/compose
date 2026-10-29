@@ -23,7 +23,7 @@ fn identity<
     value
 }
 fn apply(
-    callback: Fn(
+    callback: fn(
         Int
     ) -> Int
 ) {}

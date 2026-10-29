@@ -126,14 +126,6 @@
             "value": "extension"
           },
           {
-            "type": "FIELD",
-            "name": "name",
-            "content": {
-              "type": "SYMBOL",
-              "name": "identifier"
-            }
-          },
-          {
             "type": "CHOICE",
             "members": [
               {
@@ -144,6 +136,14 @@
                 "type": "BLANK"
               }
             ]
+          },
+          {
+            "type": "FIELD",
+            "name": "name",
+            "content": {
+              "type": "SYMBOL",
+              "name": "identifier"
+            }
           },
           {
             "type": "STRING",
@@ -1291,13 +1291,8 @@
       "type": "SEQ",
       "members": [
         {
-          "type": "ALIAS",
-          "content": {
-            "type": "STRING",
-            "value": "Fn"
-          },
-          "named": true,
-          "value": "identifier"
+          "type": "STRING",
+          "value": "fn"
         },
         {
           "type": "SYMBOL",
@@ -2025,3 +2020,4 @@
   "inline": [],
   "supertypes": []
 }
+
