@@ -46,17 +46,17 @@ fn missing_type_has_a_fix_at_the_original_local_binding() {
             .expect("range")
             .end
     );
-    assert_eq!(text, ": Fn() -> Vec<Item>");
+    assert_eq!(text, ": fn() -> Vec<Item>");
     let rendered = fixture.render(errors[0].clone());
     assert!(
-        rendered.contains("let factory: Fn() -> Vec<Item> = Vec::new"),
+        rendered.contains("let factory: fn() -> Vec<Item> = Vec::new"),
         "{rendered}"
     );
     let snippet = fix.snippet.as_ref().expect("interactive annotation edit");
     assert_eq!(snippet.patch.index(), 0);
     assert_eq!(
         snippet.snippet.to_lsp_snippet(),
-        concat!(": Fn() -> Vec<$", "{1:Item}>$0")
+        concat!(": fn() -> Vec<$", "{1:Item}>$0")
     );
     assert_eq!(
         &snippet.snippet.text()[snippet.snippet.placeholders()[0].range.clone()],
@@ -68,7 +68,7 @@ fn missing_type_has_a_fix_at_the_original_local_binding() {
         engine
             .apply_all("let factory = Vec::new;\nlet alias = factory;\n")
             .expect("apply"),
-        "let factory: Fn() -> Vec<Item> = Vec::new;\nlet alias = factory;\n"
+        "let factory: fn() -> Vec<Item> = Vec::new;\nlet alias = factory;\n"
     );
     assert!(
         !rendered.contains("function return / vector element"),
@@ -86,27 +86,27 @@ fn annotation_fix_uses_the_binding_type_and_links_equal_holes() {
         ),
         (
             "fn identity<T>(value: T) -> T { value } let operation = identity;",
-            ": Fn(T) -> T",
+            ": fn(T) -> T",
             vec![1, 1],
         ),
         (
             "let identity = { value => value };",
-            ": Fn(T1) -> T1",
+            ": fn(T1) -> T1",
             vec![1, 1],
         ),
         (
             "fn first<T, U>(a: T, b: U) -> T { a } let operation = first;",
-            ": Fn(T, U) -> T",
+            ": fn(T, U) -> T",
             vec![1, 2, 1],
         ),
         (
             "fn identity<Element>(value: Element) -> Element { value } let operation = identity;",
-            ": Fn(Element) -> Element",
+            ": fn(Element) -> Element",
             vec![1, 1],
         ),
         (
             "fn identity<Element>(value: Element) -> Element { value } fn keep<Value>(value: Value) -> Value { value } let operation = identity; let alias = keep(operation);",
-            ": Fn(Element) -> Element",
+            ": fn(Element) -> Element",
             vec![1, 1],
         ),
     ] {
@@ -181,7 +181,7 @@ fn inference_requests_identify_the_missing_type_inside_the_definition() {
     for (source, shape, paths) in [
         (
             "let factory = Vec::new;",
-            "Fn() -> Vec<?T1>",
+            "fn() -> Vec<?T1>",
             vec!["function return / vector element"],
         ),
         (
@@ -191,17 +191,17 @@ fn inference_requests_identify_the_missing_type_inside_the_definition() {
         ),
         (
             "fn identity<T>(value: T) -> T { value } let operation = identity;",
-            "Fn(?T1) -> ?T1",
+            "fn(?T1) -> ?T1",
             vec!["function parameter 1", "function return"],
         ),
         (
             "let identity = { value => value };",
-            "Fn(?T1) -> ?T1",
+            "fn(?T1) -> ?T1",
             vec!["function parameter 1", "function return"],
         ),
         (
             "fn first<T, U>(a: T, b: U) -> T { a } let operation = first;",
-            "Fn(?T1, ?T2) -> ?T1",
+            "fn(?T1, ?T2) -> ?T1",
             vec![
                 "function parameter 1",
                 "function parameter 2",
@@ -253,7 +253,7 @@ fn annotation_shapes_only_mark_holes_owned_by_that_request() {
     let first = result.diagnostics().as_slice()[1].to_source_diagnostic();
     assert_eq!(
         first.label_message.as_deref(),
-        Some("partially inferred type: `Fn(?T1, Unknown) -> Unknown`")
+        Some("partially inferred type: `fn(?T1, Unknown) -> Unknown`")
     );
     assert_eq!(first.hints[0], "add a type annotation at this definition");
     assert!(first.notes.is_empty());
@@ -275,7 +275,7 @@ fn generic_names_render_in_messages_type_context_and_declaration_labels() {
         "fn nested<Element>(values: Vec<Element>) -> () {\n",
         "    let wrong: Vec<Int> = values;\n",
         "}\n",
-        "fn function<A, B>(f: Fn(A) -> B) -> () { let wrong: Fn(Int) -> Int = f; }\n",
+        "fn function<A, B>(f: fn(A) -> B) -> () { let wrong: fn(Int) -> Int = f; }\n",
     ));
     let report = fixture.check();
     let errors = report.source_diagnostics();
@@ -291,7 +291,7 @@ fn generic_names_render_in_messages_type_context_and_declaration_labels() {
         "{rendered}"
     );
     assert!(rendered.contains("found type `Vec<Element>`"), "{rendered}");
-    assert!(rendered.contains("found type `Fn(A) -> B`"), "{rendered}");
+    assert!(rendered.contains("found type `fn(A) -> B`"), "{rendered}");
     assert!(!rendered.contains("SymbolId("), "{rendered}");
 }
 
@@ -299,15 +299,15 @@ fn generic_names_render_in_messages_type_context_and_declaration_labels() {
 fn nested_mismatches_show_full_types_as_well_as_the_conflicting_component() {
     for (source, expected, actual, path) in [
         (
-            "fn increment(value: Int) -> Int { value + 1 }\nlet wrong: Fn(Bool) -> Int = increment;",
-            "Fn(Bool) -> Int",
-            "Fn(Int) -> Int",
+            "fn increment(value: Int) -> Int { value + 1 }\nlet wrong: fn(Bool) -> Int = increment;",
+            "fn(Bool) -> Int",
+            "fn(Int) -> Int",
             "function parameter 1",
         ),
         (
-            "fn make() -> Vec<Int> { Vec::new() }\nlet wrong: Fn() -> Vec<Bool> = make;",
-            "Fn() -> Vec<Bool>",
-            "Fn() -> Vec<Int>",
+            "fn make() -> Vec<Int> { Vec::new() }\nlet wrong: fn() -> Vec<Bool> = make;",
+            "fn() -> Vec<Bool>",
+            "fn() -> Vec<Int>",
             "function return / vector element",
         ),
         (
@@ -384,7 +384,7 @@ fn full_mismatch_types_are_frozen_before_rollback_and_later_inference() {
     );
     let rendered = fixture.render(only_diagnostic(&result));
     assert!(
-        rendered.contains("found type `Fn(Int) -> Int`"),
+        rendered.contains("found type `fn(Int) -> Int`"),
         "{rendered}"
     );
 }
@@ -423,7 +423,7 @@ fn declaration_evidence_survives_aliases_and_function_result_projection() {
         ),
         concat!(
             "fn make() -> Vec<Vec<Int>> { Vec::new() }\n",
-            "let factory: [[annotation:Fn() -> Vec<Vec<Int>>]] = make;\n",
+            "let factory: [[annotation:fn() -> Vec<Vec<Int>>]] = make;\n",
             "let mut rows = factory();\n",
             "let flags: Vec<Bool> = Vec::new();\n",
             "rows.[[method:push]]([[bad:flags]]);\n",

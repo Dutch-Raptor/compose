@@ -1,4 +1,4 @@
-fn map<T, U>(f: Fn(T) -> U, x: T) -> U {
+fn map<T, U>(f: fn(T) -> U, x: T) -> U {
     f(x)
 }
 

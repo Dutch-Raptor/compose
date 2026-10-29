@@ -518,6 +518,13 @@ impl<'s> Parser<'s> {
         at
     }
 
+    /// Eat the current token and wrap the eaten tokens from `from` onwards with kind
+    pub(crate) fn eat_and_wrap(&mut self, from: Marker, kind: SyntaxKind) {
+        self.eat();
+        self.wrap(from, kind);
+    }
+
+    /// Wrap the eaten tokens from `from` onwards with kind
     pub(crate) fn wrap(&mut self, from: Marker, kind: SyntaxKind) {
         // The lexer has already placed trivia leading the current token in
         // `nodes`. Keep it outside this node so it can lead the next syntax

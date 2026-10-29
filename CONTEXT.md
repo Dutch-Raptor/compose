@@ -56,7 +56,7 @@ type because `!` satisfies that expected result; likewise, a function value retu
 _Avoid_: Unit-returning callable, runtime-error return
 
 **Panic function**:
-The shadowable, first-class library function with signature `Fn(Display) -> !`.
+The shadowable, first-class library function with signature `fn(Display) -> !`.
 It dynamically dispatches through the Display value and terminates evaluation with
 a runtime failure, which the language cannot currently recover from.
 _Avoid_: Panic statement, process exit

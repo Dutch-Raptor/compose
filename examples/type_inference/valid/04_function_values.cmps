@@ -1,4 +1,4 @@
-fn apply(operation: Fn(Int) -> Int, input: Int) -> Int {
+fn apply(operation: fn(Int) -> Int, input: Int) -> Int {
     operation(input)
 }
 
@@ -8,7 +8,7 @@ fn increment(value: Int) -> Int {
 
 fn main() {
     // Vec::new is a function value; Vec::new() calls that function.
-    let make_numbers: Fn() -> Vec<Int> = Vec::new;
+    let make_numbers: fn() -> Vec<Int> = Vec::new;
     let mut numbers = make_numbers();
     numbers.push(4);
     let answer = apply(increment, 41);

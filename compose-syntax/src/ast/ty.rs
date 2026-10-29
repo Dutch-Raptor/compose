@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn unit_and_function_annotations_parse_without_errors() {
         let source =
-            crate::Source::from_string("types.cmps", "fn apply(f: Fn(Int) -> ()) -> () { f(4); }");
+            crate::Source::from_string("types.cmps", "fn apply(f: fn(Int) -> ()) -> () { f(4); }");
         assert!(
             source.root_node().errors().is_empty(),
             "{:#?}",

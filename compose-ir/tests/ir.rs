@@ -717,7 +717,7 @@ fn emits_while_conditions_and_loop_control_as_structured_regions() {
 #[test]
 fn emits_lambdas_as_functions_with_typed_environment_wiring() {
     let program = program(
-        "fn main() { let offset = 1; let add: Fn(Int) -> Int = { value => value + offset }; let result: Int = add(2); }",
+        "fn main() { let offset = 1; let add: fn(Int) -> Int = { value => value + offset }; let result: Int = add(2); }",
     );
     verify_hir(&program).unwrap();
     assert_eq!(program.functions.len(), 2);

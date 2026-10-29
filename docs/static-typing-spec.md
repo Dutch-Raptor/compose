@@ -59,7 +59,7 @@ Ordinary types:
     Bool
     ()                         // Unit
     Vec<T>
-    Fn(T1, ..., Tn) -> R        // Fixed arity; parameters may be named
+    fn(T1, ..., Tn) -> R        // Fixed arity; parameters may be named
 
 The checker also distinguishes:
 
@@ -159,11 +159,11 @@ successful equalities for arguments one and two remain accepted.
 A single function-valued argument is one structural equality:
 
     fn returns_bool<T>(x: T) -> Bool { true }
-    // needs_int_fn expects Fn(Int) -> Int.
-    let f = returns_bool; // Fn(?A) -> Bool
+    // needs_int_fn expects fn(Int) -> Int.
+    let f = returns_bool; // fn(?A) -> Bool
     needs_int_fn(f);
 
-Matching Fn(?A) -> Bool against Fn(Int) -> Int may tentatively bind ?A = Int.
+Matching fn(?A) -> Bool against fn(Int) -> Int may tentatively bind ?A = Int.
 The return mismatch rejects the whole argument equality, so that tentative binding
 does not survive.
 
@@ -182,7 +182,7 @@ may resolve to a declared parameter.
 
     fn identity<T>(x: T) -> T { x }                   // Valid, including unused.
     fn empty<T>() -> Vec<T> { Vec::new() }            // Valid: element becomes T.
-    fn apply<T, U>(f: Fn(T) -> U, x: T) -> U { f(x) } // Valid without bounds.
+    fn apply<T, U>(f: fn(T) -> U, x: T) -> U { f(x) } // Valid without bounds.
     fn bad<T>() -> T { 4 }                           // Invalid for arbitrary T.
     fn different<T, U>(x: T) -> U { x }              // Invalid for arbitrary T, U.
 
@@ -205,7 +205,7 @@ stores one monomorphic instance shared by all uses:
     b.push(true); // Conflict: both results share make's element type.
 
 Instance method paths are unbound function values: `String::len` has a receiver
-parameter, and `Vec::push` has type `Fn(self: Vec<Item>, value: Item) -> ()`.
+parameter, and `Vec::push` has type `fn(self: Vec<Item>, value: Item) -> ()`.
 Calling `value.method(args)` is equivalent to `Type::method(value, args)`. The
 receiver stays the first parameter when the method is stored or passed to another
 function. A source parameter's `mut` modifier controls reassignment of its local
@@ -373,7 +373,7 @@ origins. Representative selection must not affect ownership.
 Completeness diagnostics are owned by originating definitions. If several distinct
 unresolved types have the same owning definition, issue one diagnostic describing
 its missing parts together. For example, an unused function value of type
-Fn(?A) -> ?B needs one annotation request, while its parameter and return holes
+fn(?A) -> ?B needs one annotation request, while its parameter and return holes
 remain distinct. A shared diagnostic must never equate unrelated type holes.
 
 Do not attach downstream uses to an incomplete-inference diagnostic. Suggest an
@@ -480,8 +480,8 @@ Unknown is not permission to accept arbitrary code as well-typed.
 
 Compare these function types:
 
-    Actual:   Fn(Unknown, ?T) -> ()
-    Expected: Fn(Int,     Bool) -> ()
+    Actual:   fn(Unknown, ?T) -> ()
+    Expected: fn(Int,     Bool) -> ()
 
 The first parameter is blocked by an existing error. The second independently
 establishes ?T = Bool. Retain that inference and classify the overall requirement

@@ -4,8 +4,8 @@
 fn identity<T>(value: T) -> T { value }
 fn increment(value: Int) -> Int { value + 1 }
 fn negate(value: Bool) -> Bool { !value }
-fn apply(operation: Fn(Int) -> Int, input: Int) -> Int { operation(input) }
-fn map<T, U>(f: Fn(T) -> U, input: T) -> U { f(input) }
+fn apply(operation: fn(Int) -> Int, input: Int) -> Int { operation(input) }
+fn map<T, U>(f: fn(T) -> U, input: T) -> U { f(input) }
 
 // 1. Inference evidence must survive compatible uses and multiple aliases.
 fn alias_conflicts() -> () {
@@ -57,9 +57,9 @@ fn structural_conflicts() -> () {
     flags.push(true);
     rows.push(flags);
     let matrix: Vec<Vec<Bool>> = rows;
-    let wrong_parameter: Fn(Bool) -> Int = increment;
-    let wrong_result: Fn(Int) -> Bool = increment;
-    let mut operations: Vec<Fn(Int) -> Int> = Vec::new();
+    let wrong_parameter: fn(Bool) -> Int = increment;
+    let wrong_result: fn(Int) -> Bool = increment;
+    let mut operations: Vec<fn(Int) -> Int> = Vec::new();
     operations.push(negate);
 }
 

@@ -42,7 +42,7 @@ real syntax tree while preserving the semantics in
   supply the identity; whole function spans do not stand in for their names.
 - Named function parameter annotations are already required by parsing. Return
   annotations are optional in the current grammar and need static validation.
-- The type parser currently panics on `(` and cannot represent `Fn(...) -> R`.
+- The type parser currently panics on `(` and cannot represent `fn(...) -> R`.
   Supporting the agreed type surface therefore includes parser/AST work for Unit
   and function types, with diagnostics for malformed annotations instead of panic.
 - Generic binder syntax currently reuses type-argument parsing. It can represent

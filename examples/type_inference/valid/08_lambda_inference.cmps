@@ -45,7 +45,7 @@ let _placeholder_result: Int = inferred_from_placeholder;
 
 // A collection annotation supplies a function type to every lambda element.
 // Parameter types are therefore known while each lambda body is checked.
-let steps: Vec<Fn(Int) -> Int> = [
+let steps: Vec<fn(Int) -> Int> = [
     { value => value + 1 },
     { value => value * 2 },
 ];

@@ -245,18 +245,18 @@ mod tests {
     #[test]
     fn snippet_preserves_plain_text_unicode_and_linked_selections() {
         let mut snippet = Snippet::default();
-        snippet.push_text("é $ \\ : Fn(");
+        snippet.push_text("é $ \\ : fn(");
         let first = IdAllocator::new().allocate();
         snippet.push_placeholder(first, "{unknown}");
         snippet.push_text(") -> ");
         snippet.push_placeholder(first, "ignored for mirrors");
-        assert_eq!(snippet.text(), "é $ \\ : Fn({unknown}) -> {unknown}");
+        assert_eq!(snippet.text(), "é $ \\ : fn({unknown}) -> {unknown}");
         for placeholder in snippet.placeholders() {
             assert_eq!(&snippet.text()[placeholder.range.clone()], "{unknown}");
         }
         assert_eq!(
             snippet.to_lsp_snippet(),
-            r"é \$ \\ : Fn(${1:{unknown\}}) -> ${1}$0"
+            r"é \$ \\ : fn(${1:{unknown\}}) -> ${1}$0"
         );
     }
 

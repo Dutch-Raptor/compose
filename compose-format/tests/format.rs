@@ -153,7 +153,7 @@ fn syntax_families_without_typechecking() {
     for source in [
         "pub mod child {pub fn f()->Int{1}} use child::{f as renamed};",
         "interface I<T> {concrete fn f(self, ...values: T, suffix: String = \"!\") -> T;} impl I<Int> for C {concrete fn f(self, ...values: Int, suffix: String = \"!\") -> Int {values[0]}}",
-        "fn f(callback:Fn(Int, ...Int, suffix?: String)->!){} class Pair<L,R>{left:L,right:R} let pair=Pair{left:1,right:true};",
+        "fn f(callback:fn(Int, ...Int, suffix?: String)->!){} class Pair<L,R>{left:L,right:R} let pair=Pair{left:1,right:true};",
         "let [first,..rest]=[1,2,3]; let x=Pair{a:1,b:2};",
         "fn main(){let mut x=0;while(x<10){x+=1;continue;};for(value in 0..=10){if(value==3){break;};};return;}",
         "let x=match([1,2,3]){[]=>\"empty\",[_,_,..rest] if condition=>7,3|4|5=>8,};",

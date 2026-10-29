@@ -27,6 +27,6 @@ fn main() {
     let result: Int = rect.area();
 
     // Qualified receiver access produces an ordinary unbound function value.
-    let area: Fn(Rect) -> Int = Rect::area;
+    let area: fn(Rect) -> Int = Rect::area;
     let qualified_result: Int = area(rect);
 }

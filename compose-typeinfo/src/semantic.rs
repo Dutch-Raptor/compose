@@ -531,7 +531,7 @@ impl<V, E> fmt::Display for TypeDisplay<'_, V, E> {
                 Ok(())
             }
             TypeExpr::Fn(args, ret) => {
-                f.write_str("Fn(")?;
+                f.write_str("fn(")?;
                 for (i, parameter) in args.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;

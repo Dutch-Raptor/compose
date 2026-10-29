@@ -183,7 +183,7 @@ fn concrete_signatures_defaults_and_overrides_preserve_declared_requirements() {
 fn omitted_function_and_member_results_default_to_unit() {
     for source in [
         "fn main() {} let result: () = main();",
-        "fn stop() { panic(\"stop\"); } let f: Fn() -> () = stop;",
+        "fn stop() { panic(\"stop\"); } let f: fn() -> () = stop;",
         "class Item {} impl Item { fn touch(self) {} fn make() -> Self { Item {} } } let result: () = Item::make().touch();",
         "interface Touch { fn touch(self); } class Item {} impl Touch for Item { fn touch(self) {} } let value: Touch = Item {}; let result: () = value.touch();",
     ] {
@@ -217,10 +217,10 @@ fn output_callables_defaults_and_never() {
     for source in [
         "print(); println(1, true, (), \"text\", [1, 2]); assert(true); assert(false, message: \"details\");",
         "fn fail() -> ! { panic(\"failed\"); } fn number() -> Int { fail(); return 4; }",
-        "fn emit(...values: Display, suffix: String = \"!\") -> () { println(values, suffix); } emit(1, true, suffix: \"?\"); let f: Fn(...Display, suffix?: String) -> () = emit; f(1);",
+        "fn emit(...values: Display, suffix: String = \"!\") -> () { println(values, suffix); } emit(1, true, suffix: \"?\"); let f: fn(...Display, suffix?: String) -> () = emit; f(1);",
         "let offset = 2; let add = { value: Int = offset => value }; let result: Int = add();",
         "fn show<T>(value: T) -> () where T: Display { println(value); } show(1); show(\"text\");",
-        "let die = { => panic(\"failed\"); return 4; }; let f: Fn() -> Int = die;",
+        "let die = { => panic(\"failed\"); return 4; }; let f: fn() -> Int = die;",
     ] {
         assert_valid(source);
     }
@@ -365,11 +365,11 @@ fn body_checking_and_member_discovery_use_collected_interface_contracts() {
 #[test]
 fn callable_modes_and_dead_code_preserve_type_identity() {
     assert_valid(
-        "let f: Fn(a?: Int, b?: Bool) -> Int = { b: Bool = true, a: Int = 1 => a }; let x = f(b: false);",
+        "let f: fn(a?: Int, b?: Bool) -> Int = { b: Bool = true, a: Int = 1 => a }; let x = f(b: false);",
     );
     assert_valid("let captured = 2; let f = { value: Int = captured => value }; let x: Int = f();");
     assert_valid("fn f() -> ! { panic(\"x\"); let f = { => 1 }; f() }");
-    assert_valid("let die = { => panic(\"x\"); { => true } }; let f: Fn() -> Int = die;");
+    assert_valid("let die = { => panic(\"x\"); { => true } }; let f: fn() -> Int = die;");
     for (source, stage) in [
         (
             "fn bad(...values: Int = 1) -> () {}",
@@ -412,14 +412,14 @@ fn callable_modes_and_dead_code_preserve_type_identity() {
 #[test]
 fn checks_contextual_lambdas_local_placeholders_and_implicit_captures() {
     let report = check(
-        "fn apply(f: Fn(Int) -> Int, value: Int) -> Int { f(value) }\n\
+        "fn apply(f: fn(Int) -> Int, value: Int) -> Int { f(value) }\n\
          let offset = 1;\n\
-         let increment: Fn(_) -> _ = { value => value + offset };\n\
+         let increment: fn(_) -> _ = { value => value + offset };\n\
          let result = apply(increment, 2);\n\
-         let replace: Fn(Int) -> Int = { mut value => value = 2; value };\n\
-         let length: Fn(String) -> Int = ({ value => value.len() });\n\
-         let functions: Vec<Fn(Int) -> Int> = [{ value => value + 1 }];\n\
-         let choose: Fn(Int) -> Int = if (true) { { value => value + 1 } } else { { value => value + 2 } };",
+         let replace: fn(Int) -> Int = { mut value => value = 2; value };\n\
+         let length: fn(String) -> Int = ({ value => value.len() });\n\
+         let functions: Vec<fn(Int) -> Int> = [{ value => value + 1 }];\n\
+         let choose: fn(Int) -> Int = if (true) { { value => value + 1 } } else { { value => value + 2 } };",
     );
     assert!(report.is_valid(), "{:?}", report.source_diagnostics());
     let captures = report
@@ -437,7 +437,7 @@ fn checks_contextual_lambdas_local_placeholders_and_implicit_captures() {
 #[test]
 fn later_uses_resolve_lambda_member_obligations() {
     assert_valid(
-        "fn apply(f: Fn(Vec<Int>) -> (), value: Vec<Int>) -> () { f(value) }\n\
+        "fn apply(f: fn(Vec<Int>) -> (), value: Vec<Int>) -> () { f(value) }\n\
          let append = { values => values.push(1); };\n\
          apply(append, Vec::new());",
     );
@@ -529,7 +529,7 @@ fn deferred_member_checks_ignore_rejected_parameter_bindings() {
     // The rejected callable match reaches the parameter before its result conflicts.
     // Its temporary String binding must not resolve the pending len access.
     let text = r#"
-        fn reject(operation: Fn(String) -> Bool) {}
+        fn reject(operation: fn(String) -> Bool) {}
         let length = { value => value.len(); 1 };
         reject(length);
         let result = length([true]);
@@ -587,14 +587,14 @@ fn nested_lambdas_capture_transitively_and_keep_return_boundaries() {
         "let offset = 1; let make = { value => { extra => value + extra + offset } }; let add = make(2); let result: Int = add(3);",
     );
     assert_valid(
-        "fn outer() -> Bool { let f: Fn(Int) -> Int = { value => return value; }; f(1); true }",
+        "fn outer() -> Bool { let f: fn(Int) -> Int = { value => return value; }; f(1); true }",
     );
 }
 
 #[test]
 fn inference_placeholders_work_recursively_only_in_local_annotations() {
     assert_valid(
-        "let values: Vec<_> = [1, 2]; let mapper: Fn(_) -> Vec<_> = { value => [value] }; let result: Vec<Int> = mapper(1);",
+        "let values: Vec<_> = [1, 2]; let mapper: fn(_) -> Vec<_> = { value => [value] }; let result: Vec<Int> = mapper(1);",
     );
     for text in [
         "fn bad(value: _) -> Int { 1 }",
@@ -839,7 +839,7 @@ fn checked_bodies_export_normalized_calls_and_place_capabilities() {
 fn generic_call_arguments_establish_unit_before_the_local_annotation() {
     let text = concat!(
         "fn identity<T>(value: T) -> T { value }\n",
-        "fn map<T, U>(f: Fn(T) -> U, input: T) -> U { f(input) }\n",
+        "fn map<T, U>(f: fn(T) -> U, input: T) -> U { f(input) }\n",
         "fn generic_can_be_unit() -> () { let b: Int = map(identity, ()); }\n",
     );
     let report = check(text);
@@ -925,7 +925,7 @@ fn mutable_parameters_only_allow_local_rebinding() {
 #[test]
 fn parameter_mutability_is_not_part_of_function_type_identity() {
     assert_valid(
-        "fn replace(mut value: Int) -> Int { value = 2; value } fn apply(f: Fn(Int) -> Int) -> Int { f(1) } let result = apply(replace);",
+        "fn replace(mut value: Int) -> Int { value = 2; value } fn apply(f: fn(Int) -> Int) -> Int { f(1) } let result = apply(replace);",
     );
 }
 
@@ -969,7 +969,7 @@ fn checks_generic_inherent_associated_and_receiver_methods() {
         }
         let boxed: Box<Int> = Box::make(4);
         let value: Int = boxed.get();
-        let unbound: Fn(Box<Int>) -> Int = Box::get;
+        let unbound: fn(Box<Int>) -> Int = Box::get;
         ",
     );
 
@@ -987,7 +987,7 @@ fn signatures_are_independent_and_generic_references_instantiate_freshly() {
     assert_valid("fn recur(x: Int) -> Int { recur(x) }");
     assert_valid("fn outer(x: Int) -> Int { fn inner<T>(v: T) -> T { v } inner(x) }");
     assert_valid(
-        "fn apply(f: Fn(Int) -> Int) -> Int { f(4) } fn id(x: Int) -> Int { x } let n = apply(id);",
+        "fn apply(f: fn(Int) -> Int) -> Int { f(4) } fn id(x: Int) -> Int { x } let n = apply(id);",
     );
     for text in [
         "fn wrong<T>(x: T) -> Int { x }",
@@ -1073,7 +1073,7 @@ fn malformed_bodies_do_not_block_readable_signatures_or_other_functions() {
         "fn () -> Int { 1 }",
         "fn f() -> Int",
         "fn f(x: ()) -> () { x }",
-        "fn f(x: Fn(Int) ->) -> Int { 1 }",
+        "fn f(x: fn(Int) ->) -> Int { 1 }",
         "fn f<T<Int>>() -> Int { 4 }",
         "fn f() -> () { let x = ; }",
     ] {
@@ -1535,6 +1535,6 @@ fn concrete_bound_error_explanation_examples_match_the_static_checker() {
 #[test]
 fn generic_implementation_slots_match_nested_function_types() {
     assert_valid(
-        "interface Call<T> { fn run(self,input:T) -> Int; } class Label{} impl<T> Call<Fn(T)->T> for Label { fn run(self,input:Fn(T)->T)->Int {1} } let result = Label{}.run({x=>x+1});",
+        "interface Call<T> { fn run(self,input:T) -> Int; } class Label{} impl<T> Call<fn(T)->T> for Label { fn run(self,input:fn(T)->T)->Int {1} } let result = Label{}.run({x=>x+1});",
     );
 }

@@ -406,7 +406,7 @@ fn annotation_snippet(
                 }
             }
             Type::Fn(parameters, result) => {
-                snippet.push_text("Fn(");
+                snippet.push_text("fn(");
                 for (index, parameter) in parameters.iter().enumerate() {
                     if index > 0 {
                         snippet.push_text(", ");

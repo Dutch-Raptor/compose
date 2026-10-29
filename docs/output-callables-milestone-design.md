@@ -35,7 +35,7 @@ arguments use ordinary eager, left-to-right evaluation; an explicit assertion
 message is evaluated even when the assertion succeeds. A future lazy message can
 use a callable parameter.
 
-Function types expose modes, as in `Fn(Int, ...Display, message?: String) -> ()`.
+Function types expose modes, as in `fn(Int, ...Display, message?: String) -> ()`.
 Diagnostic-only positional labels are removed. Compatibility requires matching
 fixed parameters, variadic presence and element types, and optional named parameters
 by name and type. Named declaration order and defaults are not part of the type.
@@ -49,7 +49,7 @@ instantiation model; storing a generic reference produces one monomorphic value.
 positions denote existential values carrying a concrete value and an implementation
 witness; generic bounds such as `where T: Display` remain distinct. Output arguments are
 independently packaged as Display values, allowing heterogeneous variadic calls.
-`panic` has signature `Fn(Display) -> !` and uses dynamic dispatch.
+`panic` has signature `fn(Display) -> !` and uses dynamic dispatch.
 
 Expected interface types trigger existential packaging. Semantic results retain an
 expression's source type, target interface, and selected implementation in a separate
@@ -177,8 +177,8 @@ Callable and block tails now honor explicit semicolon value discards.
 | Existing `Vec<Int>` expected as `Vec<Display>` | Reject automatic container conversion. |
 | `if c { 42 } else { panic("stop") }` | Result Int; panic branch does not constrain it to !. |
 | Both conditional branches call a Never-returning function | Result ! and no normal completion. |
-| `fn abort() -> ! { panic("stop") }` | Valid; indirect calls through a Fn() -> ! also do not complete. |
-| Same-parameter Fn returning ! expected as Fn returning Int | Directional compatibility; function types remain distinct. |
+| `fn abort() -> ! { panic("stop") }` | Valid; indirect calls through a fn() -> ! also do not complete. |
+| Same-parameter function type returning ! expected as one returning Int | Directional compatibility; function types remain distinct. |
 | Int-returning function with `panic(...); return 4;` | Valid with an unreachable-region warning. |
 | Int-returning function with `panic(...); return false;` | Return mismatch remains an error. |
 | Unconstrained lambda with panic followed by a dead return | Infer !; dead return does not widen the result. |

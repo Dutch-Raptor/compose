@@ -247,7 +247,7 @@ visitor still needs equivalent behavior for unchecked execution.
    previously invalid list-free closures into valid ones.
 3. **Feed the checker capture bindings.** A lambda frame maps each capture symbol to the
    source binding's inference type in the shared solver. Plain and `mut` have the same
-   value type; mutability affects assignment checks, not the structural `Fn(...) -> ...`
+   value type; mutability affects assignment checks, not the structural `fn(...) -> ...`
    type.
 4. **Replace E0010's global rule.** E0010 remains useful only for closed lists. Remove the
    interpreter path that treats every discovered free name as an error for list-free
