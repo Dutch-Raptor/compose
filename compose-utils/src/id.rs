@@ -266,7 +266,7 @@ impl<I: Id> AtomicIdAllocator<I> {
     pub fn allocate(&self) -> I {
         let id = self
             .next
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)
             })
             .expect("typed identifier space exhausted");
