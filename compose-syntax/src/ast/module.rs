@@ -1,7 +1,9 @@
 //! Module contents, declarations, and structured `use` tree views.
 
 use crate::ast::macros::node;
-use crate::ast::{AstNode, ClassDecl, Expr, FnItem, Ident, ImplBlock, InterfaceDecl, Str};
+use crate::ast::{
+    AstNode, ClassDecl, Expr, ExtensionDecl, FnItem, Ident, ImplBlock, InterfaceDecl, Str,
+};
 use crate::{Span, SyntaxKind, SyntaxNode, ast};
 use ecow::EcoString;
 
@@ -33,6 +35,10 @@ impl<'a> ModuleContents<'a> {
     }
 
     pub fn implementations(self) -> impl DoubleEndedIterator<Item = ImplBlock<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+
+    pub fn extensions(self) -> impl DoubleEndedIterator<Item = ExtensionDecl<'a>> {
         self.0.children().filter_map(SyntaxNode::cast)
     }
 }

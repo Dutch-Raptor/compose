@@ -1,0 +1,33 @@
+interface FromStr {
+    concrete fn from_str(str: String) -> Self;
+}
+
+impl FromStr for Int {
+    concrete fn from_str(str: String) -> Self {
+        4
+    }
+}
+
+impl<T> FromStr for Vec<T>
+where
+    T: FromStr, {
+    concrete fn from_str(str: String) -> Self {
+        Vec::new()
+    }
+}
+
+extension StringParse for String {
+    fn parse<T>(self) -> T
+    where
+        T: concrete FromStr,
+    {
+        T::from_str(self)
+    }
+}
+
+fn main() {
+    let x = String::parse("4");
+    takes_int(x)
+}
+
+fn takes_int(x: Vec<Int>) {}

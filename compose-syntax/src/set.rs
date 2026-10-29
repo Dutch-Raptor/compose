@@ -74,8 +74,16 @@ pub const ASSIGN_OP: SyntaxSet = syntax_set![
     PipeEq,
 ];
 
-pub const MODULE_ITEMS: SyntaxSet =
-    syntax_set![PubKW, ModKW, UseKW, InterfaceKW, FnKW, ClassKW, ImplKW,];
+pub const MODULE_ITEMS: SyntaxSet = syntax_set![
+    PubKW,
+    ModKW,
+    UseKW,
+    InterfaceKW,
+    FnKW,
+    ClassKW,
+    ExtensionKW,
+    ImplKW,
+];
 
 pub const ATOMIC_EXPR: SyntaxSet = syntax_set![
     Lt,

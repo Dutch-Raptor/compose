@@ -215,6 +215,9 @@ impl MemberResolution<'_, '_> {
             .filter(|member| {
                 member.name == name
                     && member.receiver != compose_typeinfo::Receiver::Associated
+                    && member
+                        .extension
+                        .is_none_or(|provider| self.file.extension_visible(provider, access))
                     && self.method_owner_applies(&member.owner, receiver, access)
             })
             .map(|member| member.symbol)
@@ -223,7 +226,9 @@ impl MemberResolution<'_, '_> {
         let inherent: Vec<_> = candidates
             .iter()
             .copied()
-            .filter(|symbol| !is_interface_member(self.file, *symbol))
+            .filter(|symbol| {
+                !is_interface_member(self.file, *symbol) && !is_extension_member(self.file, *symbol)
+            })
             .collect();
         if inherent.is_empty() {
             candidates
@@ -541,4 +546,12 @@ pub(super) fn is_interface_member(file: &Checker<'_>, symbol: FunctionId) -> boo
                     if file.interface.contains(identity)
             )
         })
+}
+
+/// `is_extension_member` reports whether a callable belongs to a named extension.
+pub(super) fn is_extension_member(file: &Checker<'_>, symbol: FunctionId) -> bool {
+    file.declarations
+        .members()
+        .find(|member| member.symbol == symbol)
+        .is_some_and(|member| member.extension.is_some())
 }

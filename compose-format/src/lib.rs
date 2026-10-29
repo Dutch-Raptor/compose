@@ -245,7 +245,12 @@ fn statement_container<'a>(
         }
         if matches!(
             node.kind(),
-            K::CodeBlock | K::Lambda | K::ModuleDecl | K::ImplBlock | K::InterfaceDecl
+            K::CodeBlock
+                | K::Lambda
+                | K::ModuleDecl
+                | K::ImplBlock
+                | K::InterfaceDecl
+                | K::ExtensionDecl
         ) {
             let start_kind = if node.kind() == K::Lambda {
                 K::Arrow

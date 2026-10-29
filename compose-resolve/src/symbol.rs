@@ -354,6 +354,8 @@ pub enum SymbolKind {
     Function,
     /// Class field declaration.
     Field,
+    /// Named extension declaration.
+    Extension,
     /// Type, interface, or type-parameter declaration.
     Type,
     /// Module binding.
@@ -369,6 +371,7 @@ impl Display for SymbolKind {
             Self::Param => write!(f, "parameter"),
             Self::Function => write!(f, "function"),
             Self::Field => write!(f, "field"),
+            Self::Extension => write!(f, "extension"),
             Self::Type => write!(f, "type"),
             Self::Module => write!(f, "module"),
             Self::Static => write!(f, "static variable"),
@@ -462,6 +465,7 @@ mod tests {
             SymbolKind::Param,
             SymbolKind::Function,
             SymbolKind::Field,
+            SymbolKind::Extension,
             SymbolKind::Type,
             SymbolKind::Module,
             SymbolKind::Static,
@@ -503,6 +507,7 @@ mod tests {
             SymbolKind::Param,
             SymbolKind::Function,
             SymbolKind::Field,
+            SymbolKind::Extension,
             SymbolKind::Type,
             SymbolKind::Module,
             SymbolKind::Static,

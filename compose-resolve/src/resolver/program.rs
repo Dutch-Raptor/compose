@@ -5,7 +5,7 @@ use crate::symbol::{SymbolKind, SymbolOrigin};
 use crate::{NameResolver, ProgramResolution, ResolutionResult, Symbol};
 use compose_project::{ModuleGraph, ModuleId, ProjectDiagnostic};
 use compose_syntax::ast::{
-    AstNode, ClassDecl, FnItem, ImportPath, InterfaceDecl, ModuleDecl, UseDecl,
+    AstNode, ClassDecl, ExtensionDecl, FnItem, ImportPath, InterfaceDecl, ModuleDecl, UseDecl,
 };
 use compose_syntax::{Span, SyntaxKind, SyntaxNode};
 use compose_utils::id::ScopedIdStore;
@@ -27,6 +27,8 @@ pub enum DeclarationKind {
     Class,
     /// Interface declaration.
     Interface,
+    /// Named extension declaration.
+    Extension,
 }
 
 #[derive(Clone, Debug)]
@@ -334,6 +336,7 @@ impl NameResolver<'_, '_> {
                 DeclarationKind::Module(_) => SymbolKind::Module,
                 DeclarationKind::Function => SymbolKind::Function,
                 DeclarationKind::Class | DeclarationKind::Interface => SymbolKind::Type,
+                DeclarationKind::Extension => SymbolKind::Extension,
             });
             if let DeclarationKind::Module(module) = declaration.kind {
                 let source = &graph[module].source;
@@ -415,6 +418,7 @@ impl NameResolver<'_, '_> {
         let body = module.body_node();
         let imports: Vec<_> = body.children().filter_map(SyntaxNode::cast).collect();
         self.resolve_code(
+            body.children().filter_map(SyntaxNode::cast).collect(),
             body.children().filter_map(SyntaxNode::cast).collect(),
             body.children().filter_map(SyntaxNode::cast).collect(),
             body.children().filter_map(SyntaxNode::cast).collect(),
@@ -828,6 +832,8 @@ impl ProgramIndex {
                 } else if let Some(item) = node.cast::<InterfaceDecl<'_>>() {
                     item.try_name()
                         .map(|name| (name, item.is_public(), DeclarationKind::Interface))
+                } else if let Some(item) = node.cast::<ExtensionDecl<'_>>() {
+                    Some((item.name(), item.is_public(), DeclarationKind::Extension))
                 } else {
                     None
                 };

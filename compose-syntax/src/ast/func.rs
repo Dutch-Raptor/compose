@@ -55,6 +55,13 @@ impl<'a> Lambda<'a> {
             .skip_while(|n| n.kind() != SyntaxKind::Arrow)
             .filter_map(SyntaxNode::cast)
     }
+
+    pub fn extensions(self) -> impl Iterator<Item = crate::ast::ExtensionDecl<'a>> {
+        self.0
+            .children()
+            .skip_while(|n| n.kind() != SyntaxKind::Arrow)
+            .filter_map(SyntaxNode::cast)
+    }
 }
 
 node! {

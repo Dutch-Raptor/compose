@@ -6,6 +6,7 @@
 mod classes;
 mod control_flow;
 mod expressions;
+mod extensions;
 mod funcs;
 mod implementations;
 mod items;

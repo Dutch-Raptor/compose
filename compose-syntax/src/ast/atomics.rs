@@ -84,6 +84,10 @@ impl<'a> CodeBlock<'a> {
     pub fn implementations(self) -> impl DoubleEndedIterator<Item = crate::ast::ImplBlock<'a>> {
         self.0.children().filter_map(SyntaxNode::cast)
     }
+
+    pub fn extensions(self) -> impl DoubleEndedIterator<Item = crate::ast::ExtensionDecl<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
 }
 
 node! {

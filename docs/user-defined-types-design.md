@@ -146,6 +146,11 @@ impl<T> Box<T> { /* general members */ }
 impl Box<Int> { /* Int-only members */ }
 ```
 
+Every implementation parameter must connect to the implementation header. The target type is an
+anchor for inherent and interface implementations; the implemented interface is also an anchor
+for interface implementations. Predicates connect parameters transitively by the same rule used
+for extensions.
+
 Concrete implementations may add distinct names. Overlapping applicable implementations
 may not contribute the same callable name. Specialization and most-specific selection are
 deferred.
@@ -165,6 +170,54 @@ pub extension RectTools for Rect {
     }
 }
 ```
+
+Declaration-wide generic parameters bind after the `extension` keyword. Use them when the
+target type or several members share the parameter:
+
+```compose
+pub extension<T> VecFallback for Vec<T> {
+    pub fn fallback(self, value: T) -> T {
+        value
+    }
+}
+```
+
+Extension parameters follow the implementation rule, with the target type as their direct
+anchor. A parameter is connected when it appears in the target or in a predicate with a parameter
+that is already connected.
+Predicate connections are transitive, so this extension constrains both `U` and `V`:
+
+```compose
+pub extension<T, U, V> Related for Foo<T>
+where
+    U: From<T>,
+    V: From<U>,
+{
+    // ...
+}
+```
+
+A predicate containing only parameters disconnected from the target does not constrain them.
+Member signatures and bodies do not create connections. Move a disconnected parameter onto the
+generic function that uses it.
+
+A parameter used by only one member belongs to that generic function instead:
+
+```compose
+pub extension StringParse for String {
+    pub fn parse<T>(self) -> T
+    where
+        T: concrete FromStr,
+    {
+        T::from_str(self)
+    }
+}
+
+let value: Int = "4".parse();
+```
+
+The expected result type selects `T` in this example. Without enough receiver, argument, or
+expected-result information to determine the generic arguments, the call remains ambiguous.
 
 Extensions can use only members visible from their defining module and receive no special
 access to their target. The extension's visibility controls whether other modules can

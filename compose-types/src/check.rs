@@ -18,7 +18,7 @@ use compose_resolve::symbol::{FieldSymbol, FunctionSymbol, SymbolKey, SymbolKind
 use compose_resolve::{ExprId, ExprIdTable, NameResolver, ResolutionResult, SymbolId};
 use compose_syntax::ast::ty::{Type as AstType, TypeForm};
 use compose_syntax::ast::{
-    AstNode, ClassDecl, Expr, FnItem, ImplBlock, InterfaceDecl, ParamKind, Pattern,
+    AstNode, ClassDecl, Expr, ExtensionDecl, FnItem, ImplBlock, InterfaceDecl, ParamKind, Pattern,
 };
 use compose_syntax::{Span, SyntaxNode};
 use compose_typeinfo::{FieldId, FieldSlot, FunctionId, ImplementationId, TypeParameterId};
@@ -120,16 +120,13 @@ impl ClassLayout {
     }
 }
 
-fn interface_visible(
-    resolution: &ResolutionResult,
+fn enclosing_scope<'a>(
+    resolution: &'a ResolutionResult,
     ids: &ExprIdTable,
-    types: &BTreeMap<SymbolId, DeclaredType>,
-    prelude: &std::collections::HashSet<compose_typeinfo::TypeName>,
-    identity: &compose_typeinfo::TypeName,
     span: Span,
-) -> bool {
+) -> Option<&'a compose_resolve::scope::Scope> {
     let access_range = span.range();
-    let mut current = resolution
+    resolution
         .scopes()
         .iter()
         .filter_map(|scope| {
@@ -155,7 +152,18 @@ fn interface_visible(
                         if Some(*module) == source_module
                 )
             })
-        });
+        })
+}
+
+fn interface_visible(
+    resolution: &ResolutionResult,
+    ids: &ExprIdTable,
+    types: &BTreeMap<SymbolId, DeclaredType>,
+    prelude: &std::collections::HashSet<compose_typeinfo::TypeName>,
+    identity: &compose_typeinfo::TypeName,
+    span: Span,
+) -> bool {
+    let mut current = enclosing_scope(resolution, ids, span);
 
     let mut names = BTreeSet::new();
     while let Some(scope) = current {
@@ -181,6 +189,49 @@ fn interface_visible(
     prelude.contains(identity) && !names.contains(&identity.to_string())
 }
 
+fn symbol_visible(
+    resolution: &ResolutionResult,
+    ids: &ExprIdTable,
+    symbol: SymbolId,
+    span: Span,
+) -> bool {
+    let Some(mut current) = enclosing_scope(resolution, ids, span) else {
+        return false;
+    };
+    let access_module = match current.source() {
+        compose_resolve::scope::ScopeSource::ModuleRoot { module }
+        | compose_resolve::scope::ScopeSource::Expr { module, .. } => *module,
+    };
+    if resolution
+        .symbol_table()
+        .get(symbol)
+        .is_none_or(|provider| provider.module_id != access_module)
+    {
+        return false;
+    }
+    let canonical = resolution.symbol_table().canonical(symbol);
+    let mut names = BTreeSet::new();
+    loop {
+        let scope = current;
+        for (name, candidate) in scope.bindings() {
+            if names.insert(name.to_owned())
+                && resolution.symbol_table().canonical(candidate) == canonical
+            {
+                return true;
+            }
+        }
+        let Some(parent) = scope.parent().and_then(|parent| {
+            resolution
+                .scopes()
+                .iter()
+                .find(|scope| scope.id() == parent)
+        }) else {
+            return false;
+        };
+        current = parent;
+    }
+}
+
 /// Member discovery is an adapter concern; the solver sees callable signatures.
 #[derive(Clone)]
 pub struct Member {
@@ -192,6 +243,8 @@ pub struct Member {
     pub symbol: FunctionId,
     /// Required access to the receiver, or an associated call.
     pub receiver: compose_typeinfo::Receiver,
+    /// Visible provider required when lookup obtains this callable from a named extension.
+    pub extension: Option<SymbolId>,
 }
 
 #[derive(Clone)]
@@ -252,6 +305,19 @@ struct ImplementationHeader {
     interface: Option<DeclaredType>,
 }
 
+struct ExtensionHeader {
+    parameters: Vec<TypeParameterId>,
+    bounds: Vec<crate::solver::DeclaredBound>,
+    owner: DeclaredType,
+}
+
+#[derive(Clone, Copy)]
+enum MemberRegistration {
+    None,
+    Inherent,
+    Extension(SymbolId),
+}
+
 struct InterfaceOverride<'a> {
     implementation_parameters: &'a [TypeParameterId],
     owner: &'a DeclaredType,
@@ -274,6 +340,46 @@ fn declared_type_mentions(ty: &DeclaredType, binder: TypeParameterId) -> bool {
                 || declared_type_mentions(result, binder)
         }
         _ => false,
+    }
+}
+
+/// `constrained_declaration_parameters` returns parameters connected to header types through
+/// bounds.
+fn constrained_declaration_parameters<'a>(
+    anchors: impl IntoIterator<Item = &'a DeclaredType>,
+    bounds: &[crate::solver::DeclaredBound],
+    parameters: &[TypeParameterId],
+) -> BTreeSet<TypeParameterId> {
+    let anchors: Vec<_> = anchors.into_iter().collect();
+    let mut constrained: BTreeSet<_> = parameters
+        .iter()
+        .copied()
+        .filter(|parameter| {
+            anchors
+                .iter()
+                .any(|anchor| declared_type_mentions(anchor, *parameter))
+        })
+        .collect();
+
+    loop {
+        let previous_len = constrained.len();
+        for (subject, interface, _) in bounds {
+            let mentions = |parameter| {
+                declared_type_mentions(subject, parameter)
+                    || declared_type_mentions(interface, parameter)
+            };
+            if constrained.iter().copied().any(mentions) {
+                constrained.extend(
+                    parameters
+                        .iter()
+                        .copied()
+                        .filter(|parameter| mentions(*parameter)),
+                );
+            }
+        }
+        if constrained.len() == previous_len {
+            return constrained;
+        }
     }
 }
 
@@ -455,6 +561,10 @@ impl Checker<'_> {
             identity,
             span,
         )
+    }
+
+    pub(crate) fn extension_visible(&self, extension: SymbolId, span: Span) -> bool {
+        symbol_visible(self.source.resolution, self.source.ids, extension, span)
     }
 }
 
@@ -666,7 +776,7 @@ impl Checker<'_, InterfaceCollector> {
         interface_bounds: &[crate::solver::DeclaredBound],
         self_parameter: TypeParameterId,
     ) -> Option<FunctionId> {
-        self.collect_method(method, parameters, self_ty, false);
+        self.collect_method(method, parameters, self_ty, MemberRegistration::None);
         let symbol = method
             .try_name()
             .and_then(|name| self.function(name.span()))?;
@@ -713,6 +823,7 @@ impl Checker<'_, InterfaceCollector> {
             } else {
                 compose_typeinfo::Receiver::Shared
             },
+            extension: None,
         });
         Some(symbol)
     }
@@ -1093,12 +1204,79 @@ impl Checker<'_, InterfaceCollector> {
         }
     }
 
-    fn implementation_header(
+    fn collect_extension(&mut self, extension: ExtensionDecl<'_>) {
+        let Some(provider) = self.symbol(extension.name().span()) else {
+            return;
+        };
+        let parameter_sources = self.declaration_parameter_sources(extension.type_args());
+        let parameters = self.declaration_parameters(extension.type_args());
+        self.declarations.declare_binders(&parameters);
+        let generics = parameters.iter().copied().collect();
+        let header = ExtensionHeader {
+            parameters,
+            bounds: self.bounds(extension.bounds(), &generics),
+            owner: self.annotation(extension.target(), &generics),
+        };
+        let constrained = constrained_declaration_parameters(
+            std::iter::once(&header.owner),
+            &header.bounds,
+            &header.parameters,
+        );
+        for parameter in &header.parameters {
+            if !constrained.contains(parameter)
+                && let Some((parameter, span)) = parameter_sources.get(parameter)
+            {
+                self.add_diagnostic(
+                    SourceDiagnostic::error(
+                        *span,
+                        format!("type parameter `{parameter}` is unconstrained"),
+                    )
+                    .with_label_message("not connected to the extension target")
+                    .with_label(compose_syntax::Label::secondary(
+                        extension.target().span(),
+                        format!("no predicate connects `{parameter}` to this target type"),
+                    ))
+                    .with_note(
+                        "an extension parameter must appear in the target type or share a predicate with a parameter connected to it",
+                    )
+                    .with_hint(format!(
+                        "use `{parameter}` in the extension target or connect it through a predicate"
+                    ))
+                    .with_hint(format!(
+                        "otherwise remove `{parameter}` from the extension and declare it on the method that uses it"
+                    )),
+                );
+            }
+        }
+        let mut names = BTreeSet::new();
+        for method in extension.methods() {
+            if method.try_body().is_none() {
+                self.error(method.span(), "extension method requires a body");
+            }
+            if !names.insert(method.name().as_str().to_owned()) {
+                self.error(method.name().span(), "duplicate extension member");
+            }
+            self.collect_method(
+                method,
+                &header.parameters,
+                &header.owner,
+                MemberRegistration::Extension(provider),
+            );
+            if let Some(symbol) = method
+                .try_name()
+                .and_then(|name| self.function(name.span()))
+            {
+                self.declarations
+                    .extend_bounds(symbol, header.bounds.clone());
+            }
+        }
+    }
+
+    fn declaration_parameters(
         &mut self,
-        implementation: ImplBlock<'_>,
-    ) -> Option<ImplementationHeader> {
-        let parameters: Vec<_> = implementation
-            .type_args()
+        arguments: Option<compose_syntax::ast::ty::TypeArgs<'_>>,
+    ) -> Vec<TypeParameterId> {
+        arguments
             .into_iter()
             .flat_map(compose_syntax::ast::ty::TypeArgs::items)
             .filter_map(|parameter| {
@@ -1113,7 +1291,36 @@ impl Checker<'_, InterfaceCollector> {
                     None
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    fn declaration_parameter_sources(
+        &self,
+        arguments: Option<compose_syntax::ast::ty::TypeArgs<'_>>,
+    ) -> BTreeMap<TypeParameterId, (String, Span)> {
+        arguments
+            .into_iter()
+            .flat_map(compose_syntax::ast::ty::TypeArgs::items)
+            .filter_map(|parameter| {
+                let TypeForm::Named {
+                    name,
+                    arguments: None,
+                } = parameter.form()
+                else {
+                    return None;
+                };
+                self.type_parameter(name.span())
+                    .map(|id| (id, (name.as_str().to_owned(), name.span())))
+            })
+            .collect()
+    }
+
+    fn implementation_header(
+        &mut self,
+        implementation: ImplBlock<'_>,
+    ) -> Option<ImplementationHeader> {
+        let parameter_sources = self.declaration_parameter_sources(implementation.type_args());
+        let parameters = self.declaration_parameters(implementation.type_args());
         self.declarations.declare_binders(&parameters);
         let generics: BTreeSet<_> = parameters.iter().copied().collect();
         let bounds = self.bounds(implementation.bounds(), &generics);
@@ -1169,14 +1376,49 @@ impl Checker<'_, InterfaceCollector> {
             }
             None => None,
         };
+        let constrained = constrained_declaration_parameters(
+            std::iter::once(&owner).chain(interface.as_ref()),
+            &bounds,
+            &parameters,
+        );
+        let mut has_unconstrained_parameter = false;
+        for parameter in &parameters {
+            if !constrained.contains(parameter)
+                && let Some((parameter, span)) = parameter_sources.get(parameter)
+            {
+                has_unconstrained_parameter = true;
+                let mut diagnostic = SourceDiagnostic::error(
+                    *span,
+                    format!("type parameter `{parameter}` is unconstrained"),
+                )
+                .with_label_message("not connected to the implementation header")
+                .with_label(compose_syntax::Label::secondary(
+                    implementation.target().span(),
+                    format!("no predicate connects `{parameter}` to this target type"),
+                ))
+                .with_note(
+                    "an implementation parameter must connect to the target type or implemented interface",
+                )
+                .with_hint(format!(
+                    "use `{parameter}` in a header type or connect it through a predicate"
+                ))
+                .with_hint(format!(
+                    "otherwise remove `{parameter}` from the impl and declare it on the method that uses it"
+                ));
+                if let Some(interface) = implementation.interface() {
+                    diagnostic = diagnostic.with_label(compose_syntax::Label::secondary(
+                        interface.span(),
+                        format!("`{parameter}` is not connected to this implemented interface"),
+                    ));
+                }
+                self.add_diagnostic(diagnostic);
+            }
+        }
+        if has_unconstrained_parameter {
+            return None;
+        }
         if let Some(interface) = &interface
-            && !self.register_source_implementation(
-                implementation,
-                &parameters,
-                &owner,
-                interface,
-                &bounds,
-            )
+            && !self.register_source_implementation(implementation, &owner, interface, &bounds)
         {
             return None;
         }
@@ -1191,7 +1433,6 @@ impl Checker<'_, InterfaceCollector> {
     fn register_source_implementation(
         &mut self,
         implementation: ImplBlock<'_>,
-        parameters: &[TypeParameterId],
         owner: &DeclaredType,
         interface: &DeclaredType,
         bounds: &[crate::solver::DeclaredBound],
@@ -1225,17 +1466,6 @@ impl Checker<'_, InterfaceCollector> {
             target: owner.clone(),
             bounds: bounds.to_vec(),
         };
-        let mut constrained = BTreeSet::new();
-        compose_typeinfo::coherence::parameters(owner, &mut |id| {
-            constrained.insert(id);
-        });
-        compose_typeinfo::coherence::parameters(interface, &mut |id| {
-            constrained.insert(id);
-        });
-        if parameters.iter().any(|id| !constrained.contains(id)) {
-            self.error(implementation.span(), "implementation parameter must be constrained by its target or applied interface; a where clause alone does not constrain it");
-            return false;
-        }
         if self.interface.implementations().iter().any(|registered| {
             compose_typeinfo::coherence::implementations_overlap(registered, &candidate)
         }) {
@@ -1262,7 +1492,11 @@ impl Checker<'_, InterfaceCollector> {
                 method,
                 &header.parameters,
                 &header.owner,
-                header.interface.is_none(),
+                if header.interface.is_none() {
+                    MemberRegistration::Inherent
+                } else {
+                    MemberRegistration::None
+                },
             );
             if let Some(symbol) = method.try_name().and_then(|n| self.function(n.span())) {
                 self.declarations
@@ -1458,7 +1692,7 @@ impl Checker<'_, InterfaceCollector> {
         item: FnItem<'_>,
         impl_parameters: &[TypeParameterId],
         owner: &DeclaredType,
-        register: bool,
+        registration: MemberRegistration,
     ) {
         let Some(name) = item.try_name() else {
             return;
@@ -1492,19 +1726,25 @@ impl Checker<'_, InterfaceCollector> {
         };
         let public = item.is_public()
             || matches!(owner, DeclaredType::App(identity, _) if self.interface.contains(identity));
-        let duplicate = self
-            .declarations
-            .members()
-            .any(|member| member.owner == *owner && member.name == name.as_str());
-        if register && duplicate {
+        let duplicate = matches!(registration, MemberRegistration::Inherent)
+            && self
+                .declarations
+                .members()
+                .any(|member| member.owner == *owner && member.name == name.as_str());
+        if duplicate {
             self.error(name.span(), "duplicate inherent member");
         }
-        let member = (register && !duplicate).then(|| Member {
-            owner: owner.clone(),
-            name: name.as_str().to_owned(),
-            symbol,
-            receiver,
-        });
+        let member =
+            (!matches!(registration, MemberRegistration::None) && !duplicate).then(|| Member {
+                owner: owner.clone(),
+                name: name.as_str().to_owned(),
+                symbol,
+                receiver,
+                extension: match registration {
+                    MemberRegistration::Extension(provider) => Some(provider),
+                    MemberRegistration::None | MemberRegistration::Inherent => None,
+                },
+            });
         let bounds = self.bounds_with_self(item.bounds(), &generics, Some(owner));
         self.declarations.declare_method(
             symbol,
@@ -1611,6 +1851,7 @@ struct SourceDeclarations<'a> {
     functions: Vec<FnItem<'a>>,
     interfaces: Vec<InterfaceDecl<'a>>,
     implementations: Vec<ImplBlock<'a>>,
+    extensions: Vec<ExtensionDecl<'a>>,
     classes: Vec<ClassDecl<'a>>,
 }
 
@@ -1621,6 +1862,7 @@ impl<'a> SourceDeclarations<'a> {
             functions: Vec::new(),
             interfaces: Vec::new(),
             implementations: Vec::new(),
+            extensions: Vec::new(),
             classes: Vec::new(),
         };
         for source in sources {
@@ -1628,6 +1870,7 @@ impl<'a> SourceDeclarations<'a> {
             collect_functions(root, &mut declarations.functions);
             collect_interfaces(root, &mut declarations.interfaces);
             collect_implementations(root, &mut declarations.implementations);
+            collect_extensions(root, &mut declarations.extensions);
             collect_classes(root, &mut declarations.classes);
         }
         declarations
@@ -1653,12 +1896,18 @@ impl<'a> SourceDeclarations<'a> {
         for implementation in &self.implementations {
             checker.collect_impl(*implementation);
         }
+        for extension in &self.extensions {
+            checker.collect_extension(*extension);
+        }
     }
 }
 
 /// Collect free functions, leaving interface and implementation members to their owners.
 fn collect_functions<'a>(node: &'a SyntaxNode, out: &mut Vec<FnItem<'a>>) {
-    if node.cast::<ImplBlock<'_>>().is_some() || node.cast::<InterfaceDecl<'_>>().is_some() {
+    if node.cast::<ImplBlock<'_>>().is_some()
+        || node.cast::<InterfaceDecl<'_>>().is_some()
+        || node.cast::<ExtensionDecl<'_>>().is_some()
+    {
         return;
     }
     if let Some(item) = node.cast() {
@@ -1666,6 +1915,17 @@ fn collect_functions<'a>(node: &'a SyntaxNode, out: &mut Vec<FnItem<'a>>) {
     }
     for child in node.children() {
         collect_functions(child, out);
+    }
+}
+
+/// Collect each extension once without descending into its methods.
+fn collect_extensions<'a>(node: &'a SyntaxNode, out: &mut Vec<ExtensionDecl<'a>>) {
+    if let Some(extension) = node.cast() {
+        out.push(extension);
+        return;
+    }
+    for child in node.children() {
+        collect_extensions(child, out);
     }
 }
 
@@ -1997,6 +2257,11 @@ fn check_bodies(
     }
     for implementation in &declarations.implementations {
         for method in implementation.methods() {
+            crate::body::check_function(checker, method, &mut bodies);
+        }
+    }
+    for extension in &declarations.extensions {
+        for method in extension.methods() {
             crate::body::check_function(checker, method, &mut bodies);
         }
     }

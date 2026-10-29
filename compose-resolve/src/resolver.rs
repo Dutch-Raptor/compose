@@ -20,8 +20,9 @@ use compose_library::{GlobalKind, ResolutionEnvironment, World, error};
 use compose_syntax::ast::DestructuringItem;
 use compose_syntax::ast::ty::{Type, TypeForm};
 use compose_syntax::ast::{
-    Arg, AstNode, ClassDecl, Conditional, Expr, FnItem, ForLoop, Ident, ImplBlock, Lambda,
-    MatchExpression, ModuleContents, ParamKind, Pattern, Statement, WhileLoop,
+    Arg, AstNode, ClassDecl, Conditional, Expr, ExtensionDecl, FnItem, ForLoop, Ident, ImplBlock,
+    InterfaceDecl, Lambda, MatchExpression, ModuleContents, ParamKind, Pattern, Statement,
+    WhileLoop,
 };
 use compose_syntax::{Label, Span};
 use compose_typeinfo::SymbolId;
@@ -371,6 +372,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             code.functions().collect(),
             code.classes().collect(),
             code.interfaces().collect(),
+            code.extensions().collect(),
             code.implementations().collect(),
             Vec::new(),
             &imports,
@@ -558,6 +560,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     code.items().collect(),
                     code.classes().collect(),
                     code.interfaces().collect(),
+                    code.extensions().collect(),
                     code.implementations().collect(),
                     code.statements().collect(),
                     &imports,
@@ -749,6 +752,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             lambda.items().collect(),
             lambda.classes().collect(),
             lambda.interfaces().collect(),
+            lambda.extensions().collect(),
             lambda.implementations().collect(),
             lambda.statements().collect(),
             &imports,
@@ -813,8 +817,26 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     }
 
     fn declare_classes(&mut self, classes: &[ClassDecl<'_>]) {
-        for class in classes {
-            let name = class.name();
+        self.declare_types(classes.iter().map(|class| class.name()));
+    }
+
+    fn declare_interfaces(&mut self, interfaces: &[InterfaceDecl<'_>]) {
+        self.declare_types(interfaces.iter().map(|interface| interface.name()));
+    }
+
+    fn declare_types<'b>(&mut self, names: impl IntoIterator<Item = Ident<'b>>) {
+        self.declare_named(names, SymbolKind::Type);
+    }
+
+    fn declare_extensions(&mut self, extensions: &[ExtensionDecl<'_>]) {
+        self.declare_named(
+            extensions.iter().map(|extension| extension.name()),
+            SymbolKind::Extension,
+        );
+    }
+
+    fn declare_named<'b>(&mut self, names: impl IntoIterator<Item = Ident<'b>>, kind: SymbolKind) {
+        for name in names {
             let id = self.expr_id(name.span());
             if self.modules.program().is_some()
                 && let Some(symbol) = self.symbols.expression(id)
@@ -823,7 +845,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 continue;
             }
             self.bind_ident_lexical(name, SymbolOrigin::Local(id))
-                .with_kind(SymbolKind::Type);
+                .with_kind(kind);
         }
     }
 
@@ -832,61 +854,27 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         items: Vec<FnItem<'_>>,
         classes: Vec<ClassDecl<'_>>,
         interfaces: Vec<compose_syntax::ast::InterfaceDecl<'_>>,
+        extensions: Vec<ExtensionDecl<'_>>,
         implementations: Vec<ImplBlock<'_>>,
         statements: Vec<Statement<'_>>,
         imports: &[compose_syntax::ast::UseDecl<'_>],
     ) {
         self.declare_fn_items(&items);
         self.declare_classes(&classes);
-        for interface in &interfaces {
-            let name = interface.name();
-            let id = self.expr_id(name.span());
-            if self.modules.program().is_some()
-                && let Some(symbol) = self.symbols.expression(id)
-            {
-                self.bind_linked_ident(name, symbol);
-                continue;
-            }
-            self.bind_ident_lexical(name, SymbolOrigin::Local(id))
-                .with_kind(SymbolKind::Type);
-        }
+        self.declare_interfaces(&interfaces);
+        self.declare_extensions(&extensions);
         self.resolve_imports(imports);
         for interface in interfaces {
-            let owner = self
-                .symbols
-                .expression(self.expr_id(interface.name().span()))
-                .expect("declared interface must retain its symbol");
-            self.symbols
-                .get_mut(owner)
-                .expect("declared interface")
-                .with_type_parameter();
-            let source = ScopeSource::expr(self.modules.current(), self.expr_id(interface.span()));
-            let mut scope = self.new_lexical_guard(source);
-            if let Some(parameters) = interface.type_args() {
-                for parameter in parameters.items() {
-                    scope.bind_type_param(parameter);
-                }
-            }
-            scope.captures.push_self_type(owner);
-            for bound in interface.bounds() {
-                scope.resolve_type_annotation(bound.subject());
-                for applied in bound.interfaces() {
-                    scope.resolve_type_annotation(applied);
-                }
-            }
-            let methods: Vec<_> = interface.methods().collect();
-            scope.declare_fn_items(&methods);
-            for method in methods {
-                scope.resolve_fn_item(method);
-            }
-            scope.captures.pop_self_type();
+            self.resolve_interface(interface);
         }
-
         for item in items {
             self.resolve_fn_item(item);
         }
         for class in classes {
             self.resolve_class(class);
+        }
+        for extension in extensions {
+            self.resolve_extension(extension);
         }
         for implementation in implementations {
             self.resolve_impl(implementation);
@@ -900,6 +888,37 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 self.resolve_statement(statement);
             }
         }
+    }
+
+    fn resolve_interface(&mut self, interface: InterfaceDecl<'_>) {
+        let owner = self
+            .symbols
+            .expression(self.expr_id(interface.name().span()))
+            .expect("declared interface must retain its symbol");
+        self.symbols
+            .get_mut(owner)
+            .expect("declared interface")
+            .with_type_parameter();
+        let source = ScopeSource::expr(self.modules.current(), self.expr_id(interface.span()));
+        let mut scope = self.new_lexical_guard(source);
+        if let Some(parameters) = interface.type_args() {
+            for parameter in parameters.items() {
+                scope.bind_type_param(parameter);
+            }
+        }
+        scope.captures.push_self_type(owner);
+        for bound in interface.bounds() {
+            scope.resolve_type_annotation(bound.subject());
+            for applied in bound.interfaces() {
+                scope.resolve_type_annotation(applied);
+            }
+        }
+        let methods: Vec<_> = interface.methods().collect();
+        scope.declare_fn_items(&methods);
+        for method in methods {
+            scope.resolve_fn_item(method);
+        }
+        scope.captures.pop_self_type();
     }
 
     fn resolve_impl(&mut self, implementation: ImplBlock<'_>) {
@@ -931,6 +950,34 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             self_.resolve_fn_item(method);
         }
         self_.captures.pop_self_type();
+    }
+
+    fn resolve_extension(&mut self, extension: ExtensionDecl<'_>) {
+        let source = ScopeSource::expr(self.modules.current(), self.expr_id(extension.span()));
+        let mut scope = self.new_lexical_guard(source);
+        if let Some(parameters) = extension.type_args() {
+            for parameter in parameters.items() {
+                scope.bind_type_param(parameter);
+            }
+        }
+        scope.resolve_type_annotation(extension.target());
+        for bound in extension.bounds() {
+            scope.resolve_type_annotation(bound.subject());
+            for interface in bound.interfaces() {
+                scope.resolve_type_annotation(interface);
+            }
+        }
+        let target = extension.target().ident();
+        let Some(owner) = scope.symbols.expression(scope.expr_id(target.span())) else {
+            return;
+        };
+        scope.captures.push_self_type(owner);
+        let methods: Vec<_> = extension.methods().collect();
+        scope.declare_fn_items(&methods);
+        for method in methods {
+            scope.resolve_fn_item(method);
+        }
+        scope.captures.pop_self_type();
     }
 
     fn resolve_class(&mut self, class: ClassDecl<'_>) {
@@ -997,6 +1044,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 body.items().collect(),
                 body.classes().collect(),
                 body.interfaces().collect(),
+                body.extensions().collect(),
                 body.implementations().collect(),
                 body.statements().collect(),
                 &imports,

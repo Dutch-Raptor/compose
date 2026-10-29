@@ -982,6 +982,218 @@ fn checks_generic_inherent_associated_and_receiver_methods() {
 }
 
 #[test]
+fn checks_extension_and_member_generic_parameters() {
+    assert_valid(
+        r#"
+        interface FromStr {
+            concrete fn from_str(value: String) -> Self;
+        }
+        impl FromStr for Int {
+            concrete fn from_str(value: String) -> Self { 4 }
+        }
+        extension StringParse for String {
+            fn parse<T>(self) -> T where T: concrete FromStr { T::from_str(self) }
+        }
+        let value: Int = "4".parse();
+
+        extension<T> VecFallback for Vec<T> {
+            fn fallback(self, value: T) -> T { value }
+        }
+        let fallback: Int = [1].fallback(2);
+        "#,
+    );
+}
+
+#[test]
+fn extension_parameters_may_be_connected_to_the_target_by_predicates() {
+    assert_valid(
+        r#"
+        interface From<T> {}
+        impl From<Int> for String {}
+        class Foo<T> { value: T }
+        extension<T, U> Related for Foo<T> where U: From<T> {
+            fn retain(self, value: U) -> U { value }
+        }
+        let retained: String = Foo { value: 1 }.retain("value");
+
+        extension<T, U, V> TransitivelyRelated for Foo<T>
+        where U: From<T>, V: From<U> {
+        }
+        "#,
+    );
+}
+
+#[test]
+fn extension_parameters_must_constrain_the_target() {
+    for (source, parameter) in [
+        (
+            r#"
+        extension<T> Unused for String {
+            fn value(self) -> Int { 1 }
+        }
+        "#,
+            "T",
+        ),
+        (
+            r#"
+        interface Marker {}
+        extension<T> BoundOnly for String where T: Marker {
+            fn value(self) -> Int { 1 }
+        }
+        "#,
+            "T",
+        ),
+        (
+            r#"
+        extension<T> MethodOnly for String {
+            fn convert(self, value: T) -> T { value }
+        }
+        "#,
+            "T",
+        ),
+        (
+            r#"
+        interface From<T> {}
+        class Foo<T> {}
+        extension<T, U, V> Disconnected for Foo<T> where U: From<V> {}
+        "#,
+            "U",
+        ),
+    ] {
+        let report = check(source);
+        assert!(!report.is_valid(), "accepted {source}");
+        let diagnostics = report.source_diagnostics();
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.message == format!("type parameter `{parameter}` is unconstrained")
+            })
+            .unwrap_or_else(|| panic!("{diagnostics:?}"));
+        assert_eq!(
+            diagnostic.label_message.as_deref(),
+            Some("not connected to the extension target")
+        );
+        assert!(diagnostic.labels.iter().any(|label| label.message
+            == format!("no predicate connects `{parameter}` to this target type")));
+        assert!(diagnostic.notes.iter().any(
+            |note| note
+                == "an extension parameter must appear in the target type or share a predicate with a parameter connected to it"
+        ));
+        assert_eq!(diagnostic.hints.len(), 2);
+    }
+}
+
+#[test]
+fn implementation_parameters_must_connect_to_the_header() {
+    assert_valid(
+        r#"
+        interface From<T> {}
+        interface Marker {}
+        impl From<Int> for String {}
+        class Foo<T> { value: T }
+
+        impl<T, U> Foo<T> where U: From<T> {
+            fn retain(self, value: U) -> U { value }
+        }
+        let retained: String = Foo { value: 1 }.retain("value");
+
+        impl<T, U> Marker for Foo<T> where U: From<T> {}
+        "#,
+    );
+
+    for (source, parameter) in [
+        (
+            r#"
+            class Foo<T> {}
+            impl<T> Foo<Int> {}
+            "#,
+            "T",
+        ),
+        (
+            r#"
+            interface Marker {}
+            class Foo<T> {}
+            impl<T> Marker for Foo<Int> {}
+            "#,
+            "T",
+        ),
+        (
+            r#"
+            interface From<T> {}
+            interface Marker {}
+            class Foo<T> {}
+            impl<T, U, V> Marker for Foo<T> where U: From<V> {}
+            "#,
+            "U",
+        ),
+    ] {
+        let report = check(source);
+        assert!(!report.is_valid(), "accepted {source}");
+        let diagnostics = report.source_diagnostics();
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.message == format!("type parameter `{parameter}` is unconstrained")
+            })
+            .unwrap_or_else(|| panic!("{diagnostics:?}"));
+        assert_eq!(
+            diagnostic.label_message.as_deref(),
+            Some("not connected to the implementation header")
+        );
+        assert_eq!(diagnostic.hints.len(), 2);
+    }
+}
+
+#[test]
+fn extension_lookup_respects_scope_ambiguity_and_inherent_priority() {
+    let scoped = check(
+        r#"
+        {
+            extension LocalIdentity for String {
+                fn identity<T>(self, value: T) -> T { value }
+            }
+            let inside: Int = "inside".identity(1);
+        }
+        let outside: Int = "outside".identity(1);
+        "#,
+    );
+    assert!(!scoped.is_valid());
+
+    let ambiguous = check(
+        r#"
+        extension First for String { fn value(self) -> Int { 1 } }
+        extension Second for String { fn value(self) -> Int { 2 } }
+        let value: Int = "x".value();
+        "#,
+    );
+    assert!(!ambiguous.is_valid());
+
+    assert_valid(
+        r#"
+        class Text {}
+        impl Text { fn value(self) -> Int { 1 } }
+        extension OtherValue for Text { fn value(self) -> Bool { true } }
+        let value: Int = Text {}.value();
+        "#,
+    );
+}
+
+#[test]
+fn generic_extension_bounds_are_checked_at_use_sites() {
+    let report = check(
+        r#"
+        interface Named { fn name(self) -> String; }
+        extension<T> VecNames for Vec<T> where T: Named {
+            fn name_of(self, value: T) -> String { value.name() }
+        }
+        let value: String = [true].name_of(true);
+        "#,
+    );
+
+    assert!(!report.is_valid());
+}
+
+#[test]
 fn signatures_are_independent_and_generic_references_instantiate_freshly() {
     assert_valid("let a = id(4); let b = id(true); fn id<T>(x: T) -> T { x }");
     assert_valid("fn recur(x: Int) -> Int { recur(x) }");

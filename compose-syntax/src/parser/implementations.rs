@@ -13,22 +13,27 @@ pub fn impl_block(p: &mut Parser) {
         parse_type_args(p);
     }
     parse_type(p);
-    if p.eat_if(SyntaxKind::ForKW) {
+    let is_interface_impl = p.eat_if(SyntaxKind::ForKW);
+    if is_interface_impl {
         parse_type(p);
     }
     crate::parser::ty::where_bounds(p);
+    method_block(p, "expected a function in an impl block");
+    p.wrap(implementation, SyntaxKind::ImplBlock);
+}
+
+/// Parses the braced callable-member list shared by implementations and extensions.
+pub(super) fn method_block(p: &mut Parser, expected: &'static str) {
     let body = p.marker();
     if !p.expect(SyntaxKind::LeftBrace) {
-        p.wrap(implementation, SyntaxKind::ImplBlock);
         return;
     }
     while !p.current().is_terminator() {
         if p.at(SyntaxKind::FnKW) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
             fn_item_in_impl(p);
         } else {
-            p.unexpected("expected a function in an impl block", None);
+            p.unexpected(expected, None);
         }
     }
     p.expect_closing_delimiter(body, SyntaxKind::RightBrace);
-    p.wrap(implementation, SyntaxKind::ImplBlock);
 }

@@ -149,6 +149,9 @@ impl Body<'_, '_> {
             .members()
             .filter(|member| {
                 member.name == path.member().as_str()
+                    && member
+                        .extension
+                        .is_none_or(|provider| self.file.extension_visible(provider, span))
                     && if let Some(crate::DeclaredType::App(identity, _)) = &associated.qualifier {
                         matches!(&member.owner,crate::DeclaredType::App(name,_) if name == identity)
                     } else {
@@ -179,7 +182,10 @@ impl Body<'_, '_> {
         let inherent: Vec<_> = members
             .iter()
             .copied()
-            .filter(|symbol| !super::members::is_interface_member(self.file, *symbol))
+            .filter(|symbol| {
+                !super::members::is_interface_member(self.file, *symbol)
+                    && !super::members::is_extension_member(self.file, *symbol)
+            })
             .collect();
         if !inherent.is_empty() {
             members = inherent;

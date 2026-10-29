@@ -326,11 +326,12 @@ impl FileCheckResult {
         // Inherent declarations win for the same spelling, as they do at calls.
         let inherent_names: BTreeSet<_> = members
             .iter()
-            .filter(|member| !self.is_interface_owner(&member.owner))
+            .filter(|member| member.extension.is_none() && !self.is_interface_owner(&member.owner))
             .map(|member| member.name.clone())
             .collect();
         members.retain(|member| {
-            !inherent_names.contains(&member.name) || !self.is_interface_owner(&member.owner)
+            !inherent_names.contains(&member.name)
+                || (member.extension.is_none() && !self.is_interface_owner(&member.owner))
         });
         members
     }
@@ -344,6 +345,12 @@ impl FileCheckResult {
         solver: &crate::TypeResolver,
     ) -> bool {
         if member.receiver == compose_typeinfo::Receiver::Associated {
+            return false;
+        }
+        if member
+            .extension
+            .is_some_and(|provider| !self.extension_visible(provider, span))
+        {
             return false;
         }
 
@@ -416,6 +423,15 @@ impl FileCheckResult {
             &self.declarations.types.templates,
             self.declarations.interfaces.prelude(),
             identity,
+            span,
+        )
+    }
+
+    fn extension_visible(&self, extension: SymbolId, span: Span) -> bool {
+        super::symbol_visible(
+            &self.source.resolution,
+            &self.source.expression_ids,
+            extension,
             span,
         )
     }

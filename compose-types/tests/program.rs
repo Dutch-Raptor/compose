@@ -456,6 +456,22 @@ fn conflicting_imports_have_no_order_dependent_export_winner() {
 }
 
 #[test]
+fn ordinary_imports_do_not_activate_extension_members() {
+    let fixture = Fixture::new(&[
+        (
+            "main.cmps",
+            "mod tools; use tools::StringDefault; fn main() { let value: Int = \"4\".or(0); }",
+        ),
+        (
+            "tools.cmps",
+            "pub extension StringDefault for String { pub fn or<T>(self, value: T) -> T { value } } pub fn inside() -> Int { \"4\".or(0) }",
+        ),
+    ]);
+
+    assert!(!fixture.check().is_valid());
+}
+
+#[test]
 fn source_docs_and_relative_paths_survive_program_resolution() {
     let fixture = Fixture::new(&[
         ("main.cmps", "mod a; fn main() {}"),

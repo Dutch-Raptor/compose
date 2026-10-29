@@ -316,6 +316,7 @@ fn keyword(ident: &str) -> Option<SyntaxKind> {
         "concrete" => SyntaxKind::ConcreteKW,
         "else" => SyntaxKind::ElseKW,
         "enum" => SyntaxKind::EnumKW,
+        "extension" => SyntaxKind::ExtensionKW,
         "false" => SyntaxKind::Bool,
         "for" => SyntaxKind::ForKW,
         "if" => SyntaxKind::IfKW,

@@ -64,6 +64,13 @@ fn standard_layouts() {
         ),
         "fn convert<T, U>(value: T) -> U\nwhere\n    T: Into<U>,\n{\n    value.into()\n}\n"
     );
+    assert_eq!(
+        formatted(
+            "extension<T> FirstOr for Vec<T> where T:Display{fn first_or(self,value:T)->T{value}}",
+            100
+        ),
+        "extension<T> FirstOr for Vec<T>\nwhere\n    T: Display, {\n    fn first_or(self, value: T) -> T {\n        value\n    }\n}\n"
+    );
 }
 
 #[test]

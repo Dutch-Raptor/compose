@@ -68,14 +68,17 @@ impl<'a> Formatter<'a> {
             K::CodeBlock => self.braces(&children, false, true, true),
             K::Lambda => self.lambda(&children),
             K::Bounds => self.bounds(&children),
-            K::ClassDecl | K::InterfaceDecl | K::ImplBlock | K::ModuleDecl | K::MatchExpression => {
-                self.braces(
-                    &children,
-                    node.kind() == K::ClassDecl || node.kind() == K::MatchExpression,
-                    true,
-                    true,
-                )
-            }
+            K::ClassDecl
+            | K::InterfaceDecl
+            | K::ImplBlock
+            | K::ExtensionDecl
+            | K::ModuleDecl
+            | K::MatchExpression => self.braces(
+                &children,
+                node.kind() == K::ClassDecl || node.kind() == K::MatchExpression,
+                true,
+                true,
+            ),
             K::ClassLiteral => self.braces(&children, true, false, true),
             K::UseTreeGroup | K::ModuleImport => self.braces(&children, true, false, false),
             K::Args | K::Params | K::TypeArgs | K::Array | K::Destructuring => {
@@ -301,6 +304,7 @@ impl<'a> Formatter<'a> {
                     | K::LetBinding
                     | K::FnItem
                     | K::ClassDecl
+                    | K::ExtensionDecl
                     | K::Assignment
                     | K::ReturnStatement
             ) || comment(n.kind())

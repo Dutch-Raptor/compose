@@ -138,6 +138,8 @@ pub enum SyntaxKind {
     ClassField,
     ClassLiteral,
     ClassLiteralField,
+    ExtensionKW,
+    ExtensionDecl,
     ImplKW,
     ImplBlock,
     Question,
@@ -313,6 +315,8 @@ impl SyntaxKind {
             SyntaxKind::ClassField => "class field",
             SyntaxKind::ClassLiteral => "class literal",
             SyntaxKind::ClassLiteralField => "class literal field",
+            SyntaxKind::ExtensionKW => "extension",
+            SyntaxKind::ExtensionDecl => "extension declaration",
             SyntaxKind::ImplKW => "impl",
             SyntaxKind::ImplBlock => "implementation block",
             SyntaxKind::Question => "?",
@@ -397,6 +401,7 @@ impl SyntaxKind {
                 | Self::FnKW
                 | Self::ClassKW
                 | Self::ConcreteKW
+                | Self::ExtensionKW
                 | Self::ImplKW
                 | Self::WhereKW
                 | Self::InterfaceKW

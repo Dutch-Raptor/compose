@@ -2,7 +2,7 @@
 
 use crate::SyntaxNode;
 use crate::ast::macros::node;
-use crate::ast::{ClassDecl, FnItem, ImplBlock, InterfaceDecl, Statement};
+use crate::ast::{ClassDecl, ExtensionDecl, FnItem, ImplBlock, InterfaceDecl, Statement};
 
 node! {
     struct Code
@@ -25,6 +25,10 @@ impl<'a> Code<'a> {
     }
 
     pub fn implementations(self) -> impl DoubleEndedIterator<Item = ImplBlock<'a>> {
+        self.0.children().filter_map(SyntaxNode::cast)
+    }
+
+    pub fn extensions(self) -> impl DoubleEndedIterator<Item = ExtensionDecl<'a>> {
         self.0.children().filter_map(SyntaxNode::cast)
     }
 

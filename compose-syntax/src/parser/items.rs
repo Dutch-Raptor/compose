@@ -8,6 +8,7 @@
 use crate::kind::SyntaxKind;
 use crate::parser::Parser;
 use crate::parser::classes::class_decl;
+use crate::parser::extensions::extension_decl;
 use crate::parser::funcs::{fn_item, interface_decl};
 use crate::parser::implementations::impl_block;
 use crate::set::{MODULE_ITEMS, SyntaxSet, syntax_set};
@@ -43,9 +44,10 @@ pub(super) fn item(p: &mut Parser) {
         SyntaxKind::InterfaceKW => interface_decl(p),
         SyntaxKind::FnKW => fn_item(p),
         SyntaxKind::ClassKW => class_decl(p),
+        SyntaxKind::ExtensionKW => extension_decl(p),
         SyntaxKind::ImplKW => impl_block(p),
         _ => {
-            p.unexpected("a module item", Some(MODULE_ITEMS));
+            p.unexpected("expected a module item", Some(MODULE_ITEMS));
         }
     }
 }
@@ -147,6 +149,7 @@ fn import_group_end(p: &Parser<'_>) -> bool {
             p.current(),
             SyntaxKind::FnKW
                 | SyntaxKind::ClassKW
+                | SyntaxKind::ExtensionKW
                 | SyntaxKind::ImplKW
                 | SyntaxKind::InterfaceKW
                 | SyntaxKind::ModKW
@@ -178,4 +181,27 @@ fn use_tree_group(p: &mut Parser<'_>, depth: usize) {
 
     p.expect_closing_delimiter(m, SyntaxKind::RightBrace);
     p.wrap(m, SyntaxKind::UseTreeGroup);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_generic_extension_declarations() {
+        let source = crate::Source::from_string(
+            "extension.cmps",
+            "extension<T> VecFallback for Vec<T> { fn fallback(self, value: T) -> T { value } }",
+        );
+
+        assert!(
+            source.root_node().errors().is_empty(),
+            "{:#?}",
+            source.root_node()
+        );
+
+        let legacy = crate::Source::from_string(
+            "legacy-extension.cmps",
+            "extension VecFallback<T> for Vec<T> { fn fallback(self, value: T) -> T { value } }",
+        );
+        assert!(!legacy.root_node().errors().is_empty());
+    }
 }

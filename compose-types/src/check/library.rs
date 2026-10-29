@@ -80,6 +80,7 @@ pub(super) fn register_library_declarations(
                 name: method.name.clone(),
                 symbol,
                 receiver: method.receiver,
+                extension: None,
             });
         }
     }
