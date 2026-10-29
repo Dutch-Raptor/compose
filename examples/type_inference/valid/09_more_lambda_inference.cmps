@@ -1,0 +1,27 @@
+
+fn main() {
+    class MyString { str: String }
+    class MyInt { i: Int }
+
+    impl MyString {
+        fn my_len(self) -> Int {
+            self.str.len()
+        }
+    }
+
+    impl MyInt {
+        fn incremented(self) -> Int {
+            self.i + 1
+        }
+    }
+
+    let v = Vec::new();
+
+    let x = Vec::new();
+    v.push(x);
+    let f = { s, i => s.my_len() };
+
+
+
+    x.push(f(MyString { str: "hello" }, MyInt { i: 2 }));
+}

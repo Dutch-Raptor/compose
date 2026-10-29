@@ -1,5 +1,35 @@
 fn main() {
-    let v = Vec::new();
+    class Document {
+        text: String,
+    }
 
-    v.push(true);
+    class Envelope {
+        document: Document,
+    }
+
+    impl Envelope {
+        fn open(self) -> Document {
+            self.document
+        }
+    }
+
+    impl Document {
+        fn contents(self) -> String {
+            self.text
+        }
+    }
+
+    let measure = { envelope =>
+        envelope.open().contents().len()
+    };
+
+    let apply = { operation, input => operation(input) };
+
+    let append = { collection, value =>
+        collection.push(value)
+    };
+
+    let lengths = Vec::new();
+
+    append(lengths, apply(measure, Envelope { document: Document { text: "hello" } }));
 }
