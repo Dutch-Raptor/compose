@@ -237,20 +237,25 @@ pub struct NodesTester {
     /// Sibling nodes traversed by the assertion macros.
     pub nodes: Vec<SyntaxNode>,
     pos: usize,
+    /// When set, trivia is never skipped implicitly and must be asserted explicitly.
+    strict: bool,
 }
 
 impl NodesTester {
-    /// Starts a cursor at the first significant node in `nodes`.
+    /// Starts a lenient cursor at the first node in `nodes`; trivia is skipped unless asserted.
     pub fn new(nodes: Vec<SyntaxNode>) -> Self {
-        let mut instance = Self {
+        Self {
             nodes,
             pos: 0,
             path: vec![],
-        };
+            strict: false,
+        }
+    }
 
-        instance.skip_trivia();
-
-        instance
+    /// Requires every trivia node to be asserted explicitly, in this cursor and its children.
+    pub fn strict(mut self) -> Self {
+        self.strict = true;
+        self
     }
 
     /// Attaches an ancestor-kind path to assertion failures.
@@ -260,13 +265,17 @@ impl NodesTester {
     }
 
     fn advance(&mut self) -> &mut Self {
-        // skip trivia nodes
         self.pos += 1;
-        self.skip_trivia();
         self
     }
 
-    fn skip_trivia(&mut self) {
+    /// Positions the cursor on the node an assertion for `expected` should inspect.
+    ///
+    /// Lenient cursors skip trivia unless the assertion is itself about trivia.
+    fn seek(&mut self, expected: Option<SyntaxKind>) {
+        if self.strict || expected.is_some_and(|kind| kind.is_trivia()) {
+            return;
+        }
         while let Some(node) = self.nodes.get(self.pos)
             && node.kind().is_trivia()
         {
@@ -277,6 +286,7 @@ impl NodesTester {
     /// Verifies and consumes the next significant leaf node.
     #[track_caller]
     pub fn assert_next(&mut self, kind: SyntaxKind, text: &str) -> &mut Self {
+        self.seek(Some(kind));
         let node = self
             .nodes
             .get(self.pos)
@@ -308,6 +318,7 @@ impl NodesTester {
     /// Verifies and consumes one warning node with the expected code.
     #[track_caller]
     pub fn assert_next_warning(&mut self, warning: ErrorCode) -> &mut Self {
+        self.seek(None);
         let node = self
             .nodes
             .get(self.pos)
@@ -358,6 +369,7 @@ impl NodesTester {
     /// Verifies and consumes one error node with the expected code.
     #[track_caller]
     pub fn assert_next_error(&mut self, error: ErrorCode) -> &mut Self {
+        self.seek(None);
         let node = self
             .nodes
             .get(self.pos)
@@ -407,6 +419,7 @@ impl NodesTester {
         kind: SyntaxKind,
         test_children: impl FnOnce(&mut Self),
     ) -> &mut Self {
+        self.seek(Some(kind));
         let node = self
             .nodes
             .get(self.pos)
@@ -427,6 +440,7 @@ impl NodesTester {
         let children = node.children().cloned().collect::<Vec<_>>();
         let mut tester = NodesTester::new(children)
             .with_path(self.path.iter().copied().chain(vec![kind]).collect());
+        tester.strict = self.strict;
 
         test_children(&mut tester);
         self.advance();
@@ -435,8 +449,11 @@ impl NodesTester {
     }
 
     /// Verifies that the sibling sequence has been fully consumed.
+    ///
+    /// Lenient cursors ignore trailing trivia.
     #[track_caller]
-    pub fn assert_end(&self) {
+    pub fn assert_end(&mut self) {
+        self.seek(None);
         assert_eq!(
             self.pos,
             self.nodes.len(),
@@ -481,7 +498,16 @@ impl NodesTester {
 /// - **Nodes with children**: Use `KindName [ ... ]` where `KindName` is a variant of your `SyntaxKind` enum.
 /// - **Leaf tokens**: Use `KindName("token_text")` where the string is the exact matched source token text.
 /// - **Warnings and errors**: Use `Warn(WARNING_CODE)` and `Error(ERROR_CODE)` where the code is a known error/warning enum or constant.
+/// - **Fixed-text tokens**: Punctuation and keywords have one possible lexeme, so the text may be
+///   omitted: `Lt` means `Lt("<")` and `WhereKW` means `WhereKW("where")` (see
+///   [`SyntaxKind::fixed_text`]). Using a bare kind without fixed text is a compile error.
+/// - **Single-leaf nodes**: `NamedType(Ident "Foo")` is shorthand for `NamedType [ Ident("Foo") ]`.
 /// - **Ellipsis (`...`)**: Use to ignore remaining children in a node subtree (useful to reduce test verbosity).
+///   It must be the last item in its node.
+/// - **Trivia**: By default whitespace and comments are skipped. A test may still assert them
+///   explicitly, e.g. `WhiteSpace(" ")` or `Comment("// x")`, and then the next node must be exactly
+///   that trivia. Starting the invocation with `strict:` (`assert_parse_tree!(strict: "src", ...)`)
+///   makes every trivia node, including leading and trailing trivia, mandatory.
 ///
 ///
 /// # Notes
@@ -539,6 +565,20 @@ impl NodesTester {
 /// );
 /// ```
 ///
+/// # Example: Fixed-text tokens, single-leaf nodes, and trivia
+///
+/// ```rust
+/// compose_syntax::test_utils::assert_parse_tree!(
+///     strict: "(a )",
+///     Parenthesized [
+///         LeftParen
+///         Ident("a")
+///         WhiteSpace(" ")
+///         RightParen
+///     ]
+/// );
+/// ```
+///
 /// # Example: Skipping subtree content
 ///
 /// ```rust
@@ -562,18 +602,39 @@ impl NodesTester {
 ///
 /// - Forgetting to provide the exact token text string for leaf nodes results in a compile error.
 /// - Using `Warn` or `Error` as `SyntaxKind` variants inside children nodes causes errors; they must use the special macro arms.
+///
 /// # See also
 /// - [`SyntaxKind`] enum variants — the node/kind names used in this macro.
 /// - Parser error codes for `Warn` and `Error` nodes.
 /// - [`NodesTester`] struct for underlying test traversal and assertions.
 #[macro_export]
 macro_rules! assert_parse_tree {
-    // Entry point
+    // Entry points. `strict:` requires trivia to be asserted explicitly.
+    (strict: $src:expr, $($tree:tt)+) => {{
+        let nodes = $crate::test_utils::test_parse($src).to_children();
+        let mut p = $crate::test_utils::NodesTester::new(nodes).strict();
+        $crate::test_utils::assert_parse_tree!(@seq p, $($tree)+);
+    }};
+
     ($src:expr, $($tree:tt)+) => {{
         let nodes = $crate::test_utils::test_parse($src).to_children();
         let mut p = $crate::test_utils::NodesTester::new(nodes);
         $crate::test_utils::assert_parse_tree!(@seq p, $($tree)+);
     }};
+
+    // End
+    (@seq $parser:ident,) => {
+        $parser.assert_end();
+    };
+
+    // Deliberately ignore the remaining children; must be last.
+    (@seq $parser:ident, ...) => {
+        $parser.move_to_end();
+    };
+
+    (@seq $parser:ident, ... $($rest:tt)+) => {
+        compile_error!("`...` skips all remaining children, so it must be the last item in its node");
+    };
 
     // Warning node
     (@seq $parser:ident, Warn ( $code:expr ) $($rest:tt)*) => {
@@ -595,27 +656,34 @@ macro_rules! assert_parse_tree {
         $crate::test_utils::assert_parse_tree!(@seq $parser, $($rest)*);
     };
 
+    // Node whose only child is a leaf: `Node(Leaf "text")` is `Node [ Leaf("text") ]`.
+    (@seq $parser:ident, $kind:ident ( $leaf:ident $text:literal ) $($rest:tt)*) => {
+        $parser.assert_next_children($crate::SyntaxKind::$kind, |p| {
+            $crate::test_utils::assert_parse_tree!(@seq p, $leaf($text));
+        });
+        $crate::test_utils::assert_parse_tree!(@seq $parser, $($rest)*);
+    };
 
-    // Leaf node with string text
+    // Leaf node with explicit text
     (@seq $parser:ident, $kind:ident ( $text:expr ) $($rest:tt)*) => {
         $parser.assert_next($crate::SyntaxKind::$kind, $text);
         $crate::test_utils::assert_parse_tree!(@seq $parser, $($rest)*);
     };
 
-    // Invalid usage: leaf node without text — catch this as a helpful error
+    // Leaf token with a fixed lexeme (`Lt`, `LetKW`, ...); rejected at compile time otherwise.
     (@seq $parser:ident, $kind:ident $($rest:tt)*) => {
-        compile_error!(concat!("Leaf node `", stringify!($kind), "` must provide a string literal as text, like `", stringify!($kind), "(\"...\")`."))
-    };
-
-    // Deliberately empty children
-    (@seq $parser:ident, ...) => {
-        // ignore children
-        $parser.move_to_end();
-    };
-
-    // End
-    (@seq $parser:ident,) => {
-        $parser.assert_end();
+        $parser.assert_next(
+            $crate::SyntaxKind::$kind,
+            const {
+                match $crate::SyntaxKind::$kind.fixed_text() {
+                    Some(text) => text,
+                    None => panic!(
+                        "this kind has no fixed text; write it as `Kind(\"text\")` or `Kind [ ... ]`"
+                    ),
+                }
+            },
+        );
+        $crate::test_utils::assert_parse_tree!(@seq $parser, $($rest)*);
     };
 }
 
@@ -785,3 +853,72 @@ macro_rules! assert_tokens {
 }
 
 pub use assert_tokens;
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn fixed_text_tokens_and_single_leaf_nodes_need_no_text() {
+        assert_parse_tree!(
+            "f(a)",
+            FuncCall [
+                Ident("f")
+                Args [
+                    LeftParen
+                    Ident("a")
+                    RightParen
+                ]
+            ]
+        );
+        assert_parse_tree!("(a)", Parenthesized [ LeftParen Ident("a") RightParen ]);
+    }
+
+    #[test]
+    fn lenient_mode_allows_asserting_selected_trivia() {
+        assert_parse_tree!(
+            "(a )",
+            Parenthesized [
+                LeftParen
+                Ident("a")
+                WhiteSpace(" ")
+                RightParen
+            ]
+        );
+    }
+
+    #[test]
+    fn strict_mode_accepts_fully_specified_trivia() {
+        assert_parse_tree!(
+            strict: "(a )",
+            Parenthesized [
+                LeftParen
+                Ident("a")
+                WhiteSpace(" ")
+                RightParen
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "expected: RightParen")]
+    fn strict_mode_rejects_unlisted_trivia() {
+        assert_parse_tree!(
+            strict: "(a )",
+            Parenthesized [ LeftParen Ident("a") RightParen ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "expected: WhiteSpace")]
+    fn asserted_trivia_must_be_present() {
+        assert_parse_tree!(
+            "(a)",
+            Parenthesized [ LeftParen Ident("a") WhiteSpace(" ") RightParen ]
+        );
+    }
+
+    #[test]
+    fn trailing_ellipsis_ignores_remaining_children() {
+        assert_parse_tree!("(a)", Parenthesized [ LeftParen ... ]);
+    }
+}
