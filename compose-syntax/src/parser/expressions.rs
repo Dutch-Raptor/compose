@@ -507,10 +507,7 @@ mod tests {
     fn test_parse_import() {
         assert_parse_tree!(
             "import \"foo.bar\"",
-            ModuleImport [
-                ImportKW("import")
-                Str("\"foo.bar\"")
-            ]
+            ModuleImport [ ImportKW Str("\"foo.bar\"") ]
         );
     }
 
@@ -518,12 +515,7 @@ mod tests {
     fn test_parse_import_with_as() {
         assert_parse_tree!(
             "import \"foo.bar\" as bar",
-            ModuleImport [
-                ImportKW("import")
-                Str("\"foo.bar\"")
-                AsKW("as")
-                Ident("bar")
-            ]
+            ModuleImport [ ImportKW Str("\"foo.bar\"") AsKW Ident("bar") ]
         )
     }
 
@@ -532,23 +524,17 @@ mod tests {
         assert_parse_tree!(
             "import \"foo.bar\" as bar { x, y, z }",
             ModuleImport [
-                ImportKW("import")
+                ImportKW
                 Str("\"foo.bar\"")
-                AsKW("as")
+                AsKW
                 Ident("bar")
-                LeftBrace("{")
-                ImportItem [
-                    Ident("x")
-                ]
-                Comma(",")
-                ImportItem [
-                    Ident("y")
-                ]
-                Comma(",")
-                ImportItem [
-                    Ident("z")
-                ]
-                RightBrace("}")
+                LeftBrace
+                ImportItem(Ident "x")
+                Comma
+                ImportItem(Ident "y")
+                Comma
+                ImportItem(Ident "z")
+                RightBrace
             ]
         )
     }
@@ -557,20 +543,16 @@ mod tests {
     fn test_parse_parenthesized() {
         assert_parse_tree!("(1 + 2)",
             Parenthesized [
-                LeftParen("(")
-                Binary [
-                    Int("1")
-                    Plus("+")
-                    Int("2")
-                ]
-                RightParen(")")
+                LeftParen
+                Binary [ Int("1") Plus Int("2") ]
+                RightParen
             ]
         );
     }
 
     #[test]
     fn test_parse_unit_literal() {
-        assert_parse_tree!("()", Unit [ LeftParen("(") RightParen(")") ]);
+        assert_parse_tree!("()", Unit [ LeftParen RightParen ]);
     }
 
     #[test]
@@ -582,18 +564,18 @@ mod tests {
             }
         "#,
             CodeBlock [
-                LeftBrace("{")
+                LeftBrace
                 FuncCall [
                     Ident("println")
-                    Args [ LeftParen("(") Str("\"hello\"") RightParen(")") ]
+                    Args [ LeftParen Str("\"hello\"") RightParen ]
                 ]
-                Semicolon(";")
+                Semicolon
                 FuncCall [
                     Ident("do_other_stuff")
-                    Args [ LeftParen("(") RightParen(")") ]
+                    Args [ LeftParen RightParen ]
                 ]
-                Semicolon(";")
-                RightBrace("}")
+                Semicolon
+                RightBrace
             ]
         );
     }
@@ -607,19 +589,19 @@ mod tests {
             )
         "#,
             CodeBlock [
-                LeftBrace("{")
+                LeftBrace
                 FuncCall [
                     Ident("println")
-                    Args [ LeftParen("(") Str("\"hello\"") RightParen(")") ]
+                    Args [ LeftParen Str("\"hello\"") RightParen ]
                 ]
-                Semicolon(";")
+                Semicolon
                 FuncCall [
                     Ident("do_other_stuff")
-                    Args [ LeftParen("(") RightParen(")") ]
+                    Args [ LeftParen RightParen ]
                 ]
-                Semicolon(";")
+                Semicolon
                 Error(E0001_UNCLOSED_DELIMITER)
-                RightParen(")")
+                RightParen
             ]
         );
     }
@@ -631,15 +613,15 @@ mod tests {
             FuncCall [
                 Ident("foo")
                 Args [
-                    LeftParen("(")
+                    LeftParen
                     Ident("v")
                     Error(E0002_INVALID_ASSIGNMENT)
-                    Eq("=")
+                    Eq
                     Int("1")
-                    RightParen(")")
+                    RightParen
                 ]
             ]
-            Semicolon(";")
+            Semicolon
         );
     }
 
@@ -647,13 +629,13 @@ mod tests {
     fn parse_array() {
         assert_parse_tree!("[1, 2, 3]",
             Array [
-                LeftBracket("[")
+                LeftBracket
                 Int("1")
-                Comma(",")
+                Comma
                 Int("2")
-                Comma(",")
+                Comma
                 Int("3")
-                RightBracket("]")
+                RightBracket
             ]
         );
     }
@@ -731,12 +713,9 @@ mod tests {
             FuncCall [
                 Ident("foo")
                 Args [
-                    LeftParen("(")
-                    Range [
-                        Dots("..")
-                        Int("2")
-                    ]
-                    RightParen(")")
+                    LeftParen
+                    Range [ Dots Int("2") ]
+                    RightParen
                 ]
             ]
         );
@@ -745,24 +724,18 @@ mod tests {
             "a[2..]",
             IndexAccess [
                 Ident("a")
-                LeftBracket("[")
-                Range [
-                    Int("2")
-                    Dots("..")
-                ]
-                RightBracket("]")
+                LeftBracket
+                Range [ Int("2") Dots ]
+                RightBracket
             ]
         );
         assert_parse_tree!(
             "b[..=2]",
             IndexAccess [
                 Ident("b")
-                LeftBracket("[")
-                Range [
-                    DotsEq("..=")
-                    Int("2")
-                ]
-                RightBracket("]")
+                LeftBracket
+                Range [ DotsEq Int("2") ]
+                RightBracket
             ]
         );
     }
@@ -773,23 +746,15 @@ mod tests {
             "(1 + 2)..(3 + 4)",
             Range [
                 Parenthesized [
-                    LeftParen("(")
-                    Binary [
-                        Int("1")
-                        Plus("+")
-                        Int("2")
-                    ]
-                    RightParen(")")
+                    LeftParen
+                    Binary [ Int("1") Plus Int("2") ]
+                    RightParen
                 ]
-                Dots("..")
+                Dots
                 Parenthesized [
-                    LeftParen("(")
-                    Binary [
-                        Int("3")
-                        Plus("+")
-                        Int("4")
-                    ]
-                    RightParen(")")
+                    LeftParen
+                    Binary [ Int("3") Plus Int("4") ]
+                    RightParen
                 ]
             ]
         );
@@ -802,18 +767,12 @@ mod tests {
             Range [
                 FuncCall [
                     Ident("min")
-                    Args [
-                        LeftParen("(")
-                        RightParen(")")
-                    ]
+                    Args [ LeftParen RightParen ]
                 ]
-                Dots("..")
+                Dots
                 FuncCall [
                     Ident("max")
-                    Args [
-                        LeftParen("(")
-                        RightParen(")")
-                    ]
+                    Args [ LeftParen RightParen ]
                 ]
             ]
         );
@@ -823,11 +782,7 @@ mod tests {
     fn test_parse_range_with_variables() {
         assert_parse_tree!(
             "start..=end",
-            Range [
-                Ident("start")
-                DotsEq("..=")
-                Ident("end")
-            ]
+            Range [ Ident("start") DotsEq Ident("end") ]
         );
     }
 
@@ -837,10 +792,8 @@ mod tests {
             "a..=b..=c",
             Range [
                 Ident("a")
-                DotsEq("..=")
-                Range [
-                    Ident("b") DotsEq("..=") Ident("c")
-                ]
+                DotsEq
+                Range [ Ident("b") DotsEq Ident("c") ]
             ]
         );
     }
@@ -850,17 +803,9 @@ mod tests {
         assert_parse_tree!(
             "obj.start..obj.end",
             Range [
-                FieldAccess [
-                    Ident("obj")
-                    Dot(".")
-                    Ident("start")
-                ]
-                Dots("..")
-                FieldAccess [
-                    Ident("obj")
-                    Dot(".")
-                    Ident("end")
-                ]
+                FieldAccess [ Ident("obj") Dot Ident("start") ]
+                Dots
+                FieldAccess [ Ident("obj") Dot Ident("end") ]
             ]
         );
     }
@@ -871,27 +816,13 @@ mod tests {
             "obj.start()..obj.end()",
             Range [
                 FuncCall [
-                    FieldAccess [
-                        Ident("obj")
-                        Dot(".")
-                        Ident("start")
-                    ]
-                    Args [
-                        LeftParen("(")
-                        RightParen(")")
-                    ]
+                    FieldAccess [ Ident("obj") Dot Ident("start") ]
+                    Args [ LeftParen RightParen ]
                 ]
-                Dots("..")
+                Dots
                 FuncCall [
-                    FieldAccess [
-                        Ident("obj")
-                        Dot(".")
-                        Ident("end")
-                    ]
-                    Args [
-                        LeftParen("(")
-                        RightParen(")")
-                    ]
+                    FieldAccess [ Ident("obj") Dot Ident("end") ]
+                    Args [ LeftParen RightParen ]
                 ]
             ]
         );
@@ -903,12 +834,8 @@ mod tests {
         assert_parse_tree!(
             "a + b..c",
             Range [
-                Binary [
-                    Ident("a")
-                    Plus("+")
-                    Ident("b")
-                ]
-                Dots("..")
+                Binary [ Ident("a") Plus Ident("b") ]
+                Dots
                 Ident("c")
             ]
         );
@@ -920,15 +847,8 @@ mod tests {
         assert_parse_tree!(
             "b::c()",
             FuncCall [
-                PathAccess [
-                    Ident("b")
-                    ColonColon("::")
-                    Ident("c")
-                ]
-                Args [
-                    LeftParen("(")
-                    RightParen(")")
-                ]
+                PathAccess [ Ident("b") ColonColon Ident("c") ]
+                Args [ LeftParen RightParen ]
             ]
         );
     }
@@ -940,19 +860,15 @@ mod tests {
             FieldAccess [
                 IndexAccess [
                     PathAccess [
-                        FieldAccess [
-                            Ident("a")
-                            Dot(".")
-                            Ident("b")
-                        ]
-                        ColonColon("::")
+                        FieldAccess [ Ident("a") Dot Ident("b") ]
+                        ColonColon
                         Ident("c")
                     ]
-                    LeftBracket("[")
+                    LeftBracket
                     Ident("d")
-                    RightBracket("]")
+                    RightBracket
                 ]
-                Dot(".")
+                Dot
                 Ident("e")
             ]
         );
@@ -969,38 +885,25 @@ mod tests {
                             PathAccess [
                                 FieldAccess [
                                     FuncCall [
-                                        FieldAccess [
-                                            Ident("a")
-                                            Dot(".")
-                                            Ident("b")
-                                        ]
-                                        Args [
-                                            LeftParen("(")
-                                            RightParen(")")
-                                        ]
+                                        FieldAccess [ Ident("a") Dot Ident("b") ]
+                                        Args [ LeftParen RightParen ]
                                     ]
-                                    Dot(".")
+                                    Dot
                                     Ident("c")
                                 ]
-                                ColonColon("::")
+                                ColonColon
                                 Ident("d")
                             ]
-                            Args [
-                                LeftParen("(")
-                                RightParen(")")
-                            ]
+                            Args [ LeftParen RightParen ]
                         ]
-                        Dot(".")
+                        Dot
                         Ident("e")
                     ]
-                    LeftBracket("[")
+                    LeftBracket
                     Ident("f")
-                    RightBracket("]")
+                    RightBracket
                 ]
-                Args [
-                    LeftParen("(")
-                    RightParen(")")
-                ]
+                Args [ LeftParen RightParen ]
             ]
         );
     }
@@ -1013,24 +916,16 @@ mod tests {
             FieldAccess [
                 IndexAccess [
                     Ident("a")
-                    LeftBracket("[")
+                    LeftBracket
                     IndexAccess [
-                        FieldAccess [
-                            Ident("b")
-                            Dot(".")
-                            Ident("c")
-                        ]
-                        LeftBracket("[")
-                        PathAccess [
-                            Ident("d")
-                            ColonColon("::")
-                            Ident("e")
-                        ]
-                        RightBracket("]")
+                        FieldAccess [ Ident("b") Dot Ident("c") ]
+                        LeftBracket
+                        PathAccess [ Ident("d") ColonColon Ident("e") ]
+                        RightBracket
                     ]
-                    RightBracket("]")
+                    RightBracket
                 ]
-                Dot(".")
+                Dot
                 Ident("f")
             ]
         );
@@ -1042,23 +937,23 @@ mod tests {
         assert_parse_tree!(
             "a.b(c::d.e[f], g.h())",
             FuncCall [
-                FieldAccess [ Ident("a") Dot(".") Ident("b") ]
+                FieldAccess [ Ident("a") Dot Ident("b") ]
                 Args [
-                    LeftParen("(")
+                    LeftParen
                     IndexAccess [
                         FieldAccess [
-                            PathAccess [ Ident("c") ColonColon("::") Ident("d") ]
-                            Dot(".")
+                            PathAccess [ Ident("c") ColonColon Ident("d") ]
+                            Dot
                             Ident("e")
                         ]
-                        LeftBracket("[") Ident("f") RightBracket("]")
+                        LeftBracket Ident("f") RightBracket
                     ]
-                    Comma(",")
+                    Comma
                     FuncCall [
-                        FieldAccess [ Ident("g") Dot(".") Ident("h") ]
-                        Args [ LeftParen("(") RightParen(")") ]
+                        FieldAccess [ Ident("g") Dot Ident("h") ]
+                        Args [ LeftParen RightParen ]
                     ]
-                    RightParen(")")
+                    RightParen
                 ]
             ]
         );

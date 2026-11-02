@@ -217,13 +217,8 @@ mod tests {
     #[test]
     fn test_parse_let_binding() {
         assert_parse_tree!("let x = 1;",
-            LetBinding [
-                LetKW("let")
-                Ident("x")
-                Eq("=")
-                Int("1")
-            ]
-            Semicolon(";")
+            LetBinding [ LetKW Ident("x") Eq Int("1") ]
+            Semicolon
         );
     }
 
@@ -231,36 +226,29 @@ mod tests {
     fn test_parse_let_mut_binding() {
         assert_parse_tree!("let mut x = 1;",
             LetBinding [
-                LetKW("let")
-                MutKW("mut")
+                LetKW
+                MutKW
                 Ident("x")
-                Eq("=")
+                Eq
                 Int("1")
             ]
-            Semicolon(";")
+            Semicolon
         );
     }
 
     #[test]
     fn test_parse_let_binding_uninitialized() {
         assert_parse_tree!("let x;",
-            LetBinding [
-                LetKW("let")
-                Ident("x")
-            ]
-            Semicolon(";")
+            LetBinding [ LetKW Ident("x") ]
+            Semicolon
         );
     }
 
     #[test]
     fn test_parse_assignment() {
         assert_parse_tree!("x = 1;",
-            Assignment [
-                Ident("x")
-                Eq("=")
-                Int("1")
-            ]
-            Semicolon(";")
+            Assignment [ Ident("x") Eq Int("1") ]
+            Semicolon
         );
     }
 
@@ -281,30 +269,16 @@ mod tests {
 
         for input in inputs {
             assert_parse_tree!(input,
-                LetBinding [
-                    LetKW("let")
-                    Ident("x")
-                    Eq("=")
-                    Int("1")
-                ]
-                Semicolon(";")
+                LetBinding [ LetKW Ident("x") Eq Int("1") ]
+                Semicolon
                 Assignment [
                     Ident("x")
-                    PlusEq("+=")
-                    Binary [
-                        Ident("x")
-                        Star("*")
-                        Int("2")
-                    ]
+                    PlusEq
+                    Binary [ Ident("x") Star Int("2") ]
                 ]
-                Semicolon(";")
-                LetBinding [
-                    LetKW("let")
-                    Ident("y")
-                    Eq("=")
-                    Ident("x")
-                ]
-                Semicolon(";")
+                Semicolon
+                LetBinding [ LetKW Ident("y") Eq Ident("x") ]
+                Semicolon
             );
         }
     }
@@ -312,29 +286,15 @@ mod tests {
     #[test]
     fn test_parse_statements_unterminated() {
         assert_parse_tree!("let x = 1 x += x * 2 let y = x",
-            LetBinding [
-                LetKW("let")
-                Ident("x")
-                Eq("=")
-                Int("1")
-            ]
+            LetBinding [ LetKW Ident("x") Eq Int("1") ]
             Error(E0006_UNTERMINATED_STATEMENT)
             Assignment [
                 Ident("x")
-                PlusEq("+=")
-                Binary [
-                    Ident("x")
-                    Star("*")
-                    Int("2")
-                ]
+                PlusEq
+                Binary [ Ident("x") Star Int("2") ]
             ]
             Error(E0006_UNTERMINATED_STATEMENT)
-            LetBinding [
-                LetKW("let")
-                Ident("y")
-                Eq("=")
-                Ident("x")
-            ]
+            LetBinding [ LetKW Ident("y") Eq Ident("x") ]
         );
     }
 
@@ -342,16 +302,14 @@ mod tests {
     fn test_parse_let_with_ty() {
         assert_parse_tree!("let x: i32 = 1;",
             LetBinding [
-                LetKW("let")
+                LetKW
                 Ident("x")
-                Colon(":")
-                NamedType [
-                    Ident("i32")
-                ]
-                Eq("=")
+                Colon
+                NamedType(Ident "i32")
+                Eq
                 Int("1")
             ]
-            Semicolon(";")
+            Semicolon
         );
     }
 
@@ -359,26 +317,17 @@ mod tests {
     fn test_parse_let_with_generic_ty() {
         assert_parse_tree!("let xs: Array<Int> = [];",
             LetBinding [
-                LetKW("let")
+                LetKW
                 Ident("xs")
-                Colon(":")
+                Colon
                 NamedType [
                     Ident("Array")
-                    TypeArgs [
-                        Lt("<")
-                        NamedType [
-                            Ident("Int")
-                        ]
-                        Gt(">")
-                    ]
+                    TypeArgs [ Lt NamedType(Ident "Int") Gt ]
                 ]
-                Eq("=")
-                Array [
-                    LeftBracket("[")
-                    RightBracket("]")
-                ]
+                Eq
+                Array [ LeftBracket RightBracket ]
             ]
-            Semicolon(";")
+            Semicolon
         );
     }
 }

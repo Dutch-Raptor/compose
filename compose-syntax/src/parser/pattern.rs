@@ -284,12 +284,7 @@ mod tests {
     #[test]
     fn test_destructuring_underscore() {
         assert_parse_tree!("let _ = 2",
-            LetBinding [
-                LetKW("let")
-                Underscore("_")
-                Eq("=")
-                Int("2")
-            ]
+            LetBinding [ LetKW Underscore Eq Int("2") ]
         );
     }
 
@@ -297,20 +292,17 @@ mod tests {
     fn test_destructuring_array() {
         assert_parse_tree!("let [a, b, ..c] = 2",
             LetBinding [
-                LetKW("let")
+                LetKW
                     Destructuring [
-                        LeftBracket("[")
+                        LeftBracket
                             Ident("a")
-                            Comma(",")
+                            Comma
                             Ident("b")
-                            Comma(",")
-                            Spread [
-                                Dots("..")
-                                Ident("c")
-                            ]
-                        RightBracket("]")
+                            Comma
+                            Spread [ Dots Ident("c") ]
+                        RightBracket
                     ]
-                Eq("=")
+                Eq
                 Int("2")
             ]
         )
@@ -327,58 +319,52 @@ mod tests {
             }
             "#,
             MatchExpression [
-                MatchKW("match")
-                LeftParen("(")
+                MatchKW
+                LeftParen
                 Array [
-                    LeftBracket("[")
+                    LeftBracket
                     Int("1")
-                    Comma(",")
+                    Comma
                     Int("2")
-                    Comma(",")
+                    Comma
                     Int("3")
-                    RightBracket("]")
+                    RightBracket
                 ]
-                RightParen(")")
-                LeftBrace("{")
+                RightParen
+                LeftBrace
                 MatchArm [
-                    Destructuring [
-                        LeftBracket("[")
-                        RightBracket("]")
-                    ]
-                    Arrow("=>")
+                    Destructuring [ LeftBracket RightBracket ]
+                    Arrow
                     Str("\"empty\"")
                 ]
-                Comma(",")
+                Comma
                 MatchArm [
                     Destructuring [
-                        LeftBracket("[")
-                        Underscore("_")
-                        Comma(",")
-                        Underscore("_")
-                        Comma(",")
-                        Spread [
-                            Dots("..")
-                            Ident("rest")
-                        ]
-                        RightBracket("]")
+                        LeftBracket
+                        Underscore
+                        Comma
+                        Underscore
+                        Comma
+                        Spread [ Dots Ident("rest") ]
+                        RightBracket
                     ]
-                    IfKW("if")
+                    IfKW
                     Ident("condition")
-                    Arrow("=>")
+                    Arrow
                     Int("7")
                 ]
-                Comma(",")
+                Comma
                 MatchArm [
                     Int("3")
-                    Pipe("|")
+                    Pipe
                     Int("4")
-                    Pipe("|")
+                    Pipe
                     Int("5")
-                    Arrow("=>")
+                    Arrow
                     Int("8")
                 ]
-                Comma(",")
-                RightBrace("}")
+                Comma
+                RightBrace
             ]
         )
     }
@@ -391,20 +377,20 @@ mod tests {
                 x | y => x
             }"#,
             MatchExpression [
-                MatchKW("match")
-                LeftParen("(")
+                MatchKW
+                LeftParen
                 Int("1")
-                RightParen(")")
-                LeftBrace("{")
+                RightParen
+                LeftBrace
                 MatchArm [
                     Ident("x")
-                    Pipe("|")
+                    Pipe
                     Ident("y")
                     Error(E0311_MATCH_ARM_PATTERNS_BIND_DIFFERENT_VARIABLES)
-                    Arrow("=>")
+                    Arrow
                     Ident("x")
                 ]
-                RightBrace("}")
+                RightBrace
             ]
         )
     }

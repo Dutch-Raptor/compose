@@ -276,25 +276,21 @@ mod tests {
         assert_parse_tree!(
             "{ a, b, c => a + b + c }",
             Lambda [
-                LeftBrace("{")
+                LeftBrace
                 Params [
-                    Param [ Ident("a") ]
-                    Comma(",")
-                    Param [ Ident("b") ]
-                    Comma(",")
-                    Param [ Ident("c") ]
+                    Param(Ident "a")
+                    Comma
+                    Param(Ident "b")
+                    Comma
+                    Param(Ident "c")
                 ]
-                Arrow("=>")
+                Arrow
                 Binary [
                     Ident("a")
-                    Plus("+")
-                    Binary [
-                        Ident("b")
-                        Plus("+")
-                        Ident("c")
-                    ]
+                    Plus
+                    Binary [ Ident("b") Plus Ident("c") ]
                 ]
-                RightBrace("}")
+                RightBrace
             ]
         );
     }
@@ -304,13 +300,11 @@ mod tests {
         assert_parse_tree!(
             "{ a => a }",
             Lambda [
-                LeftBrace("{")
-                Params [
-                    Param [ Ident("a") ]
-                ]
-                Arrow("=>")
+                LeftBrace
+                Params [ Param(Ident "a") ]
+                Arrow
                 Ident("a")
-                RightBrace("}")
+                RightBrace
             ]
         );
     }
@@ -320,16 +314,13 @@ mod tests {
         assert_parse_tree!(
             "{ _ => () }",
             Lambda [
-                LeftBrace("{")
+                LeftBrace
                 Params [
-                    Param [ Underscore("_") ]
+                    Param [ Underscore ]
                 ]
-                Arrow("=>")
-                Unit [
-                    LeftParen("(")
-                    RightParen(")")
-                ]
-                RightBrace("}")
+                Arrow
+                Unit [ LeftParen RightParen ]
+                RightBrace
             ]
         );
     }
@@ -339,18 +330,15 @@ mod tests {
         assert_parse_tree!(
             "{a = b => () }",
             Lambda [
-                LeftBrace("{")
+                LeftBrace
                 Params [
                     Param [
-                        Named [ Ident("a") Eq("=") Ident("b") ]
+                        Named [ Ident("a") Eq Ident("b") ]
                     ]
                 ]
-                Arrow("=>")
-                Unit [
-                    LeftParen("(")
-                    RightParen(")")
-                ]
-                RightBrace("}")
+                Arrow
+                Unit [ LeftParen RightParen ]
+                RightBrace
             ]
         );
     }
@@ -362,13 +350,13 @@ mod tests {
             FuncCall [
                 Ident("f")
                 Args [
-                    LeftParen("(")
+                    LeftParen
                     Ident("a")
-                    Comma(",")
+                    Comma
                     Ident("b")
-                    Comma(",")
+                    Comma
                     Ident("c")
-                    RightParen(")")
+                    RightParen
                 ]
             ]
         );
@@ -380,10 +368,7 @@ mod tests {
             "f()",
             FuncCall [
                 Ident("f")
-                Args [
-                    LeftParen("(")
-                    RightParen(")")
-                ]
+                Args [ LeftParen RightParen ]
             ]
         );
     }
@@ -395,9 +380,9 @@ mod tests {
             FuncCall [
                 Ident("f")
                 Args [
-                    LeftParen("(")
-                    Named [ Ident("a") Colon(":") Ident("b") ]
-                    RightParen(")")
+                    LeftParen
+                    Named [ Ident("a") Colon Ident("b") ]
+                    RightParen
                 ]
             ]
         );
@@ -410,11 +395,11 @@ mod tests {
             FuncCall [
                 Ident("f")
                 Args [
-                    LeftParen("(")
+                    LeftParen
                     Ident("a")
-                    Comma(",")
-                    Named [ Ident("b") Colon(":") Ident("c") ]
-                    RightParen(")")
+                    Comma
+                    Named [ Ident("b") Colon Ident("c") ]
+                    RightParen
                 ]
             ]
         );
@@ -430,18 +415,14 @@ mod tests {
             FuncCall [
                 Ident("f")
                 Args [
-                    LeftParen("(")
+                    LeftParen
                     Ident("a")
-                    Comma(",")
+                    Comma
                     Ident("b")
-                    Comma(",")
+                    Comma
                     Ident("c")
                     Error(E0009_ARGS_MISSING_COMMAS)
-                    Binary [
-                        Int("1")
-                        Plus("+")
-                        Int("2")
-                    ]
+                    Binary [ Int("1") Plus Int("2") ]
                 ]
             ]
             Error(E0001_UNCLOSED_DELIMITER)
@@ -453,14 +434,11 @@ mod tests {
         assert_parse_tree!(
             "{ ref a => }",
             Lambda [
-                LeftBrace("{")
+                LeftBrace
                 Params [
-                    Param [
-                        RefKW("ref")
-                        Ident("a")
-                    ]
+                    Param [ RefKW Ident("a") ]
                 ]
-                Arrow("=>")
+                Arrow
                 ...
             ]
         );
@@ -468,12 +446,9 @@ mod tests {
         assert_parse_tree!(
             "{ mut a => }",
             Lambda [
-                LeftBrace("{")
+                LeftBrace
                 Params [
-                    Param [
-                        MutKW("mut")
-                        Ident("a")
-                    ]
+                    Param [ MutKW Ident("a") ]
                 ]
                 ...
             ]
@@ -482,13 +457,9 @@ mod tests {
         assert_parse_tree!(
             "{ ref mut a => }",
             Lambda [
-                LeftBrace("{")
+                LeftBrace
                 Params [
-                    Param [
-                        RefKW("ref")
-                        MutKW("mut")
-                        Ident("a")
-                    ]
+                    Param [ RefKW MutKW Ident("a") ]
                 ]
                 ...
             ]
@@ -512,20 +483,14 @@ mod tests {
             FuncCall [
                 Ident("foo")
                 Args [
-                    LeftParen("(")
-                    RightParen(")")
+                    LeftParen
+                    RightParen
                     Lambda [
-                        LeftBrace("{")
-                        Params [
-                            Param [ Ident("x") ]
-                        ]
-                        Arrow("=>")
-                        Binary [
-                            Ident("x")
-                            Plus("+")
-                            Int("1")
-                        ]
-                        RightBrace("}")
+                        LeftBrace
+                        Params [ Param(Ident "x") ]
+                        Arrow
+                        Binary [ Ident("x") Plus Int("1") ]
+                        RightBrace
                     ]
                 ]
             ]
@@ -538,21 +503,15 @@ mod tests {
             FuncCall [
                 Ident("foo")
                 Args [
-                    LeftParen("(")
+                    LeftParen
                     Int("1")
-                    RightParen(")")
+                    RightParen
                     Lambda [
-                        LeftBrace("{")
-                        Params [
-                            Param [ Ident("x") ]
-                        ]
-                        Arrow("=>")
-                        Binary [
-                            Ident("x")
-                            Plus("+")
-                            Int("1")
-                        ]
-                        RightBrace("}")
+                        LeftBrace
+                        Params [ Param(Ident "x") ]
+                        Arrow
+                        Binary [ Ident("x") Plus Int("1") ]
+                        RightBrace
                     ]
                 ]
             ]
@@ -566,17 +525,11 @@ mod tests {
                 Ident("foo")
                 Args [
                     Lambda [
-                        LeftBrace("{")
-                        Params [
-                            Param [ Ident("x") ]
-                        ]
-                        Arrow("=>")
-                        Binary [
-                            Ident("x")
-                            Plus("+")
-                            Int("1")
-                        ]
-                        RightBrace("}")
+                        LeftBrace
+                        Params [ Param(Ident "x") ]
+                        Arrow
+                        Binary [ Ident("x") Plus Int("1") ]
+                        RightBrace
                     ]
                 ]
             ]
@@ -589,27 +542,21 @@ mod tests {
             FuncCall [
                 Ident("foo")
                 Args [
-                    LeftParen("(")
+                    LeftParen
                     Int("1")
-                    Comma(",")
+                    Comma
                     Int("2")
-                    Comma(",")
-                    Named [ Ident("a") Colon(":") Int("1") ]
-                    Comma(",")
-                    Named [ Ident("b") Colon(":") Int("1") ]
-                    RightParen(")")
+                    Comma
+                    Named [ Ident("a") Colon Int("1") ]
+                    Comma
+                    Named [ Ident("b") Colon Int("1") ]
+                    RightParen
                     Lambda [
-                        LeftBrace("{")
-                        Params [
-                            Param [ Ident("x") ]
-                        ]
-                        Arrow("=>")
-                        Binary [
-                            Ident("x")
-                            Plus("+")
-                            Int("1")
-                        ]
-                        RightBrace("}")
+                        LeftBrace
+                        Params [ Param(Ident "x") ]
+                        Arrow
+                        Binary [ Ident("x") Plus Int("1") ]
+                        RightBrace
                     ]
                 ]
             ]
@@ -620,45 +567,25 @@ mod tests {
     fn test_parse_fn_item() {
         assert_parse_tree!("fn add<Foo<T>>(a: T, b: T) -> T { a + b }",
             FnItem [
-                FnKW("fn")
+                FnKW
                 Ident("add")
                 TypeArgs [
-                    Lt("<")
+                    Lt
                     NamedType [
                         Ident("Foo")
-                        TypeArgs [
-                            Lt("<")
-                            NamedType [
-                                Ident("T")
-                            ]
-                            Gt(">")
-                        ]
+                        TypeArgs [ Lt NamedType(Ident "T") Gt ]
                     ]
-                    Gt(">")
+                    Gt
                 ]
                 Params [
-                    LeftParen("(")
-                    Param [
-                        Ident("a")
-                        Colon(":")
-                        NamedType [
-                            Ident("T")
-                        ]
-                    ]
-                    Comma(",")
-                    Param [
-                        Ident("b")
-                        Colon(":")
-                        NamedType [
-                            Ident("T")
-                        ]
-                    ]
-                    RightParen(")")
+                    LeftParen
+                    Param [ Ident("a") Colon NamedType(Ident "T") ]
+                    Comma
+                    Param [ Ident("b") Colon NamedType(Ident "T") ]
+                    RightParen
                 ]
-                ThinArrow("->")
-                NamedType [
-                    Ident("T")
-                ]
+                ThinArrow
+                NamedType(Ident "T")
                 CodeBlock [
                     ...
                 ]

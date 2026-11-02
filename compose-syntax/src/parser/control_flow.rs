@@ -199,20 +199,16 @@ mod tests {
             }
             "#,
             WhileLoop [
-                WhileKW("while")
-                Condition [
-                    LeftParen("(")
-                    Bool("true")
-                    RightParen(")")
-                ]
+                WhileKW
+                Condition [ LeftParen Bool("true") RightParen ]
                 CodeBlock [
-                    LeftBrace("{")
+                    LeftBrace
                     FuncCall [
                         Ident("do_thing")
-                        Args [ LeftParen("(") RightParen(")") ]
+                        Args [ LeftParen RightParen ]
                     ]
-                    Semicolon(";")
-                    RightBrace("}")
+                    Semicolon
+                    RightBrace
                 ]
             ]
         );
@@ -227,12 +223,8 @@ mod tests {
             }
             "#,
             Conditional [
-                IfKW("if")
-                Condition [
-                    LeftParen("(")
-                    Bool("true")
-                    RightParen(")")
-                ]
+                IfKW
+                Condition [ LeftParen Bool("true") RightParen ]
                 CodeBlock [...]
             ]
         );
@@ -245,15 +237,15 @@ mod tests {
                 do_thing();
             "#,
             Conditional [
-                IfKW("if")
+                IfKW
                 Condition [ ... ]
                 CodeBlock [
                     Error(E0005_IF_EXPRESSION_BODIES_REQUIRE_BRACES)
                     FuncCall [
                         Ident("do_thing")
-                        Args [ LeftParen("(") RightParen(")") ]
+                        Args [ LeftParen RightParen ]
                     ]
-                    Semicolon(";")
+                    Semicolon
                 ]
             ]
         );
@@ -271,25 +263,17 @@ mod tests {
             }
             "#,
             Conditional [
-                IfKW("if")
-                Condition [
-                    LeftParen("(")
-                    Ident("cond1")
-                    RightParen(")")
-                ]
+                IfKW
+                Condition [ LeftParen Ident("cond1") RightParen ]
                 CodeBlock [...]
                 ConditionalAlternate [
-                    ElseKW("else")
-                    IfKW("if")
-                    Condition [
-                        LeftParen("(")
-                        Ident("cond2")
-                        RightParen(")")
-                    ]
+                    ElseKW
+                    IfKW
+                    Condition [ LeftParen Ident("cond2") RightParen ]
                     CodeBlock [...]
                 ]
                 ConditionalElse [
-                    ElseKW("else")
+                    ElseKW
                     CodeBlock [...]
                 ]
             ]
