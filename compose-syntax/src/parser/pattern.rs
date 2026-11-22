@@ -282,6 +282,16 @@ mod tests {
     use compose_error_codes::E0311_MATCH_ARM_PATTERNS_BIND_DIFFERENT_VARIABLES;
 
     #[test]
+    fn match_arm_with_a_parenthesized_pattern_terminates() {
+        crate::test_utils::assert_recovers("match (x) { (a) => 1 }");
+    }
+
+    #[test]
+    fn array_destructuring_with_a_parenthesized_item_terminates() {
+        crate::test_utils::assert_recovers("let [(a)] = b");
+    }
+
+    #[test]
     fn test_destructuring_underscore() {
         assert_parse_tree!("let _ = 2",
             LetBinding [ LetKW Underscore Eq Int("2") ]

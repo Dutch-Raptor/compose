@@ -309,6 +309,11 @@ mod tests {
     use compose_error_codes::E0001_UNCLOSED_DELIMITER;
 
     #[test]
+    fn lambda_with_a_parenthesized_parameter_terminates() {
+        crate::test_utils::assert_recovers("{ (a) => a }");
+    }
+
+    #[test]
     fn test_parse_lambda_multiple_params() {
         assert_parse_tree!(
             "{ a, b, c => a + b + c }",

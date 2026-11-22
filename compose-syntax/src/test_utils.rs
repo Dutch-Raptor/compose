@@ -231,6 +231,29 @@ pub fn assert_parse_with_errors(code: &str, expected_errors: &[ErrorCode]) -> No
     NodesTester::new(nodes)
 }
 
+/// Parses malformed body source and returns its errors in source order.
+///
+/// Recovery must terminate, report at least one error, and report each position at most
+/// once, so no two errors may start at the same offset.
+#[track_caller]
+pub fn assert_recovers(code: &str) -> Vec<SyntaxError> {
+    let errors = test_parse(code).errors();
+    assert!(!errors.is_empty(), "expected `{code}` to report an error");
+
+    let starts = errors
+        .iter()
+        .map(|error| error.span.range().map(|range| range.start))
+        .collect::<Vec<_>>();
+    for (index, start) in starts.iter().enumerate() {
+        assert!(
+            !starts[..index].contains(start),
+            "`{code}` reported two errors at offset {start:?}: {errors:#?}",
+        );
+    }
+
+    errors
+}
+
 /// Cursor for declarative assertions over one sequence of sibling nodes.
 pub struct NodesTester {
     path: Vec<SyntaxKind>,
