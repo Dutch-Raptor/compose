@@ -17,7 +17,7 @@ mod ty;
 
 use crate::file::FileId;
 use crate::kind::SyntaxKind;
-use crate::node::SyntaxNode;
+use crate::node::{SyntaxErrorSeverity, SyntaxNode};
 use crate::parser::items::module_contents;
 use crate::scanner::Scanner;
 use crate::set::{SyntaxSet, syntax_set};
@@ -25,7 +25,7 @@ use crate::{Lexer, Span, SyntaxError};
 use compose_utils::trace_log;
 use ecow::{EcoString, eco_format};
 use expressions::err_unclosed_delim;
-use std::ops::{Index, IndexMut, Range};
+use std::ops::{Index, Range};
 
 /// Represents the context in which an expression is being parsed.
 ///
@@ -116,12 +116,6 @@ impl Index<Marker> for Parser<'_> {
     }
 }
 
-impl IndexMut<Marker> for Parser<'_> {
-    fn index_mut(&mut self, index: Marker) -> &mut Self::Output {
-        &mut self.nodes[index.0]
-    }
-}
-
 /// A recursive-descent parser for Compose syntax.
 ///
 /// This parser constructs a concrete syntax tree (CST) from a stream of tokens
@@ -177,6 +171,18 @@ pub struct Parser<'s> {
     /// without consuming input fails inside the test that triggered it instead of
     /// exhausting memory.
     nodes_created: usize,
+
+    /// Parser position of the most recent error that consumed no input.
+    ///
+    /// A later error at the same position merges into that error instead of adding a
+    /// node, so a rule that keeps failing without consuming cannot grow the tree.
+    last_error_at: Option<usize>,
+
+    /// Receives builder calls for an error that merged into an earlier one.
+    ///
+    /// Merged errors keep only their message, as a note on the earlier error; hints and
+    /// labels added afterwards land here and are dropped.
+    merged_error: SyntaxError,
 }
 
 // Error related methods
@@ -196,40 +202,31 @@ impl<'s> Parser<'s> {
         self.eat();
     }
 
-    /// Inserts a syntax error node before the current token position.
+    /// Reports an error just after the previous node, without consuming input.
     ///
-    /// The span will be 0 sized.
+    /// The error carries no source text. An error already reported at this position
+    /// absorbs it as a note.
     pub(crate) fn insert_error_before(
         &mut self,
         message: impl Into<EcoString>,
     ) -> &mut SyntaxError {
-        let (span, text) = match self.last_node() {
-            Some(v) => (v.span().after(), ""),
-            None => (self.token.node.span(), ""),
+        let span = match self.last_node() {
+            Some(node) => node.span().after(),
+            None => self.token.node.span(),
         };
-        let error = SyntaxNode::error(SyntaxError::new(message.into(), span), text);
-
-        trace_log!("inserting error: {:?}", error);
-        self.push_node(error);
-
-        self.last_err().unwrap()
+        self.report_here(SyntaxError::new(message.into(), span))
     }
 
-    /// Inserts a syntax error node at the current token position.
+    /// Reports an error at the current token, without consuming it.
     ///
-    /// The error message is stored and will be included in the final CST as a [SyntaxNode::Error].
-    /// Returns a mutable reference to the inserted error for immediate editing or tagging.
+    /// The error carries no source text; the token stays in place for an enclosing rule to
+    /// consume. An error already reported at this position absorbs it as a note.
     pub(crate) fn insert_error_here(&mut self, message: impl Into<EcoString>) -> &mut SyntaxError {
-        let error = SyntaxNode::error(
-            SyntaxError::new(message.into(), self.token.node.span()),
-            self.token.node.text(),
-        );
-        trace_log!("inserting error: {:?}", error);
-        self.push_node(error);
-
-        self.last_err().unwrap()
+        let span = self.token.node.span();
+        self.report_here(SyntaxError::new(message.into(), span))
     }
 
+    /// Reports an error for an earlier span, copying that span's source text.
     pub(crate) fn insert_error_at(
         &mut self,
         span: Span,
@@ -240,26 +237,85 @@ impl<'s> Parser<'s> {
             .and_then(|r| self.get_text(r))
             .unwrap_or_default();
 
-        let error = SyntaxNode::error(SyntaxError::new(message.into(), span), text);
-        trace_log!(
-            "inserting error: {:?}, text: {:?}, span: {:?}",
-            error,
-            text,
-            span
-        );
-        self.push_node(error);
+        trace_log!("inserting error: {:?}, text: {:?}", span, text);
+        self.insert_error_node(SyntaxError::new(message.into(), span), text)
+    }
 
-        self.last_err().unwrap()
+    /// Reports an error that consumes no input at the current position.
+    ///
+    /// Only the first error at a position becomes a node; later ones are appended to it as
+    /// notes. A warning at the position does not absorb an error.
+    fn report_here(&mut self, error: SyntaxError) -> &mut SyntaxError {
+        let position = self.token.start;
+        if self.last_error_at == Some(position)
+            && let Some(existing) = self.error_here_mut()
+        {
+            trace_log!("merging error: {:?}", error);
+            if existing.message != error.message && !existing.notes.contains(&error.message) {
+                existing.with_note(error.message.clone());
+            }
+            self.merged_error = error;
+            // A merge creates no node but is still reported work, so a rule that keeps
+            // failing at one position exhausts the budget instead of looping forever.
+            self.count_nodes(1);
+            return &mut self.merged_error;
+        }
+
+        self.last_error_at = Some(position);
+        self.insert_error_node(error, "")
+    }
+
+    /// Returns the error reported at the current position, unless it is a warning.
+    ///
+    /// The error follows the current token's leading trivia unless a wrap has since moved
+    /// it into a node before that trivia.
+    fn error_here_mut(&mut self) -> Option<&mut SyntaxError> {
+        let error = if self.token.node.kind() == SyntaxKind::Error {
+            self.token.node.error_mut()
+        } else {
+            let trivia = self.token.trivia();
+            let (before, after) = self.nodes.split_at_mut(trivia.end);
+            let before = &mut before[..trivia.start];
+            SyntaxNode::trailing_empty_error_mut(after)
+                .or_else(|| SyntaxNode::trailing_empty_error_mut(before))
+        };
+        error.filter(|error| error.severity == SyntaxErrorSeverity::Error)
+    }
+
+    /// Appends an error node at the current position.
+    fn insert_error_node(&mut self, error: SyntaxError, text: &str) -> &mut SyntaxError {
+        trace_log!("inserting error: {:?}", error);
+        self.nodes.push(SyntaxNode::error(error, text));
+        self.count_nodes(1);
+        self.nodes
+            .last_mut()
+            .and_then(SyntaxNode::error_mut)
+            .expect("an error node was just appended")
+    }
+
+    /// Replaces the node at `at` with an error that keeps its text.
+    pub(crate) fn convert_to_error(
+        &mut self,
+        at: Marker,
+        message: impl Into<EcoString>,
+    ) -> &mut SyntaxError {
+        self.nodes[at.0].convert_to_error(message)
+    }
+
+    /// Replaces the node at `at` with an `expected …, found …` error that keeps its text.
+    pub(crate) fn expected_at(&mut self, at: Marker, expected: &str) {
+        self.nodes[at.0].expected(expected);
+    }
+
+    /// Replaces the current token with an `expected …, found …` error without consuming it.
+    pub(crate) fn current_expected(&mut self, expected: &str) {
+        self.token.node.expected(expected);
+        self.last_error_at = Some(self.token.start);
     }
 
     /// Returns a mutable reference to the error at the given `Marker` if it exists.
     pub(crate) fn err_at(&mut self, at: Marker) -> Option<&mut SyntaxError> {
         self.nodes.get_mut(at.0).and_then(|n| n.error_mut())
-    }
-
-    /// Returns the most recently inserted syntax error node in the parser.
-    pub fn last_err(&mut self) -> Option<&mut SyntaxError> {
-        self.nodes.iter_mut().rev().find_map(|n| n.error_mut())
     }
 
     /// Emits a generic `expected ... got ...` syntax error for the current token.
@@ -307,7 +363,7 @@ impl<'s> Parser<'s> {
         if at {
             self.eat();
         } else if kind == SyntaxKind::Ident && self.token.kind.is_keyword() {
-            self.token.node.expected(eco_format!("{kind:?}"));
+            self.current_expected(&format!("{kind:?}"));
         } else {
             self.balanced &= !kind.is_grouping();
             self.expected(&format!("{kind:?}"));
@@ -401,6 +457,8 @@ impl<'s> Parser<'s> {
             balanced: true,
             nodes,
             nodes_created: 0,
+            last_error_at: None,
+            merged_error: SyntaxError::new("", Span::detached()),
         };
         parser.count_nodes(parser.token.n_trivia + 1);
         parser
@@ -410,13 +468,10 @@ impl<'s> Parser<'s> {
         Scanner::new(self.lexer.clone()).with_offset(self.token.start)
     }
 
-    pub(crate) fn finish(self) -> Vec<SyntaxNode> {
-        self.nodes
-    }
-
+    /// Wraps everything parsed into one root node of `kind`.
     fn finish_into(self, kind: SyntaxKind) -> SyntaxNode {
         assert!(self.end());
-        SyntaxNode::inner(kind, self.finish())
+        SyntaxNode::inner(kind, self.nodes)
     }
 
     #[inline]
@@ -503,15 +558,12 @@ impl<'s> Parser<'s> {
         Marker(self.nodes.len())
     }
 
-    fn before_trivia(&self) -> Marker {
-        Marker(self.nodes.len().saturating_sub(self.token.n_trivia))
-    }
-
     /// A marker before doc comments leading the current token.
     /// Blank lines and ordinary comments do not break the association.
     pub(crate) fn before_doc_comments(&self) -> Marker {
-        let start_trivia = self.nodes.len().saturating_sub(self.token.n_trivia);
-        self.nodes[start_trivia..]
+        let trivia = self.token.trivia();
+        let start_trivia = trivia.start;
+        self.nodes[trivia]
             .iter()
             .position(|n| n.kind() == SyntaxKind::DocComment)
             .map_or(self.marker(), |index| Marker(start_trivia + index))
@@ -541,22 +593,28 @@ impl<'s> Parser<'s> {
         self.wrap(from, kind);
     }
 
-    /// Wrap the eaten tokens from `from` onwards with kind
+    /// Wraps the nodes from `from` onwards in an inner node of `kind`.
+    ///
+    /// The current token's leading trivia stays outside the new node so it can lead the
+    /// next item, which keeps doc comments attachable to that item. Errors reported at the
+    /// current position follow that trivia and are wrapped; the trivia moves after the
+    /// new node.
     pub(crate) fn wrap(&mut self, from: Marker, kind: SyntaxKind) {
-        // The lexer has already placed trivia leading the current token in
-        // `nodes`. Keep it outside this node so it can lead the next syntax
-        // item (and so doc comments remain attachable to that item).
-        let to = self.before_trivia().0;
-        let from = from.0.min(to);
+        let trivia = self.token.trivia();
 
-        let children = self.nodes.drain(from..to).collect();
-        self.nodes.insert(from, SyntaxNode::inner(kind, children));
-        self.count_nodes(1);
-    }
-
-    /// Appends a node created by the parser rather than lexed from the source.
-    fn push_node(&mut self, node: SyntaxNode) {
-        self.nodes.push(node);
+        if from.0 > trivia.start {
+            // Only nodes reported after the trivia belong to this node.
+            let children = self.nodes.split_off(from.0.max(trivia.end));
+            self.nodes.push(SyntaxNode::inner(kind, children));
+        } else {
+            let reported = self.nodes.split_off(trivia.end);
+            let leading = self.nodes.split_off(trivia.start);
+            let mut children = self.nodes.split_off(from.0);
+            children.extend(reported);
+            self.nodes.push(SyntaxNode::inner(kind, children));
+            self.token.trivia_start = self.nodes.len();
+            self.nodes.extend(leading);
+        }
         self.count_nodes(1);
     }
 
@@ -580,6 +638,7 @@ impl<'s> Parser<'s> {
     }
 
     fn lex(lexer: &mut Lexer, nodes: &mut Vec<SyntaxNode>) -> Token {
+        let trivia_start = nodes.len();
         let mut start = lexer.cursor();
         let (mut kind, mut node) = lexer.next();
         let mut had_newline = false;
@@ -598,6 +657,7 @@ impl<'s> Parser<'s> {
             node,
             newline: had_newline,
             start,
+            trivia_start,
             n_trivia,
         }
     }
@@ -622,5 +682,102 @@ pub(crate) struct Token {
 
     pub(crate) start: usize,
 
+    /// Index in [`Parser::nodes`] of the first trivia node leading this token.
+    trivia_start: usize,
+
+    /// Number of trivia nodes leading this token, including lexer error tokens.
     n_trivia: usize,
+}
+
+impl Token {
+    /// Returns the indices in [`Parser::nodes`] of the trivia leading this token.
+    fn trivia(&self) -> Range<usize> {
+        self.trivia_start..self.trivia_start + self.n_trivia
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::test_file_id;
+
+    fn kinds(nodes: &[SyntaxNode]) -> Vec<SyntaxKind> {
+        nodes.iter().map(SyntaxNode::kind).collect()
+    }
+
+    #[test]
+    fn errors_at_one_position_merge_into_the_first() {
+        let mut p = Parser::new("a", 0, test_file_id());
+        p.insert_error_here("first");
+        p.insert_error_here("second")
+            .with_hint("dropped with the merged error");
+
+        let errors = p
+            .nodes
+            .iter()
+            .flat_map(SyntaxNode::errors)
+            .collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "first");
+        assert_eq!(errors[0].notes.as_slice(), ["second"]);
+        assert!(errors[0].hints.is_empty());
+    }
+
+    #[test]
+    fn errors_at_later_positions_are_separate() {
+        let mut p = Parser::new("a b", 0, test_file_id());
+        p.insert_error_here("at a");
+        p.eat();
+        p.insert_error_here("at b");
+
+        let errors = p
+            .nodes
+            .iter()
+            .flat_map(SyntaxNode::errors)
+            .collect::<Vec<_>>();
+        assert_eq!(errors.len(), 2);
+    }
+
+    #[test]
+    fn an_error_here_carries_no_source_text() {
+        let mut p = Parser::new("a", 0, test_file_id());
+        p.insert_error_here("expected something else");
+
+        assert_eq!(kinds(&p.nodes), [SyntaxKind::Error]);
+        assert_eq!(p.nodes[0].text(), "");
+        assert_eq!(p.current_text(), "a");
+    }
+
+    #[test]
+    fn wrap_keeps_a_reported_error_inside_and_trivia_outside() {
+        let mut p = Parser::new("a b", 0, test_file_id());
+        let m = p.marker();
+        p.eat();
+        p.insert_error_here("expected a comma");
+        p.wrap(m, SyntaxKind::Code);
+
+        assert_eq!(kinds(&p.nodes), [SyntaxKind::Code, SyntaxKind::WhiteSpace]);
+        assert_eq!(
+            kinds(&p.nodes[0].to_children()),
+            [SyntaxKind::Ident, SyntaxKind::Error]
+        );
+    }
+
+    #[test]
+    fn an_error_merges_after_a_wrap_moved_it() {
+        let mut p = Parser::new("a b", 0, test_file_id());
+        let m = p.marker();
+        p.eat();
+        p.insert_error_here("first");
+        p.wrap(m, SyntaxKind::Code);
+        p.insert_error_here("second");
+
+        let errors = p
+            .nodes
+            .iter()
+            .flat_map(SyntaxNode::errors)
+            .collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].notes.as_slice(), ["second"]);
+    }
 }

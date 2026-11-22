@@ -225,6 +225,28 @@ impl SyntaxNode {
         }
     }
 
+    /// Returns the empty error that ends `nodes`, looking into trailing inner nodes.
+    ///
+    /// Only empty nodes and errors that copy earlier text may follow the error; any other
+    /// node with source text ends the search. Inner nodes cache their span from their
+    /// children, so callers may change the error's notes and hints but not its span.
+    pub(crate) fn trailing_empty_error_mut(nodes: &mut [SyntaxNode]) -> Option<&mut SyntaxError> {
+        for node in nodes.iter_mut().rev() {
+            match &mut node.0 {
+                Repr::Error(error) if error.len() == 0 => {
+                    return Some(&mut Arc::make_mut(error).error);
+                }
+                Repr::Error(_) => {}
+                Repr::Inner(inner) => {
+                    return Self::trailing_empty_error_mut(&mut Arc::make_mut(inner).children);
+                }
+                Repr::Leaf(leaf) if leaf.len() == 0 => {}
+                Repr::Leaf(_) => return None,
+            }
+        }
+        None
+    }
+
     /// Counts this node and every node in its subtree.
     pub(crate) fn descendants(&self) -> usize {
         match &self.0 {
@@ -338,17 +360,24 @@ impl InnerNode {
             erroneous |= child.erroneous();
         }
 
-        let span = if children.is_empty() {
-            Span::detached()
-        } else {
-            let first_span = children.first().unwrap().span();
-            let last_span = children.last().unwrap().span();
+        // Empty error nodes report a diagnostic without covering source text, so they do
+        // not extend the node's span unless nothing else is present.
+        let covering =
+            |child: &&SyntaxNode| !(child.kind() == SyntaxKind::Error && child.len() == 0);
+        let first = children.iter().find(covering).or(children.first());
+        let last = children.iter().rev().find(covering).or(children.last());
+
+        let span = if let (Some(first), Some(last)) = (first, last) {
+            let first_span = first.span();
+            let last_span = last.span();
 
             match (first_span.id(), first_span.range(), last_span.range()) {
                 (Some(id), Some(start), Some(end)) => Span::new(id, start.start..end.end),
                 (Some(id), Some(start), _) => Span::new(id, start),
                 _ => Span::detached(),
             }
+        } else {
+            Span::detached()
         };
 
         Self {

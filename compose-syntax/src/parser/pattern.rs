@@ -202,7 +202,10 @@ fn destructuring_item<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>, sink:
         }
         p.wrap(m, SyntaxKind::Spread);
         if mem::replace(sink, true) {
-            p[m].convert_to_error("duplicate spread operator (`..`) in destructuring pattern");
+            p.convert_to_error(
+                m,
+                "duplicate spread operator (`..`) in destructuring pattern",
+            );
         }
         return;
     }
@@ -213,7 +216,7 @@ fn destructuring_item<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>, sink:
         pattern(p, true, false, seen);
 
         if p[m].kind() != SyntaxKind::Ident {
-            p[m].expected("identifier after `:` in destructuring pattern")
+            p.expected_at(m, "identifier after `:` in destructuring pattern")
         }
 
         p.wrap(m, SyntaxKind::Named)
@@ -229,7 +232,7 @@ fn pattern_leaf<'s>(
 ) {
     trace_fn!("parse_pattern_leaf");
     if p.current().is_keyword() {
-        p.token.node.expected("pattern");
+        p.current_expected("pattern");
         p.eat();
         return;
     } else if !p.at_set(set::PATTERN_LEAF) {

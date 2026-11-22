@@ -582,9 +582,9 @@ impl NodesTester {
 ///                 Plus("+")
 ///                 Int("2")
 ///             ]
+///             Error(compose_error_codes::E0001_UNCLOSED_DELIMITER)
 ///         ]
 ///     ]
-///     Error(compose_error_codes::E0001_UNCLOSED_DELIMITER)
 /// );
 /// ```
 ///

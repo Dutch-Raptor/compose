@@ -180,7 +180,10 @@ fn err_assign_in_expr_context(p: &mut Parser) {
 
     let rhs_text = p.last_text().to_owned();
 
-    let err = p.err_at(error_marker).expect("An error was added");
+    let Some(err) = p.err_at(error_marker) else {
+        // The assignment error merged into an earlier error at this position.
+        return;
+    };
     err.with_note(eco_format!(
         "assignments like `{lhs_text} {op} ...` are only valid as standalone statements"
     ));

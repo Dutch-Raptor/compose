@@ -251,11 +251,11 @@ fn arg(p: &mut Parser) {
 
     if p.eat_if(SyntaxKind::Colon) {
         if p[m].kind() != SyntaxKind::Ident {
-            p[m].expected("identifier");
+            p.expected_at(m, "identifier");
         }
 
         if had_modifiers {
-            p[m_mods].convert_to_error("argument modifiers like `ref` and `mut` go before the expression in named arguments")
+            p.convert_to_error(m_mods, "argument modifiers like `ref` and `mut` go before the expression in named arguments")
                     .with_label_message("help: move the modifiers to the right of the `=`");
         }
 
@@ -465,9 +465,9 @@ mod tests {
                     Ident("c")
                     Error(E0009_ARGS_MISSING_COMMAS)
                     Binary [ Int("1") Plus Int("2") ]
+                    Error(E0001_UNCLOSED_DELIMITER)
                 ]
             ]
-            Error(E0001_UNCLOSED_DELIMITER)
         );
     }
 
