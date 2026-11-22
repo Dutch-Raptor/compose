@@ -53,39 +53,50 @@ behavioral changes.
 - `BTreeMap<ExprId, _>` iteration currently follows source order only because
   `ExprIdTable` allocates in preorder.
 
-## Milestone 0: parser termination guarantee
+## Milestone 0: parser termination guarantee (done)
 
-The parser returns on every input, and this follows from its types and one loop
-primitive rather than from each loop being written carefully. The termination
-guarantee and its alternatives are recorded in ADR 0033.
+The parser returns on every input, and this follows from one loop primitive and the
+parser's own bookkeeping rather than from each loop being written carefully. The
+termination guarantee and its alternatives are recorded in ADR 0033.
 
+- `Repeat` drives every list loop: `while repeat.next(p) { … }`. It takes its stop
+  set explicitly and stops there or at the end of input. When the previous element
+  left the position unchanged it consumes the current token, reporting
+  `expected X, got K` unless an error is already reported at that position. Every
+  iteration therefore starts at a later position or the loop stops, whatever the
+  body does. Separators stay in the loop bodies, which skip them after an element
+  that made no progress.
 - Rules that loops call return `Parsed`, a `#[must_use]` outcome: `Complete` and
-  `Recovered` consumed input (without and with an inserted error), `Absent`
-  consumed and reported nothing, and `Missing` consumed nothing but reported a
-  zero-width error because the current token belongs to an enclosing rule.
-- `p.start()` returns a non-`Copy` `Start`; `wrap(&start, kind)` borrows it and may
-  run repeatedly; `p.finish(start)` consumes it and derives the outcome from
-  whether the position advanced and whether the parser's error sequence number
-  moved. Every error insertion bumps that number.
-- One loop primitive drives every repeating rule. It takes its stop set
-  explicitly and measures each element's progress itself, so a rule's report never
-  decides termination; in debug builds it asserts that the report matches. On
-  `Complete` or `Recovered` it handles the separator and continues; on `Absent` it
-  stops at a stop token and otherwise reports one "expected" error and consumes the
-  token; on `Missing` it stops.
-- An error at the position of the previous error merges into it instead of adding a
-  node. `insert_error_here` produces a zero-width error with no copied text, and
-  `wrap` keeps a just-inserted error inside the node being wrapped.
-- In debug builds the parser asserts a node budget proportional to the input
-  length, so a runaway loop panics inside the test that triggered it.
+  `Recovered` consumed input (without and with a reported error) and carry a
+  `Progress` value only the parser can construct, `Absent` consumed and reported
+  nothing, and `Missing` consumed nothing but reported an error. `p.start()` returns
+  a non-`Copy` `Start`, `wrap(&start, kind)` borrows it, and `p.finish(start)`
+  consumes it and derives the outcome from whether the position moved and whether
+  the error counter moved. A rule cannot choose its outcome, so no debug check of a
+  rule's report is needed.
+- `Missing` away from the stop set is treated like `Absent`: the loop consumes the
+  token without a second error. `pattern_leaf` keeps reporting "expected a pattern",
+  because `let`, `for`, and typed patterns rely on it.
+- An error that consumes nothing at the position of the previous error becomes a
+  note on it instead of a node. Merges count against the node budget, so a rule that
+  keeps failing at one position cannot grow a note list without bound either.
+- `insert_error_here`, `insert_error_before`, and `insert_error_at` carry no source
+  text. Errors are appended after the current token's leading trivia, and `wrap`
+  keeps them inside the node it wraps and moves the trivia after it. An empty error
+  does not extend its parent's span.
+- In debug builds the parser asserts at most 16 nodes per input byte plus 256, so a
+  runaway loop panics inside the test that triggered it. Existing tests peak at two
+  per byte.
+- Loops that consume a token as their first step keep their form: `while
+  p.eat_if(..)`, the `else` chain, the postfix-operator loop, and scanner lookahead.
+  Plain skip loops use `recover_until`.
 
-Commits: the node budget; failing tests for the three loops that can stall today
-(lambda parameters, match arms, destructuring); the outcome, sequence number,
-merge, zero-width error, and `wrap` fix; the loop primitive fixing the three loops;
-then a behavior-preserving migration of every remaining loop and ad hoc guard.
-
-Gate: the three stall inputs parse with one error each; no grammar rule contains a
-hand-written token loop; the node budget holds on every existing test.
+The three inputs that stalled (`{ (a) => a }`, `match (x) { (a) => 1 }`,
+`let [(a)] = b`) now terminate with two to four errors each; the follow-on errors
+are cascades for Milestone 3. Errors are bounded by construction to one per
+significant token plus one at the end of input, which `assert_recovers` checks.
+The removed per-loop guards (function parameters, use trees, statements) now
+report one error where they reported two, using the `expected X, got K` form.
 
 ## Milestone 1: baseline and harness
 
@@ -102,10 +113,11 @@ known violations, error count per probe) are recorded in the repository.
 
 ## Milestone 2: text-faithful error nodes
 
-`insert_error_here` copies the current token's text without consuming it, and
-`insert_error_at` copies the opener's text into the unclosed-delimiter error, so
-the tree no longer reads back as the source. Zero-width diagnostics carry no text;
-skipped tokens appear exactly once. Content hashing and reparse both need this.
+Milestone 0 removed the copied text from `insert_error_here` and `insert_error_at`,
+because the copy made a wrapped node's span reach backwards and misplaced later
+errors. Error nodes now carry no text and skipped tokens appear once, so the tree
+should read back as the source. What remains is to confirm it with the harness and
+fix whatever it finds. Content hashing and reparse both need this.
 
 Gate: losslessness holds on the whole corpus with an empty known-violations list.
 
@@ -129,8 +141,9 @@ Either reintroduce a checkpoint that also discards errors, or accept the simpler
 report-and-stop form. Rewinding revisits positions legitimately, so it also needs
 its own progress measure, such as a step counter.
 
-Gate: each probe reports one error, the following `let` or `fn` parses as its own
-item, and the locality metric improves on the Milestone 1 baseline.
+Gate: each probe, including the three Milestone 0 stall inputs, reports one error,
+the following `let` or `fn` parses as its own item, and the locality metric improves
+on the Milestone 1 baseline.
 
 ## Milestone 4: total typed layer
 
@@ -274,8 +287,7 @@ Milestone 1 baseline.
 Milestones 0 through 5 run in order. Milestone 6 needs Milestone 2. Milestone 7
 needs Milestone 6. Steps 1, 2, and 5 of Milestone 8 can start after Milestone 4;
 steps 3 and 4 need Milestone 6. Milestone 9 needs Milestones 7 and 8. Milestone 10
-is last. The parser edits currently in the working tree should land before any
-milestone that changes the parser.
+is last.
 
 ## Decisions to settle
 

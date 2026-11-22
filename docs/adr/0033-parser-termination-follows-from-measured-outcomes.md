@@ -4,11 +4,12 @@ The parser must return on every input, because the editor parses whatever the us
 has typed. Recovery inserts errors without consuming tokens, so a repeating rule
 whose element neither consumes nor fails can run forever, adding one error node per
 iteration until memory is exhausted. Compose guarantees termination structurally:
-every repeating rule goes through one loop primitive, which measures each
-element's progress itself and either continues after progress, stops at its stop
-set, or reports one error and consumes the current token. Rules describe what they
-did through a `Parsed` outcome derived by the parser from position and error
-sequence, never chosen by the rule, so a rule cannot claim progress it did not make.
+every list loop goes through one loop primitive, which measures each element's
+progress itself and either continues after progress, stops at its stop set, or
+consumes the current token, reporting it unless an error is already reported there.
+Rules describe what they did through a `Parsed` outcome derived by the parser from
+its position and error count, never chosen by the rule, so a rule cannot claim
+progress it did not make.
 
 ## Considered options
 
@@ -23,8 +24,12 @@ sequence, never chosen by the rule, so a rule cannot claim progress it did not m
 
 ## Consequences
 
-A hand-written token loop in a grammar rule is a defect, even when it happens to
-make progress. One error per position bounds memory as a consequence, and a
-debug-build node budget proportional to the input checks that bound. How a rule
+A list loop written by hand in a grammar rule is a defect, even when it happens to
+make progress. Loops that consume a token as their first step, such as
+`while p.eat_if(..)`, cannot stall and keep their form. An error that consumes
+nothing merges into an earlier error at the same position, so errors are bounded by
+the number of tokens, and a debug-build node budget proportional to the input
+checks that bound; merges count against it, so a stall cannot grow a single error
+either. How a rule
 decides that a token belongs to an enclosing rule is a separate decision; the
 primitive's explicit stop set is the first answer.
