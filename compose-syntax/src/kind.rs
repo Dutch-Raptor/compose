@@ -170,7 +170,7 @@ pub enum SyntaxKind {
 
 impl SyntaxKind {
     /// Returns whether this node is trivia retained outside the grammar.
-    pub(crate) fn is_trivia(&self) -> bool {
+    pub fn is_trivia(&self) -> bool {
         matches!(self, Self::WhiteSpace | Self::Comment | Self::DocComment)
     }
 }

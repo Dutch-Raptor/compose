@@ -98,18 +98,30 @@ significant token plus one at the end of input, which `assert_recovers` checks.
 The removed per-loop guards (function parameters, use trees, statements) now
 report one error where they reported two, using the `expected X, got K` form.
 
-## Milestone 1: baseline and harness
+## Milestone 1: baseline and harness (done)
 
-Make the working tree build and record the passing test count. Add a harness that
-runs invariants over a corpus: no panic (any panic, including a failed
-precondition assertion, is a parser bug), losslessness (concatenated leaf text equals the source), and locality (top-level
-items unchanged by a break elsewhere). The corpus is the broken-program probes,
-every file in `examples/`, and token-level mutations of them (delete, insert, or
-swap a token, delete a line, truncate). Known violations are listed explicitly so
-later milestones remove entries rather than add them.
+`compose-syntax/tests/corpus.rs` runs invariants over a corpus: no panic (any panic,
+including a failed precondition assertion, is a parser bug), losslessness
+(concatenated leaf text equals the source), and locality (the share of top-level
+items that an edit elsewhere leaves unchanged at their shifted offset). The corpus
+is every program in `examples/`, parsed as a module, the broken-program probes from
+the parser-recovery handoff plus the three Milestone 0 stall inputs, parsed as
+bodies, and token-level mutations of all of them: deleting a token, inserting one
+before it, swapping it with the next, deleting a line, and truncating before a
+token, at most 64 of each kind per source.
 
-Gate: the harness runs under `cargo test`, and the baseline numbers (test count,
-known violations, error count per probe) are recorded in the repository.
+`compose-syntax/tests/corpus/baseline.txt` records the input count, the locality
+share, the error count of every unmutated source, and every known panic and lossy
+input. The test fails when the run differs in either direction, so a fix removes
+lines and a regression adds them; `UPDATE_CORPUS_BASELINE=1` regenerates the file
+for review.
+
+Baseline at `34aed7a`: the workspace passes 728 tests with 45 ignored. The corpus
+has 8,772 inputs, keeps 98.2% of untouched top-level items, has no lossy tree, and
+has 76 panicking mutations, all failed `assert`
+preconditions or an out-of-bounds index. Four examples written without semicolons
+(`boxes`, `closure`, `i_heard_you_like_parens`, `simple_maths`) report syntax
+errors.
 
 ## Milestone 2: text-faithful error nodes
 
