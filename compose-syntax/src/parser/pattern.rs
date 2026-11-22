@@ -1,9 +1,9 @@
 //! Binding, destructuring, reassignment, and match-pattern grammar.
 
 use crate::kind::SyntaxKind;
-use crate::parser::Parser;
 use crate::parser::expressions::code_expression;
 use crate::parser::{ExprContext, expressions};
+use crate::parser::{Parsed, Parser, Repeat};
 use crate::precedence::Precedence;
 use crate::set;
 use crate::set::syntax_set;
@@ -37,14 +37,15 @@ pub fn match_expr(p: &mut Parser) {
     let open_marker = p.marker();
     p.expect(SyntaxKind::LeftBrace);
 
-    while !p.current().is_terminator() {
+    let mut arms = Repeat::new(set::TERMINATOR, "a match arm");
+    while arms.next(p) {
         let arm_m = p.marker();
 
         let mut first_bindings = HashSet::new();
-        pattern(p, false, false, &mut first_bindings);
+        let _ = pattern(p, false, false, &mut first_bindings);
         while p.eat_if(SyntaxKind::Pipe) {
             let mut current_bindings = HashSet::new();
-            pattern(p, false, false, &mut current_bindings);
+            let _ = pattern(p, false, false, &mut current_bindings);
 
             if current_bindings != first_bindings {
                 insert_pattern_bindings_mismatch_error(
@@ -117,13 +118,17 @@ fn insert_pattern_bindings_mismatch_error(
 }
 
 /// Parses a binding or reassignment pattern.
-pub fn pattern<'s>(
+///
+/// A token that starts no pattern is reported and left in place, so the outcome is
+/// [`Parsed::Missing`].
+pub(crate) fn pattern<'s>(
     p: &mut Parser<'s>,
     reassignment: bool,
     in_typed_pattern: bool,
     seen: &mut HashSet<&'s str>,
-) {
+) -> Parsed {
     trace_fn!("parse_pattern");
+    let start = p.start();
     match p.current() {
         // Literals
         SyntaxKind::Int | SyntaxKind::Float | SyntaxKind::Str | SyntaxKind::Bool => p.eat(),
@@ -139,6 +144,7 @@ pub fn pattern<'s>(
         SyntaxKind::LeftBrace => destructure_map(p, seen),
         _ => pattern_leaf(p, seen, reassignment, in_typed_pattern),
     }
+    p.finish(start)
 }
 
 /// Parses a brace-delimited named destructuring pattern.
@@ -148,13 +154,16 @@ fn destructure_map<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
     p.assert(SyntaxKind::LeftBrace);
 
     let mut sink = false;
-    while !p.current().is_terminator() {
+    let mut items = Repeat::new(set::TERMINATOR, "a destructuring item");
+    while items.next(p) {
         if !p.at_set(set::DESTRUCTURING_ITEM) {
             p.unexpected("expected a destructuring item", None);
             continue;
         }
 
-        destructuring_item(p, seen, &mut sink);
+        if !destructuring_item(p, seen, &mut sink).progressed() {
+            continue;
+        }
 
         if !p.current().is_terminator() {
             p.expect_or_recover(SyntaxKind::Comma, syntax_set!(RightBrace));
@@ -174,13 +183,16 @@ fn destructure_array<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
     p.assert(SyntaxKind::LeftBracket);
 
     let mut sink = false;
-    while !p.current().is_terminator() {
+    let mut items = Repeat::new(set::TERMINATOR, "a destructuring item");
+    while items.next(p) {
         if !p.at_set(set::DESTRUCTURING_ITEM) {
             p.unexpected("expected a destructuring item", None);
             continue;
         }
 
-        destructuring_item(p, seen, &mut sink);
+        if !destructuring_item(p, seen, &mut sink).progressed() {
+            continue;
+        }
 
         if !p.current().is_terminator() {
             p.expect_or_recover(SyntaxKind::Comma, syntax_set!(RightBracket));
@@ -193,7 +205,12 @@ fn destructure_array<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
 }
 
 /// Parses one destructuring item and enforces the single-spread invariant.
-fn destructuring_item<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>, sink: &mut bool) {
+fn destructuring_item<'s>(
+    p: &mut Parser<'s>,
+    seen: &mut HashSet<&'s str>,
+    sink: &mut bool,
+) -> Parsed {
+    let start = p.start();
     let m = p.marker();
 
     if p.eat_if(SyntaxKind::Dots) {
@@ -207,13 +224,13 @@ fn destructuring_item<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>, sink:
                 "duplicate spread operator (`..`) in destructuring pattern",
             );
         }
-        return;
+        return p.finish(start);
     }
 
-    pattern(p, false, false, seen);
+    let _ = pattern(p, false, false, seen);
 
     if p.eat_if(SyntaxKind::Colon) {
-        pattern(p, true, false, seen);
+        let _ = pattern(p, true, false, seen);
 
         if p[m].kind() != SyntaxKind::Ident {
             p.expected_at(m, "identifier after `:` in destructuring pattern")
@@ -221,6 +238,7 @@ fn destructuring_item<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>, sink:
 
         p.wrap(m, SyntaxKind::Named)
     }
+    p.finish(start)
 }
 
 /// Parses one identifier-like pattern leaf and records duplicate bindings.
@@ -269,7 +287,7 @@ fn pattern_leaf<'s>(
         binding_text = p.current_text();
         span = p.current_span();
 
-        pattern(p, reassignment, true, seen);
+        let _ = pattern(p, reassignment, true, seen);
         p.wrap(m, SyntaxKind::TypedPattern);
     }
 
@@ -286,12 +304,14 @@ mod tests {
 
     #[test]
     fn match_arm_with_a_parenthesized_pattern_terminates() {
-        crate::test_utils::assert_recovers("match (x) { (a) => 1 }");
+        let errors = crate::test_utils::assert_recovers("match (x) { (a) => 1 }");
+        assert_eq!(errors[0].message, "expected a pattern");
     }
 
     #[test]
     fn array_destructuring_with_a_parenthesized_item_terminates() {
-        crate::test_utils::assert_recovers("let [(a)] = b");
+        let errors = crate::test_utils::assert_recovers("let [(a)] = b");
+        assert_eq!(errors[0].message, "expected a pattern");
     }
 
     #[test]

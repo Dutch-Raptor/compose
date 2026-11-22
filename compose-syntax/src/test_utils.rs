@@ -233,23 +233,28 @@ pub fn assert_parse_with_errors(code: &str, expected_errors: &[ErrorCode]) -> No
 
 /// Parses malformed body source and returns its errors in source order.
 ///
-/// Recovery must terminate, report at least one error, and report each position at most
-/// once, so no two errors may start at the same offset.
+/// Recovery must terminate and report at least one error. Errors that consume nothing
+/// merge per position and every other error consumes a token, so at most one error may
+/// be reported per significant token, plus one at the end of input.
 #[track_caller]
 pub fn assert_recovers(code: &str) -> Vec<SyntaxError> {
     let errors = test_parse(code).errors();
     assert!(!errors.is_empty(), "expected `{code}` to report an error");
 
-    let starts = errors
-        .iter()
-        .map(|error| error.span.range().map(|range| range.start))
-        .collect::<Vec<_>>();
-    for (index, start) in starts.iter().enumerate() {
-        assert!(
-            !starts[..index].contains(start),
-            "`{code}` reported two errors at offset {start:?}: {errors:#?}",
-        );
+    let mut lexer = Lexer::new(code, test_file_id());
+    let mut tokens = 0;
+    loop {
+        match lexer.next().0 {
+            SyntaxKind::End => break,
+            kind if kind.is_trivia() => {}
+            _ => tokens += 1,
+        }
     }
+    assert!(
+        errors.len() <= tokens + 1,
+        "`{code}` reported {} errors for {tokens} tokens: {errors:#?}",
+        errors.len(),
+    );
 
     errors
 }

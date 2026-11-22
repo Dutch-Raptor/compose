@@ -266,15 +266,7 @@ impl SyntaxKind {
 
     /// Returns whether this token ends the parser's current delimited production.
     pub(crate) fn is_terminator(&self) -> bool {
-        matches!(
-            self,
-            Self::End
-                | Self::Semicolon
-                | Self::RightBrace
-                | Self::RightParen
-                | Self::RightBracket
-                | Self::Gt
-        )
+        crate::set::TERMINATOR.contains(*self)
     }
 
     /// Returns a user-facing description for parser diagnostics.

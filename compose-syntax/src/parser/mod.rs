@@ -11,9 +11,14 @@ mod funcs;
 mod implementations;
 mod interfaces;
 mod items;
+mod outcome;
 mod pattern;
+mod repeat;
 mod statements;
 mod ty;
+
+pub(crate) use outcome::Parsed;
+pub(crate) use repeat::Repeat;
 
 use crate::file::FileId;
 use crate::kind::SyntaxKind;
@@ -183,6 +188,12 @@ pub struct Parser<'s> {
     /// Merged errors keep only their message, as a note on the earlier error; hints and
     /// labels added afterwards land here and are dropped.
     merged_error: SyntaxError,
+
+    /// Number of errors reported so far, including merged ones.
+    ///
+    /// [`Parser::finish`] compares it with a rule's start to tell whether the rule reported
+    /// an error. Lexer errors are not counted.
+    errors_reported: usize,
 }
 
 // Error related methods
@@ -226,19 +237,16 @@ impl<'s> Parser<'s> {
         self.report_here(SyntaxError::new(message.into(), span))
     }
 
-    /// Reports an error for an earlier span, copying that span's source text.
+    /// Reports an error about an earlier span at the current position.
+    ///
+    /// The error carries no source text, because that text is already in the tree, so it
+    /// does not extend the span of the node that wraps it.
     pub(crate) fn insert_error_at(
         &mut self,
         span: Span,
         message: impl Into<EcoString>,
     ) -> &mut SyntaxError {
-        let text = span
-            .range()
-            .and_then(|r| self.get_text(r))
-            .unwrap_or_default();
-
-        trace_log!("inserting error: {:?}, text: {:?}", span, text);
-        self.insert_error_node(SyntaxError::new(message.into(), span), text)
+        self.insert_error_node(SyntaxError::new(message.into(), span), "")
     }
 
     /// Reports an error that consumes no input at the current position.
@@ -255,6 +263,7 @@ impl<'s> Parser<'s> {
                 existing.with_note(error.message.clone());
             }
             self.merged_error = error;
+            self.errors_reported += 1;
             // A merge creates no node but is still reported work, so a rule that keeps
             // failing at one position exhausts the budget instead of looping forever.
             self.count_nodes(1);
@@ -285,6 +294,7 @@ impl<'s> Parser<'s> {
     /// Appends an error node at the current position.
     fn insert_error_node(&mut self, error: SyntaxError, text: &str) -> &mut SyntaxError {
         trace_log!("inserting error: {:?}", error);
+        self.errors_reported += 1;
         self.nodes.push(SyntaxNode::error(error, text));
         self.count_nodes(1);
         self.nodes
@@ -299,16 +309,19 @@ impl<'s> Parser<'s> {
         at: Marker,
         message: impl Into<EcoString>,
     ) -> &mut SyntaxError {
+        self.errors_reported += 1;
         self.nodes[at.0].convert_to_error(message)
     }
 
     /// Replaces the node at `at` with an `expected …, found …` error that keeps its text.
     pub(crate) fn expected_at(&mut self, at: Marker, expected: &str) {
+        self.errors_reported += 1;
         self.nodes[at.0].expected(expected);
     }
 
     /// Replaces the current token with an `expected …, found …` error without consuming it.
     pub(crate) fn current_expected(&mut self, expected: &str) {
+        self.errors_reported += 1;
         self.token.node.expected(expected);
         self.last_error_at = Some(self.token.start);
     }
@@ -339,6 +352,7 @@ impl<'s> Parser<'s> {
         self.balanced &= !self.token.kind.is_grouping();
         let message = message.into();
         trace_log!("error_unexpected: {}", message);
+        self.errors_reported += 1;
         self.token.node.convert_to_error(match message.as_str() {
             "" => eco_format!("unexpected token {:?}", self.token.kind),
             _ => message,
@@ -353,6 +367,19 @@ impl<'s> Parser<'s> {
         }
 
         self.err_at(err_marker).expect("An error was just inserted")
+    }
+
+    /// Consumes the current token, which no element of a repeating rule can start with.
+    ///
+    /// The token becomes an `expected …` error unless an error is already reported at
+    /// this position, in which case it is consumed as it is.
+    pub(crate) fn skip_unexpected(&mut self, expected: &str) {
+        if self.last_error_at == Some(self.token.start) {
+            self.eat();
+        } else {
+            let kind = self.current();
+            self.unexpected(eco_format!("expected {expected}, got {kind:?}"), None);
+        }
     }
 
     /// Consumes the current token if it matches `kind`. Otherwise inserts an error.
@@ -459,6 +486,7 @@ impl<'s> Parser<'s> {
             nodes_created: 0,
             last_error_at: None,
             merged_error: SyntaxError::new("", Span::detached()),
+            errors_reported: 0,
         };
         parser.count_nodes(parser.token.n_trivia + 1);
         parser
@@ -599,7 +627,8 @@ impl<'s> Parser<'s> {
     /// next item, which keeps doc comments attachable to that item. Errors reported at the
     /// current position follow that trivia and are wrapped; the trivia moves after the
     /// new node.
-    pub(crate) fn wrap(&mut self, from: Marker, kind: SyntaxKind) {
+    pub(crate) fn wrap(&mut self, from: impl Into<Marker>, kind: SyntaxKind) {
+        let from = from.into();
         let trivia = self.token.trivia();
 
         if from.0 > trivia.start {

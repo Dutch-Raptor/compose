@@ -126,7 +126,7 @@ pub fn let_binding(p: &mut Parser) {
         // Preserve the initializer boundary so the rest of the statement remains useful.
         p.recover_until(syntax_set!(Eq, End, LineBreak, RightBrace));
     } else {
-        pattern::pattern(p, false, false, &mut HashSet::new());
+        let _ = pattern::pattern(p, false, false, &mut HashSet::new());
     }
 
     if p.eat_if(SyntaxKind::Colon) {

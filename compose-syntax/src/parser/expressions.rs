@@ -90,7 +90,7 @@ pub fn code_expr_prec(p: &mut Parser, ctx: ExprContext, min_prec: Precedence) {
             if Precedence::Is < min_prec {
                 break;
             }
-            pattern(p, false, false, &mut HashSet::new());
+            let _ = pattern(p, false, false, &mut HashSet::new());
             p.wrap(m, SyntaxKind::IsExpression)
         }
 

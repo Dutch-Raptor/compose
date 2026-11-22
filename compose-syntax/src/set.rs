@@ -109,6 +109,10 @@ pub const ATOMIC_EXPR: SyntaxSet = syntax_set![
 
 pub const EXPR: SyntaxSet = ATOMIC_EXPR.union(UNARY_OP);
 
+/// Tokens that end a construct for an enclosing rule; see [`SyntaxKind::is_terminator`].
+pub const TERMINATOR: SyntaxSet =
+    syntax_set![End, Semicolon, RightBrace, RightParen, RightBracket, Gt];
+
 pub const PATTERN_LEAF: SyntaxSet = syntax_set![Underscore, Ident, Int, Float, Str, Bool,];
 
 pub const LITERAL: SyntaxSet = syntax_set![Int, Float, Str, Bool];

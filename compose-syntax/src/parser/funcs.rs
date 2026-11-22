@@ -1,10 +1,10 @@
 //! Function, interface-method, parameter, and closure grammar.
 
 use crate::kind::SyntaxKind;
-use crate::parser::Parser;
 use crate::parser::expressions::block;
 use crate::parser::statements::code;
 use crate::parser::ty::{Bounds, parse_type, parse_type_params};
+use crate::parser::{Parsed, Parser, Repeat};
 use crate::parser::{expressions, pattern};
 use crate::scanner::Delimiter;
 use crate::set;
@@ -92,7 +92,7 @@ pub fn fn_item(p: &mut Parser, receivers: Receivers, implementation: Implemented
 
     while !p.current().is_terminator() {
         let before = p.current_end();
-        param(p, &mut seen, TypeAnnotations::Required);
+        let _ = param(p, &mut seen, TypeAnnotations::Required);
         // `param` leaves a token that cannot start a pattern, such as `?`, in place.
         // Consuming it as an error guarantees that each iteration advances.
         if p.current_end() == before {
@@ -191,8 +191,11 @@ pub(crate) fn lambda(p: &mut Parser) {
     let mut seen = HashSet::new();
 
     let param_marker = p.marker();
-    while !p.at_set(syntax_set!(Arrow, End)) {
-        param(p, &mut seen, TypeAnnotations::Optional);
+    let mut params = Repeat::new(syntax_set!(Arrow), "a lambda parameter");
+    while params.next(p) {
+        if !param(p, &mut seen, TypeAnnotations::Optional).progressed() {
+            continue;
+        }
 
         if !p.at(SyntaxKind::Arrow) && !p.eat_if(SyntaxKind::Comma) {
             p.insert_error_before("expected a comma between the function parameters")
@@ -268,9 +271,9 @@ fn param<'s>(
     p: &mut Parser<'s>,
     seen: &mut HashSet<&'s str>,
     type_annotation_ctx: TypeAnnotations,
-) {
+) -> Parsed {
     trace_fn!("parse_param");
-    let m = p.marker();
+    let start = p.start();
 
     p.eat_if(SyntaxKind::MutKW);
 
@@ -278,7 +281,7 @@ fn param<'s>(
     let variadic = p.eat_if(SyntaxKind::Ellipsis);
     let pat_m = p.marker();
 
-    pattern::pattern(p, false, false, seen);
+    let _ = pattern::pattern(p, false, false, seen);
 
     if type_annotation_ctx.require_type_annotations() && !p.at(SyntaxKind::Colon) {
         p.insert_error_here("type annotations are required here")
@@ -298,7 +301,8 @@ fn param<'s>(
         p.wrap(pat_m, SyntaxKind::Named)
     }
 
-    p.wrap(m, SyntaxKind::Param)
+    p.wrap(&start, SyntaxKind::Param);
+    p.finish(start)
 }
 
 #[cfg(test)]
@@ -310,7 +314,8 @@ mod tests {
 
     #[test]
     fn lambda_with_a_parenthesized_parameter_terminates() {
-        crate::test_utils::assert_recovers("{ (a) => a }");
+        let errors = crate::test_utils::assert_recovers("{ (a) => a }");
+        assert_eq!(errors[0].message, "expected a pattern");
     }
 
     #[test]

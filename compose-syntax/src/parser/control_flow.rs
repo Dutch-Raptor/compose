@@ -74,7 +74,7 @@ pub fn for_loop(p: &mut Parser) {
             .with_label_message("Expected an opening `(` after the `for` keyword");
     }
 
-    pattern(p, true, false, &mut HashSet::new());
+    let _ = pattern(p, true, false, &mut HashSet::new());
 
     p.expect(SyntaxKind::InKW);
 
