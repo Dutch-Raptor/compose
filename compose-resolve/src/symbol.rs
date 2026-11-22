@@ -8,7 +8,7 @@
 use crate::ExprId;
 use crate::module::ModuleId;
 use crate::scope::ScopeSource;
-use compose_typeinfo::{FieldId, FunctionId, SymbolId, TypeParameterId};
+use compose_typeinfo::{AssociatedTypeId, FieldId, FunctionId, SymbolId, TypeParameterId};
 use ecow::EcoString;
 use fxhash::FxHashMap;
 use std::fmt::Display;
@@ -67,6 +67,11 @@ symbol_view!(
     TypeParameterSymbol,
     TypeParameterId,
     "Validated resolver metadata for a generic or interface Self binder."
+);
+symbol_view!(
+    AssociatedTypeSymbol,
+    AssociatedTypeId,
+    "Validated resolver metadata for an associated type"
 );
 
 /// A symbol identity with the role required by its consumer.
@@ -148,6 +153,19 @@ impl SymbolKey for FieldId {
     }
 }
 
+impl SymbolKey for AssociatedTypeId {
+    type Output<'a> = AssociatedTypeSymbol<'a>;
+
+    fn symbol(self) -> SymbolId {
+        self.symbol()
+    }
+
+    fn project(symbol: &Symbol) -> Option<Self::Output<'_>> {
+        (symbol.symbol_kind == SymbolKind::AssociatedType)
+            .then_some(AssociatedTypeSymbol { symbol })
+    }
+}
+
 impl SymbolTable {
     /// Creates an empty symbol table.
     #[must_use]
@@ -181,6 +199,13 @@ impl SymbolTable {
     pub fn field_id(&self, symbol: SymbolId) -> Option<FieldId> {
         let field = FieldId::from_symbol(symbol);
         self.get(field).map(|_| field)
+    }
+
+    /// Establish that a resolved binding denotes an interface's associated type.
+    #[must_use]
+    pub fn associated_type_id(&self, symbol: SymbolId) -> Option<AssociatedTypeId> {
+        let associated = AssociatedTypeId::from_symbol(symbol);
+        self.get(associated).map(|_| associated)
     }
 
     /// Follow alias bindings while preserving their resolved source identity.
@@ -362,6 +387,8 @@ pub enum SymbolKind {
     Module,
     /// Module-static value.
     Static,
+    /// Associated type declared by an interface.
+    AssociatedType,
 }
 
 impl Display for SymbolKind {
@@ -375,6 +402,7 @@ impl Display for SymbolKind {
             Self::Type => write!(f, "type"),
             Self::Module => write!(f, "module"),
             Self::Static => write!(f, "static variable"),
+            Self::AssociatedType => write!(f, "associated type"),
         }
     }
 }
@@ -439,6 +467,10 @@ impl UnresolvedSymbol {
 
 impl compose_typeinfo::SymbolNames for SymbolTable {
     fn symbol_name(&self, id: TypeParameterId) -> Option<&str> {
+        self.get(id).map(|s| s.metadata().name.as_str())
+    }
+
+    fn associated_type_name(&self, id: compose_typeinfo::AssociatedTypeId) -> Option<&str> {
         self.get(id).map(|s| s.metadata().name.as_str())
     }
 }

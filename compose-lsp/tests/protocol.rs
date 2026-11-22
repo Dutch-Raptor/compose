@@ -1203,11 +1203,11 @@ fn hover_shows_source_class_fields_and_methods() {
     );
     assert_eq!(
         client.request("textDocument/hover", at(URI, 6, 13))["contents"]["value"],
-        "```compose\nget_width: fn(Rect) -> Int\n```\n\nReturns the horizontal size."
+        "```compose\nget_width: fn(root::Rect) -> Int\n```\n\nReturns the horizontal size."
     );
     assert_eq!(
         client.request("textDocument/hover", at(URI, 10, 21))["contents"]["value"],
-        "```compose\nget_width: fn(Rect) -> Int\n```\n\nReturns the horizontal size."
+        "```compose\nget_width: fn(root::Rect) -> Int\n```\n\nReturns the horizontal size."
     );
     assert_eq!(
         client.request("textDocument/hover", at(URI, 11, 16))["contents"]["value"],

@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod inference;
 mod interfaces;
+mod projections;
 
 use inference::InferenceState;
 use interfaces::EvidenceState;
@@ -429,6 +430,8 @@ pub struct TypeResolver {
     interfaces: std::sync::Arc<InterfaceEnvironment>,
     /// Body-local evidence assumptions and deferred obligations.
     evidence: EvidenceState,
+    /// Deferred associated type projections and declared equalities.
+    projections: projections::ProjectionState,
     /// Body-owned substitutions chosen for each generic callable use.
     instantiations: BTreeMap<ExprId, BTreeMap<TypeParameterId, Ty>>,
     /// Transactional variables, origins, and finalized unresolved leaves.
@@ -463,6 +466,7 @@ impl TypeResolver {
         Self {
             interfaces: environment,
             evidence: EvidenceState::default(),
+            projections: projections::ProjectionState::default(),
             instantiations: BTreeMap::new(),
             inference: InferenceState::new(),
             diagnostics: Diagnostics::new(),
@@ -830,6 +834,7 @@ impl TypeResolver {
     /// Report unaccounted-for holes and freeze all recorded types, including
     /// partial types after errors. Consumes the session; no live variables escape.
     pub fn finish(mut self) -> TypingResult {
+        self.settle_projections();
         self.finalize_unknowns();
         self.attach_inference_contexts();
         self.attach_annotation_suggestions();

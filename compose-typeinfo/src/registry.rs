@@ -829,6 +829,13 @@ fn validate_type(
     errors: &mut Vec<DeclarationError>,
 ) {
     match ty {
+        // Associated members are not part of native metadata yet; their components still
+        // follow the ordinary binder and arity rules.
+        DeclaredType::Projection(projection) => {
+            for component in projection.components() {
+                validate_type(export, component, scope, nominal_arities, path, errors);
+            }
+        }
         DeclaredType::Int
         | DeclaredType::Bool
         | DeclaredType::Str

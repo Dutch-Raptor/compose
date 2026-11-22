@@ -10,30 +10,30 @@ node! {
 
 impl<'a> Code<'a> {
     pub fn imports(self) -> impl DoubleEndedIterator<Item = crate::ast::UseDecl<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
     pub fn functions(self) -> impl DoubleEndedIterator<Item = FnItem<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn classes(self) -> impl DoubleEndedIterator<Item = ClassDecl<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn interfaces(self) -> impl DoubleEndedIterator<Item = InterfaceDecl<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn implementations(self) -> impl DoubleEndedIterator<Item = ImplBlock<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn extensions(self) -> impl DoubleEndedIterator<Item = ExtensionDecl<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn statements(self) -> impl DoubleEndedIterator<Item = Statement<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 }
 

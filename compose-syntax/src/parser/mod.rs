@@ -9,6 +9,7 @@ mod expressions;
 mod extensions;
 mod funcs;
 mod implementations;
+mod interfaces;
 mod items;
 mod pattern;
 mod statements;
@@ -440,6 +441,10 @@ impl<'s> Parser<'s> {
             Some(s) => self.text.get(s).expect("text should exist"),
             None => &self.text[self.token.start..self.current_end()],
         }
+    }
+
+    pub(crate) fn current_ident(&self) -> Option<&'s str> {
+        (self.token.kind == SyntaxKind::Ident).then(|| self.current_text())
     }
 
     #[inline]

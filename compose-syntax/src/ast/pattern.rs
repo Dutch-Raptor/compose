@@ -100,7 +100,7 @@ node! {
 
 impl<'a> Destructuring<'a> {
     pub fn items(self) -> impl DoubleEndedIterator<Item = DestructuringItem<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn bindings(self) -> Vec<Ident<'a>> {

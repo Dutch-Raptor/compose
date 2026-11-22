@@ -31,6 +31,8 @@ pub(crate) struct DeclarationState {
     vector: Option<TypeName>,
     /// Declaring owners are recorded before signatures inherit their parameters.
     binders: super::binders::BinderDeclarations,
+    /// Interface associated types and the binder bounds that select shorthand projections.
+    associated: super::associated::AssociatedTypes,
 }
 
 impl DeclarationState {
@@ -67,6 +69,7 @@ impl DeclarationState {
             fields: BTreeMap::new(),
             vector: library.vector.clone(),
             binders,
+            associated: super::associated::AssociatedTypes::default(),
         }
     }
 
@@ -116,6 +119,45 @@ impl DeclarationState {
     /// Returns the library's vector identity, if declared.
     pub(crate) const fn vector(&self) -> Option<&TypeName> {
         self.vector.as_ref()
+    }
+
+    /// Returns associated declarations and binder bounds without permitting replacement.
+    pub(crate) const fn associated(&self) -> &super::associated::AssociatedTypes {
+        &self.associated
+    }
+
+    /// Returns associated declarations for registration during collection.
+    pub(super) const fn associated_mut(&mut self) -> &mut super::associated::AssociatedTypes {
+        &mut self.associated
+    }
+
+    /// Rewrites every callable signature and field type, keeping both field indexes equal.
+    ///
+    /// Collection uses this to normalize projections once all implementations are known.
+    pub(super) fn rewrite_types(&mut self, mut rewrite: impl FnMut(&DeclaredType) -> DeclaredType) {
+        for callable in self.callables.values_mut() {
+            let signature = &mut callable.signature;
+            for parameter in &mut signature.parameters {
+                parameter.ty = rewrite(&parameter.ty);
+            }
+            signature.result = rewrite(&signature.result);
+            for (subject, interface, _) in &mut signature.bounds {
+                *subject = rewrite(subject);
+                *interface = rewrite(interface);
+            }
+            for binding in &mut signature.bindings {
+                binding.projection = binding.projection.map(&mut rewrite);
+                binding.ty = rewrite(&binding.ty);
+            }
+        }
+        for class in self.classes.values_mut() {
+            for field in &mut class.fields {
+                field.ty = rewrite(&field.ty);
+                if let Some(indexed) = self.fields.get_mut(&field.symbol) {
+                    indexed.ty = field.ty.clone();
+                }
+            }
+        }
     }
 
     /// Records only a declaration's own binders; inherited binders keep their owners.

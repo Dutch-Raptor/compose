@@ -158,6 +158,30 @@ impl ModuleGraph {
         Ok(graph)
     }
 
+    /// Builds a graph whose only module is the root of `source`.
+    ///
+    /// Module declarations in `source` are not followed, so the graph has no child modules and
+    /// no lookup paths. The root module has no directory, because nothing is loaded relative to
+    /// it.
+    #[must_use]
+    pub fn standalone(source: Source) -> Self {
+        Self {
+            modules: vec![ModuleNode {
+                parent: None,
+                name: "root".into(),
+                public: true,
+                body: source.root_node().span(),
+                source,
+                revision: SourceRevision::default(),
+                directory: PathBuf::new(),
+                children: Vec::new(),
+            }],
+            diagnostics: Vec::new(),
+            lookup_paths: HashSet::new(),
+            source_revision: SourceRevision::default(),
+        }
+    }
+
     fn error(&mut self, span: Span, message: impl Into<String>) {
         self.diagnostics.push(ProjectDiagnostic {
             span,

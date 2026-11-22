@@ -2,7 +2,7 @@
 
 use crate::SyntaxNode;
 use crate::ast::macros::node;
-use crate::ast::ty::{Type, TypeArgs};
+use crate::ast::ty::{Type, TypeParams};
 use crate::ast::{Bound, FnItem, Ident};
 use crate::kind::SyntaxKind;
 
@@ -19,7 +19,7 @@ impl<'a> ExtensionDecl<'a> {
         self.0.cast_first()
     }
 
-    pub fn type_args(self) -> Option<TypeArgs<'a>> {
+    pub fn type_params(self) -> Option<TypeParams<'a>> {
         self.0.children().find_map(SyntaxNode::cast)
     }
 
@@ -27,16 +27,13 @@ impl<'a> ExtensionDecl<'a> {
         self.0.cast_last()
     }
 
+    /// Returns inline parameter bounds followed by `where` clause items.
     pub fn bounds(self) -> Vec<Bound<'a>> {
-        self.0
-            .children()
-            .find(|node| node.kind() == SyntaxKind::Bounds)
-            .map(|node| node.children().filter_map(SyntaxNode::cast).collect())
-            .unwrap_or_default()
+        crate::ast::implementation::declared_bounds(self.0)
     }
 
     pub fn methods(self) -> impl DoubleEndedIterator<Item = FnItem<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 }
 
@@ -59,7 +56,7 @@ mod tests {
         assert_eq!(extension.name().as_str(), "VecFallback");
         assert_eq!(
             extension
-                .type_args()
+                .type_params()
                 .expect("type arguments")
                 .items()
                 .count(),

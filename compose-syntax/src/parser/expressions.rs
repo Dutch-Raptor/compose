@@ -206,14 +206,7 @@ fn primary_expr(p: &mut Parser, ctx: ExprContext) {
     trace_fn!("parse_primary_expr");
     let m = p.marker();
     match p.current() {
-        SyntaxKind::Lt => {
-            p.eat();
-            crate::parser::ty::parse_type(p);
-            p.expect(SyntaxKind::AsKW);
-            crate::parser::ty::parse_type(p);
-            p.expect(SyntaxKind::Gt);
-            p.wrap(m, SyntaxKind::QualifiedType);
-        }
+        SyntaxKind::Lt => crate::parser::ty::parse_type_qualifier(p),
         SyntaxKind::Ident if applied_type_qualifier(p) => {
             crate::parser::ty::parse_type(p);
             p.wrap(m, SyntaxKind::QualifiedType);

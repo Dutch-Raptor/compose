@@ -3,7 +3,7 @@
 //! Choose the [`TypeExpr`] variable and error payloads for the phase that owns the
 //! value. Declarations use the provided [`crate::semantic::DeclaredType`] alias; inference supplies
 //! live variables, and completed results use an uninhabited variable payload.
-use crate::{FunctionParameterSlot, TypeArgumentSlot, TypeName, TypeParameterId};
+use crate::{AssociatedTypeId, FunctionParameterSlot, TypeArgumentSlot, TypeName, TypeParameterId};
 use std::fmt;
 
 /// A type tree shared by declarations, inference, and checked results.
@@ -30,6 +30,65 @@ pub enum TypeExpr<V, E> {
     Unknown(E),
     /// A live inference variable; unavailable in declarations and final results.
     Var(V),
+    /// An associated type selected by the implementation of an applied interface.
+    ///
+    /// A projection whose target is a rigid binder stays symbolic. Producers replace a
+    /// projection whose implementation is known with that implementation's assignment.
+    Projection(Box<Projection<Self>>),
+}
+
+/// The associated type `member` of `target`'s implementation of `interface<arguments>`.
+///
+/// Identity is the target, the fully applied interface, and the member declaration;
+/// two projections with equal parts denote the same type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Projection<T> {
+    /// Type whose implementation supplies the member.
+    pub target: T,
+    /// Interface that declares the member.
+    pub interface: TypeName,
+    /// Interface application arguments in declaration order, excluding `Self`.
+    pub arguments: Vec<T>,
+    /// Declaration selected from the implementation.
+    pub member: AssociatedTypeId,
+}
+
+impl<T> Projection<T> {
+    /// Converts the target and interface arguments while preserving the selected member.
+    pub fn map<U>(&self, mut convert: impl FnMut(&T) -> U) -> Projection<U> {
+        Projection {
+            target: convert(&self.target),
+            interface: self.interface.clone(),
+            arguments: self.arguments.iter().map(&mut convert).collect(),
+            member: self.member,
+        }
+    }
+
+    /// Converts the target and interface arguments, stopping at the first failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error produced by `convert`.
+    pub fn try_map<U, Error>(
+        &self,
+        mut convert: impl FnMut(&T) -> Result<U, Error>,
+    ) -> Result<Projection<U>, Error> {
+        Ok(Projection {
+            target: convert(&self.target)?,
+            interface: self.interface.clone(),
+            arguments: self
+                .arguments
+                .iter()
+                .map(&mut convert)
+                .collect::<Result<_, _>>()?,
+            member: self.member,
+        })
+    }
+
+    /// Iterates the target followed by the interface arguments.
+    pub fn components(&self) -> impl Iterator<Item = &T> {
+        std::iter::once(&self.target).chain(&self.arguments)
+    }
 }
 
 impl<V: PartialEq, E: PartialEq> PartialEq for TypeExpr<V, E> {
@@ -44,6 +103,7 @@ impl<V: PartialEq, E: PartialEq> PartialEq for TypeExpr<V, E> {
             (Self::Unknown(a), Self::Unknown(b)) => a == b,
             (Self::Var(a), Self::Var(b)) => a == b,
             (Self::App(a, x), Self::App(b, y)) => a == b && x == y,
+            (Self::Projection(a), Self::Projection(b)) => a == b,
             (Self::Fn(a, x), Self::Fn(b, y)) => {
                 x == y
                     && align_parameters(a, b).is_some_and(|pairs| {
@@ -327,6 +387,11 @@ pub enum TypePath {
 pub trait SymbolNames {
     /// Look up a display spelling; missing names fall back to the symbol identity.
     fn symbol_name(&self, id: TypeParameterId) -> Option<&str>;
+
+    /// Look up an associated type's spelling; missing names fall back to its identity.
+    fn associated_type_name(&self, _id: AssociatedTypeId) -> Option<&str> {
+        None
+    }
 }
 
 impl<V, E> TypeExpr<V, E> {
@@ -337,6 +402,9 @@ impl<V, E> TypeExpr<V, E> {
         error: &mut impl FnMut(&E) -> F,
     ) -> TypeExpr<W, F> {
         match self {
+            Self::Projection(projection) => TypeExpr::Projection(Box::new(
+                projection.map(|component| component.map_leaves(variable, error)),
+            )),
             Self::Int => TypeExpr::Int,
             Self::Bool => TypeExpr::Bool,
             Self::Str => TypeExpr::Str,
@@ -495,6 +563,31 @@ impl<V, E> fmt::Display for TypeDisplay<'_, V, E> {
             hole_name: self.hole_name,
         };
         match self.ty {
+            TypeExpr::Projection(projection) => {
+                write!(
+                    f,
+                    "<{} as {}",
+                    child(&projection.target),
+                    projection.interface
+                )?;
+                if !projection.arguments.is_empty() {
+                    f.write_str("<")?;
+                    for (i, t) in projection.arguments.iter().enumerate() {
+                        if i > 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(f, "{}", child(t))?;
+                    }
+                    f.write_str(">")?;
+                }
+                match self
+                    .symbols
+                    .and_then(|s| s.associated_type_name(projection.member))
+                {
+                    Some(name) => write!(f, ">::{name}"),
+                    None => write!(f, ">::{:?}", projection.member),
+                }
+            }
             TypeExpr::Int => f.write_str("Int"),
             TypeExpr::Bool => f.write_str("Bool"),
             TypeExpr::Str => f.write_str("String"),
@@ -585,6 +678,18 @@ pub struct FunctionSignature<T, P = TypeParameterId> {
     pub result: T,
     /// Conjunctive interface requirements, instantiated together with this signature.
     pub bounds: Vec<(T, T, EvidenceMode)>,
+    /// Associated type equalities that callers must satisfy and the body may assume,
+    /// such as `Item = Int` in `C: Container<Item = Int>`.
+    pub bindings: Vec<AssociatedBinding<T>>,
+}
+
+/// An associated type fixed by a bound, as `Item = Int` fixes `<C as Container>::Item`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssociatedBinding<T> {
+    /// The associated type being fixed.
+    pub projection: Projection<T>,
+    /// The type the associated type must equal.
+    pub ty: T,
 }
 
 impl<T, P> FunctionSignature<T, P> {
@@ -599,6 +704,7 @@ impl<T, P> FunctionSignature<T, P> {
             parameters,
             result,
             bounds: Vec::new(),
+            bindings: Vec::new(),
         }
     }
 }
@@ -669,6 +775,7 @@ pub fn display_definition() -> TypeDefinition {
                     DeclaredType::App(display_identity(), vec![]),
                     EvidenceMode::Dynamic,
                 )],
+                bindings: vec![],
             },
         }],
     }
@@ -716,6 +823,7 @@ pub fn partial_eq_definition() -> TypeDefinition {
                 ],
                 result: DeclaredType::Bool,
                 bounds: vec![(self_type, application, EvidenceMode::Dynamic)],
+                bindings: vec![],
             },
         }],
     }

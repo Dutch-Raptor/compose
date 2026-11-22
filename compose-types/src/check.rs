@@ -1,4 +1,5 @@
 //! File orchestration, declaration collection and diagnostic ownership.
+mod associated;
 mod binders;
 mod declarations;
 mod report;
@@ -16,14 +17,15 @@ use compose_library::diag::FileResult;
 use compose_library::{SourceDiagnostic, World};
 use compose_resolve::symbol::{FieldSymbol, FunctionSymbol, SymbolKey, SymbolKind};
 use compose_resolve::{ExprId, ExprIdTable, NameResolver, ResolutionResult, SymbolId};
-use compose_syntax::ast::ty::{Type as AstType, TypeForm};
+use compose_syntax::ast::ty::Type as AstType;
 use compose_syntax::ast::{
     AstNode, ClassDecl, Expr, ExtensionDecl, FnItem, ImplBlock, InterfaceDecl, ParamKind, Pattern,
 };
 use compose_syntax::{Span, SyntaxNode};
+use compose_typeinfo::semantic::AssociatedBinding;
 use compose_typeinfo::{FieldId, FieldSlot, FunctionId, ImplementationId, TypeParameterId};
 use declarations::DeclarationState;
-use interfaces::{InterfaceCollector, InterfaceDeclarations};
+use interfaces::{InterfaceCollector, InterfaceDeclarations, InterfaceView};
 use messages::DiagnosticState;
 use selections::ExpressionState;
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,56 +122,21 @@ impl ClassLayout {
     }
 }
 
-fn enclosing_scope<'a>(
-    resolution: &'a ResolutionResult,
-    ids: &ExprIdTable,
-    span: Span,
-) -> Option<&'a compose_resolve::scope::Scope> {
-    let access_range = span.range();
-    resolution
-        .scopes()
-        .iter()
-        .filter_map(|scope| {
-            let compose_resolve::scope::ScopeSource::Expr { expr, .. } = scope.source() else {
-                return None;
-            };
-            let candidate = ids.get_span(*expr)?;
-            let candidate_range = candidate.range()?;
-            let access_range = access_range.as_ref()?;
-            let contains_access = candidate.id() == span.id()
-                && candidate_range.start <= access_range.start
-                && candidate_range.end >= access_range.end;
-            contains_access.then_some((candidate_range.len(), scope))
-        })
-        .min_by_key(|(length, _)| *length)
-        .map(|(_, scope)| scope)
-        .or_else(|| {
-            let source_module = resolution.modules().get(1).map(|module| module.id);
-            resolution.scopes().iter().find(|scope| {
-                matches!(
-                    scope.source(),
-                    compose_resolve::scope::ScopeSource::ModuleRoot { module }
-                        if Some(*module) == source_module
-                )
-            })
-        })
-}
-
+/// Reports whether the interface named `identity` is in lexical scope at `span`.
+///
+/// The nearest binding of each spelling shadows outer bindings, including a prelude interface
+/// with the same display name; an unshadowed prelude interface is always in scope.
 fn interface_visible(
     resolution: &ResolutionResult,
-    ids: &ExprIdTable,
     types: &BTreeMap<SymbolId, DeclaredType>,
     prelude: &std::collections::HashSet<compose_typeinfo::TypeName>,
     identity: &compose_typeinfo::TypeName,
     span: Span,
 ) -> bool {
-    let mut current = enclosing_scope(resolution, ids, span);
-
     let mut names = BTreeSet::new();
-    while let Some(scope) = current {
+    let scopes = resolution.scope_at(span).into_iter();
+    for scope in scopes.flat_map(|scope| resolution.scope_chain(scope)) {
         for (name, symbol) in scope.bindings() {
-            // The nearest binding for a spelling shadows all outer bindings,
-            // including a prelude interface with the same display name.
             if names.insert(name.to_owned())
                 && matches!(
                     types.get(&resolution.symbol_table().canonical(symbol)),
@@ -179,57 +146,32 @@ fn interface_visible(
                 return true;
             }
         }
-        current = scope.parent().and_then(|parent| {
-            resolution
-                .scopes()
-                .iter()
-                .find(|scope| scope.id() == parent)
-        });
     }
     prelude.contains(identity) && !names.contains(&identity.to_string())
 }
 
-fn symbol_visible(
-    resolution: &ResolutionResult,
-    ids: &ExprIdTable,
-    symbol: SymbolId,
-    span: Span,
-) -> bool {
-    let Some(mut current) = enclosing_scope(resolution, ids, span) else {
+/// Reports whether `symbol` is bound, unshadowed, in the lexical scope at `span`.
+///
+/// Only symbols introduced in the accessing module qualify.
+fn symbol_visible(resolution: &ResolutionResult, symbol: SymbolId, span: Span) -> bool {
+    let Some(scope) = resolution.scope_at(span) else {
         return false;
-    };
-    let access_module = match current.source() {
-        compose_resolve::scope::ScopeSource::ModuleRoot { module }
-        | compose_resolve::scope::ScopeSource::Expr { module, .. } => *module,
     };
     if resolution
         .symbol_table()
         .get(symbol)
-        .is_none_or(|provider| provider.module_id != access_module)
+        .is_none_or(|provider| provider.module_id != scope.module())
     {
         return false;
     }
     let canonical = resolution.symbol_table().canonical(symbol);
     let mut names = BTreeSet::new();
-    loop {
-        let scope = current;
-        for (name, candidate) in scope.bindings() {
-            if names.insert(name.to_owned())
+    resolution.scope_chain(scope).any(|scope| {
+        scope.bindings().any(|(name, candidate)| {
+            names.insert(name.to_owned())
                 && resolution.symbol_table().canonical(candidate) == canonical
-            {
-                return true;
-            }
-        }
-        let Some(parent) = scope.parent().and_then(|parent| {
-            resolution
-                .scopes()
-                .iter()
-                .find(|scope| scope.id() == parent)
-        }) else {
-            return false;
-        };
-        current = parent;
-    }
+        })
+    })
 }
 
 /// Member discovery is an adapter concern; the solver sees callable signatures.
@@ -343,6 +285,30 @@ fn declared_type_mentions(ty: &DeclaredType, binder: TypeParameterId) -> bool {
     }
 }
 
+/// Returns why `annotation` cannot lower, if its outermost form binds associated types
+/// outside a bound. Nested annotations are reported as they lower.
+pub(crate) fn unsupported_associated_syntax(annotation: AstType<'_>) -> Option<&'static str> {
+    annotation
+        .args()
+        .is_some_and(|arguments| arguments.bindings().next().is_some())
+        .then_some("associated type bindings on interface values are not supported yet")
+}
+
+/// Reports whether a declared type contains an associated type projection.
+fn declared_type_has_projection(ty: &DeclaredType) -> bool {
+    match ty {
+        DeclaredType::Projection(_) => true,
+        DeclaredType::App(_, arguments) => arguments.iter().any(declared_type_has_projection),
+        DeclaredType::Fn(parameters, result) => {
+            parameters
+                .iter()
+                .any(|parameter| declared_type_has_projection(&parameter.ty))
+                || declared_type_has_projection(result)
+        }
+        _ => false,
+    }
+}
+
 /// `constrained_declaration_parameters` returns parameters connected to header types through
 /// bounds.
 fn constrained_declaration_parameters<'a>(
@@ -428,6 +394,9 @@ fn substitute_declared_type(
                 .collect(),
             Box::new(substitute_declared_type(result, substitutions)),
         ),
+        DeclaredType::Projection(projection) => DeclaredType::Projection(Box::new(
+            projection.map(|component| substitute_declared_type(component, substitutions)),
+        )),
         _ => ty.clone(),
     }
 }
@@ -555,7 +524,6 @@ impl Checker<'_> {
     ) -> bool {
         interface_visible(
             self.source.resolution,
-            self.source.ids,
             self.declarations.types(),
             self.interface.prelude(),
             identity,
@@ -564,7 +532,7 @@ impl Checker<'_> {
     }
 
     pub(crate) fn extension_visible(&self, extension: SymbolId, span: Span) -> bool {
-        symbol_visible(self.source.resolution, self.source.ids, extension, span)
+        symbol_visible(self.source.resolution, extension, span)
     }
 }
 
@@ -577,44 +545,11 @@ impl<Interfaces> Checker<'_, Interfaces> {
         {
             return;
         }
-        let Some(program) = &self.source.resolution.program() else {
-            return;
-        };
-        let Some(home) = self
+        if !self
             .source
             .resolution
-            .symbol_table()
-            .get(symbol)
-            .map(|symbol| symbol.as_ref().module_id)
-        else {
-            return;
-        };
-        let caller = self
-            .source
-            .resolution
-            .scopes()
-            .iter()
-            .filter_map(|scope| {
-                let compose_resolve::scope::ScopeSource::Expr { module, expr } = scope.source()
-                else {
-                    return None;
-                };
-                let candidate = self.source.ids.get_span(*expr)?;
-                if candidate.id() != span.id() {
-                    return None;
-                }
-                let range = candidate.range()?;
-                let access = span.range()?;
-                (range.start <= access.start && range.end >= access.end)
-                    .then_some((range.len(), *module))
-            })
-            .min_by_key(|(size, _)| *size)
-            .map(|(_, module)| module);
-        let allowed = caller
-            .and_then(|caller| program.graph_module(caller))
-            .zip(program.graph_module(home))
-            .is_some_and(|(caller, home)| program.index().is_descendant(caller, home));
-        if !allowed {
+            .private_access_allowed(symbol.symbol(), span)
+        {
             self.error(
                 span,
                 "member is private to its defining module and descendants",
@@ -624,28 +559,65 @@ impl<Interfaces> Checker<'_, Interfaces> {
 }
 
 impl Checker<'_, InterfaceCollector> {
+    /// Lowers bounds of a declaration whose signature cannot carry associated bindings.
     fn bounds(
         &mut self,
         bounds: Vec<compose_syntax::ast::Bound<'_>>,
         generics: &BTreeSet<TypeParameterId>,
     ) -> Vec<(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)> {
-        self.bounds_with_self(bounds, generics, None)
+        self.bounds_with_self(bounds, generics, None, None)
     }
 
+    /// Lowers bounds in source order, recording each binder's interfaces for shorthand
+    /// projections in later bounds and annotations.
+    ///
+    /// Associated bindings such as `Item = Int` are appended to `bindings`; a declaration
+    /// that supplies no destination reports them as unsupported.
     fn bounds_with_self(
         &mut self,
         bounds: Vec<compose_syntax::ast::Bound<'_>>,
         generics: &BTreeSet<TypeParameterId>,
         self_ty: Option<&DeclaredType>,
+        mut bindings: Option<&mut Vec<AssociatedBinding<DeclaredType>>>,
     ) -> Vec<(DeclaredType, DeclaredType, compose_typeinfo::EvidenceMode)> {
         let mut result = Vec::new();
         for bound in bounds {
-            let subject = self.annotation_with_self(bound.subject(), generics, self_ty);
+            let name = bound.subject();
+            let subject = self.named_annotation(&name, name, None, generics, self_ty);
             for requirement in bound.requirements() {
                 let interface = requirement.interface;
-                match self.annotation_with_self(interface, generics, self_ty) {
+                // Bindings are equalities on the bound, not interface arguments.
+                let lowered = match interface {
+                    AstType::Named(named) => self.named_annotation(
+                        &interface,
+                        named.ident(),
+                        named.args(),
+                        generics,
+                        self_ty,
+                    ),
+                    _ => self.annotation_with_self(interface, generics, self_ty),
+                };
+                match lowered {
                     DeclaredType::App(name, args) if self.interface.contains(&name) => {
+                        for binding in interface
+                            .args()
+                            .into_iter()
+                            .flat_map(compose_syntax::ast::ty::TypeArgs::bindings)
+                        {
+                            self.bound_binding(
+                                binding,
+                                &subject,
+                                (&name, &args),
+                                (generics, self_ty),
+                                bindings.as_deref_mut(),
+                            );
+                        }
                         let applied = DeclaredType::App(name, args);
+                        if let DeclaredType::Param(parameter) = subject {
+                            self.declarations
+                                .associated_mut()
+                                .bound(parameter, applied.clone());
+                        }
                         if !requirement.is_concrete {
                             self.diagnostics.ordinary_bound(
                                 subject.clone(),
@@ -672,39 +644,145 @@ impl Checker<'_, InterfaceCollector> {
         result
     }
 
+    /// Lowers one `Member = Type` binding of the bound `subject: interface<arguments>`.
+    fn bound_binding(
+        &mut self,
+        binding: compose_syntax::ast::ty::AssociatedTypeBinding<'_>,
+        subject: &DeclaredType,
+        (interface, arguments): (&compose_typeinfo::TypeName, &[DeclaredType]),
+        (generics, self_ty): (&BTreeSet<TypeParameterId>, Option<&DeclaredType>),
+        bindings: Option<&mut Vec<AssociatedBinding<DeclaredType>>>,
+    ) {
+        let Some(bindings) = bindings else {
+            self.error(
+                binding.span(),
+                "associated type bindings are only supported in function and method bounds",
+            );
+            return;
+        };
+        let name = binding.name();
+        let Some(member) = self
+            .declarations
+            .associated()
+            .member(interface, name.as_str())
+        else {
+            self.error(
+                name.span(),
+                format!("unknown associated type `{}`", name.as_str()),
+            );
+            return;
+        };
+        let ty = self.annotation_with_self(binding.ty(), generics, self_ty);
+        if bindings.iter().any(|existing| {
+            existing.projection.target == *subject
+                && existing.projection.interface == *interface
+                && existing.projection.member == member
+        }) {
+            self.error(
+                name.span(),
+                format!(
+                    "associated type `{}` is bound more than once",
+                    name.as_str()
+                ),
+            );
+            return;
+        }
+        bindings.push(AssociatedBinding {
+            projection: compose_typeinfo::semantic::Projection {
+                target: subject.clone(),
+                interface: interface.clone(),
+                arguments: arguments.to_vec(),
+                member,
+            },
+            ty,
+        });
+    }
+
     fn declare_interface(&mut self, item: InterfaceDecl<'_>) {
         let name = item.name();
-        if let Some(symbol) = self.symbol(name.span()) {
-            let identity = self.source_identity(symbol, name.as_str());
-            let self_parameter = self
-                .source
-                .resolution
-                .symbol_table()
-                .type_parameter_id(symbol)
-                .expect("interface Self binder");
-            self.interface.declare(identity.clone(), self_parameter);
-            let parameters: Vec<_> = item
-                .type_args()
-                .into_iter()
-                .flat_map(compose_syntax::ast::ty::TypeArgs::items)
-                .filter_map(|ty| self.type_parameter(ty.ident().span()))
-                .map(DeclaredType::Param)
-                .collect();
-            let mut binders: Vec<_> = parameters
-                .iter()
-                .filter_map(|ty| {
-                    if let DeclaredType::Param(id) = ty {
-                        Some(*id)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            binders.push(self_parameter);
-            self.declarations.declare_binders(&binders);
-            self.declarations
-                .declare_type(symbol, DeclaredType::App(identity, parameters));
+        let Some(symbol) = self.symbol(name.span()) else {
+            return;
+        };
+
+        let identity = self.source_identity(symbol);
+        let self_parameter = self
+            .symbols()
+            .type_parameter_id(symbol)
+            .expect("interface Self binder");
+
+        self.interface.declare(identity.clone(), self_parameter);
+
+        let parameters: Vec<_> = item
+            .type_params()
+            .into_iter()
+            .flat_map(compose_syntax::ast::ty::TypeParams::items)
+            .filter_map(|ty| self.type_parameter(ty.name().span()))
+            .map(DeclaredType::Param)
+            .collect();
+        let mut binders: Vec<_> = parameters
+            .iter()
+            .filter_map(|ty| {
+                if let DeclaredType::Param(id) = ty {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        binders.push(self_parameter);
+        self.declarations.declare_binders(&binders);
+        let members = self.associated_declarations(item);
+        let associated = self.declarations.associated_mut();
+        associated.declare(identity.clone(), members);
+        // `Self::Member` inside the interface selects from the interface itself.
+        associated.bound(
+            self_parameter,
+            DeclaredType::App(identity.clone(), parameters.clone()),
+        );
+        self.declarations
+            .declare_type(symbol, DeclaredType::App(identity, parameters));
+    }
+
+    /// Collects an interface's associated type declarations, reporting repeated names.
+    fn associated_declarations(
+        &mut self,
+        item: InterfaceDecl<'_>,
+    ) -> Vec<associated::AssociatedMember> {
+        let mut members: Vec<associated::AssociatedMember> = Vec::new();
+        let mut first_spans = BTreeMap::new();
+        for declaration in item.associated_types() {
+            let Some(name) = declaration.try_name() else {
+                continue;
+            };
+            let Some(id) = self
+                .symbol(name.span())
+                .and_then(|symbol| self.symbols().associated_type_id(symbol))
+            else {
+                continue;
+            };
+            if let Some(first) = first_spans.get(name.as_str()) {
+                self.add_diagnostic(
+                    SourceDiagnostic::error(
+                        name.span(),
+                        format!(
+                            "associated type `{}` is declared more than once",
+                            name.as_str()
+                        ),
+                    )
+                    .with_label(compose_syntax::Label::secondary(
+                        *first,
+                        "first declared here",
+                    )),
+                );
+                continue;
+            }
+            first_spans.insert(name.as_str().to_owned(), name.span());
+            members.push(associated::AssociatedMember {
+                name: name.as_str().to_owned(),
+                id,
+            });
         }
+        members
     }
 
     fn define_interface(&mut self, item: InterfaceDecl<'_>) {
@@ -734,7 +812,8 @@ impl Checker<'_, InterfaceCollector> {
             .collect();
         parameters.push(self_parameter);
         let generics = parameters.iter().copied().collect();
-        let interface_bounds = self.bounds_with_self(item.bounds(), &generics, Some(&self_ty));
+        let interface_bounds =
+            self.bounds_with_self(item.bounds(), &generics, Some(&self_ty), None);
         if interface_bounds
             .iter()
             .any(|(subject, _, _)| *subject == self_ty)
@@ -803,7 +882,7 @@ impl Checker<'_, InterfaceCollector> {
             .signature(symbol)
             .expect("declared callable");
         let restricted = associated
-            || method.type_args().items().next().is_some()
+            || method.type_params().items().next().is_some()
             || !method.bounds().is_empty()
             || signature
                 .parameters
@@ -857,6 +936,13 @@ impl Checker<'_, InterfaceCollector> {
     }
 }
 
+impl<'a, Interfaces> Checker<'a, Interfaces> {
+    /// Returns the symbol table of this file's name resolution.
+    pub(crate) const fn symbols(&self) -> &'a compose_resolve::symbol::SymbolTable {
+        self.source.resolution.symbol_table()
+    }
+}
+
 impl<Interfaces> Checker<'_, Interfaces> {
     /// Look up the identity of an AST node already indexed for this file.
     pub(crate) fn id(&self, span: Span) -> ExprId {
@@ -877,42 +963,32 @@ impl<Interfaces> Checker<'_, Interfaces> {
             .resolution
             .expr_to_symbol()
             .get(&self.id(span))
-            .map(|symbol| self.source.resolution.symbol_table().canonical(*symbol))
+            .map(|symbol| self.symbols().canonical(*symbol))
     }
 
     pub(crate) fn type_parameter(&self, span: Span) -> Option<TypeParameterId> {
-        self.source
-            .resolution
-            .symbol_table()
-            .type_parameter_id(self.symbol(span)?)
+        self.symbols().type_parameter_id(self.symbol(span)?)
     }
 
     pub(crate) fn function(&self, span: Span) -> Option<FunctionId> {
-        self.source
-            .resolution
-            .symbol_table()
-            .function_id(self.symbol(span)?)
+        self.symbols().function_id(self.symbol(span)?)
     }
 
     fn field(&self, span: Span) -> Option<FieldId> {
-        self.source
-            .resolution
-            .symbol_table()
-            .field_id(self.symbol(span)?)
+        self.symbols().field_id(self.symbol(span)?)
     }
 
-    fn source_identity(&self, symbol: SymbolId, fallback: &str) -> compose_typeinfo::TypeName {
+    /// Names the nominal type declared by `symbol`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `symbol` was not allocated by this checker's resolution.
+    fn source_identity(&self, symbol: SymbolId) -> compose_typeinfo::TypeName {
         let name = self
             .source
             .resolution
-            .program()
-            .as_ref()
-            .and_then(|program| {
-                program
-                    .declaration_for_symbol(symbol)
-                    .map(|declaration| program.index().qualified_name(declaration))
-            })
-            .unwrap_or_else(|| fallback.into());
+            .qualified_name(symbol)
+            .expect("declared type symbol belongs to the resolution");
         compose_typeinfo::TypeName::new(name)
     }
 
@@ -939,7 +1015,10 @@ impl<Interfaces> Checker<'_, Interfaces> {
         }
         DeclaredType::Unknown(self.error(node.span(), message))
     }
+}
 
+/// Annotation lowering, shared by declaration collection and body checking.
+impl<Interfaces: InterfaceView> Checker<'_, Interfaces> {
     /// Resolve an annotation against library templates and in-scope generic binders.
     pub(crate) fn annotation(
         &mut self,
@@ -949,23 +1028,54 @@ impl<Interfaces> Checker<'_, Interfaces> {
         self.annotation_with_self(annotation, generics, None)
     }
 
+    /// Returns the owner and member of a path naming an unbound member of a type, as in
+    /// `T::Item` or `Self::Item`.
+    pub(crate) fn path_projection<'a>(
+        &self,
+        annotation: AstType<'a>,
+    ) -> Option<(
+        compose_syntax::ast::Ident<'a>,
+        compose_syntax::ast::Ident<'a>,
+    )> {
+        let mut path = annotation.path().rev();
+        let (Some(member), Some(owner)) = (path.next(), path.next()) else {
+            return None;
+        };
+        let owner_is_type = owner.as_str() == "Self"
+            || self
+                .symbol(owner.span())
+                .and_then(|owner| self.symbols().get(owner))
+                .is_some_and(|owner| owner.symbol_kind == SymbolKind::Type);
+        (self.symbol(member.span()).is_none() && owner_is_type).then_some((owner, member))
+    }
+
     pub(crate) fn annotation_with_self(
         &mut self,
         annotation: AstType<'_>,
         generics: &BTreeSet<TypeParameterId>,
         self_ty: Option<&DeclaredType>,
     ) -> DeclaredType {
-        match annotation.form() {
-            TypeForm::Unit => DeclaredType::Unit,
-            TypeForm::Never => DeclaredType::Never,
-            TypeForm::Infer => DeclaredType::Unknown(self.error(
+        if let Some(message) = unsupported_associated_syntax(annotation) {
+            return DeclaredType::Unknown(self.error(annotation.span(), message));
+        }
+        if let Some((owner, member)) = self.path_projection(annotation) {
+            return self.shorthand_projection(annotation, owner, member, generics, self_ty);
+        }
+        match annotation {
+            AstType::Projection(projection) => {
+                self.qualified_projection(projection, generics, self_ty)
+            }
+            AstType::Unit(_) => DeclaredType::Unit,
+            AstType::Never(_) => DeclaredType::Never,
+            AstType::Infer(_) => DeclaredType::Unknown(self.error(
                 annotation.span(),
                 "inference placeholders are only allowed in local annotations",
             )),
-            TypeForm::Missing => self.missing(&annotation, "missing type annotation"),
-            TypeForm::Function { parameters, result } => {
-                let parameters = parameters
-                    .function_parameters()
+            AstType::Missing(_) => self.missing(&annotation, "missing type annotation"),
+            AstType::Function(function) => {
+                let parameters = function
+                    .parameters()
+                    .iter()
                     .map(|parameter| {
                         let ty = self.annotation_with_self(parameter.ty(), generics, self_ty);
                         if parameter.is_optional() {
@@ -985,57 +1095,220 @@ impl<Interfaces> Checker<'_, Interfaces> {
                 }
                 DeclaredType::Fn(
                     parameters,
-                    Box::new(match result {
+                    Box::new(match function.result() {
                         Some(ty) => self.annotation_with_self(ty, generics, self_ty),
                         None => self.missing(&annotation, "missing function result type"),
                     }),
                 )
             }
-            TypeForm::Named { name, arguments } => {
-                if name.as_str() == "Self" && arguments.is_none() {
-                    return self_ty.cloned().unwrap_or_else(|| {
-                        DeclaredType::Unknown(
-                            self.error(annotation.span(), "Self is only available in an impl"),
-                        )
-                    });
-                }
-                if let Some(cause) = self.diagnostics.root(self.id(name.span())) {
-                    return DeclaredType::Unknown(*cause);
-                }
-                let Some(symbol) = self.symbol(name.span()) else {
-                    return self.missing(&annotation, "unresolved type");
-                };
-                let args: Vec<_> = arguments
-                    .into_iter()
-                    .flat_map(compose_syntax::ast::ty::TypeArgs::items)
-                    .map(|ty| self.annotation_with_self(ty, generics, self_ty))
-                    .collect();
-                if args.is_empty()
-                    && let Some(parameter) = self
-                        .source
-                        .resolution
-                        .symbol_table()
-                        .type_parameter_id(symbol)
-                        .filter(|id| generics.contains(id))
-                {
-                    return DeclaredType::Param(parameter);
-                }
-                if let Some(ty) = self.declarations.types().get(&symbol) {
-                    match ty {
-                        DeclaredType::App(name, parameters) if parameters.len() == args.len() => {
-                            return DeclaredType::App(name.clone(), args);
-                        }
-                        DeclaredType::App(..) => {}
-                        _ if args.is_empty() => return ty.clone(),
-                        _ => {}
-                    }
-                }
-                DeclaredType::Unknown(self.error(
-                    annotation.span(),
-                    "unsupported type, type arguments, or captured generic parameter",
-                ))
+            AstType::Named(named) => {
+                self.named_annotation(&annotation, named.ident(), named.args(), generics, self_ty)
             }
         }
+    }
+
+    /// Lowers the nominal type `name<arguments>` written by `node`, which locates diagnostics.
+    fn named_annotation<'a>(
+        &mut self,
+        node: &impl AstNode<'a>,
+        name: compose_syntax::ast::Ident<'a>,
+        arguments: Option<compose_syntax::ast::ty::TypeArgs<'a>>,
+        generics: &BTreeSet<TypeParameterId>,
+        self_ty: Option<&DeclaredType>,
+    ) -> DeclaredType {
+        if name.as_str() == "Self" && arguments.is_none() {
+            return self_ty.cloned().unwrap_or_else(|| {
+                DeclaredType::Unknown(self.error(node.span(), "Self is only available in an impl"))
+            });
+        }
+        if let Some(cause) = self.diagnostics.root(self.id(name.span())) {
+            return DeclaredType::Unknown(*cause);
+        }
+        let Some(symbol) = self.symbol(name.span()) else {
+            return self.missing(node, "unresolved type");
+        };
+        let args: Vec<_> = arguments
+            .into_iter()
+            .flat_map(compose_syntax::ast::ty::TypeArgs::items)
+            .map(|ty| self.annotation_with_self(ty, generics, self_ty))
+            .collect();
+        if args.is_empty()
+            && let Some(parameter) = self
+                .symbols()
+                .type_parameter_id(symbol)
+                .filter(|id| generics.contains(id))
+        {
+            return DeclaredType::Param(parameter);
+        }
+        if let Some(ty) = self.declarations.types().get(&symbol) {
+            match ty {
+                DeclaredType::App(name, parameters) if parameters.len() == args.len() => {
+                    return DeclaredType::App(name.clone(), args);
+                }
+                DeclaredType::App(..) => {}
+                _ if args.is_empty() => return ty.clone(),
+                _ => {}
+            }
+        }
+        DeclaredType::Unknown(self.error(
+            node.span(),
+            "unsupported type, type arguments, or captured generic parameter",
+        ))
+    }
+
+    /// Lowers `Owner::Member`, selecting the one interface that declares `Member` for `Owner`.
+    ///
+    /// A binder selects from its recorded bounds; any other owner, such as `Self` in an
+    /// implementation, selects from implementations registered for exactly that type.
+    fn shorthand_projection<'a>(
+        &mut self,
+        annotation: AstType<'a>,
+        owner: compose_syntax::ast::Ident<'a>,
+        member: compose_syntax::ast::Ident<'a>,
+        generics: &BTreeSet<TypeParameterId>,
+        self_ty: Option<&DeclaredType>,
+    ) -> DeclaredType {
+        let target = self.named_annotation(&owner, owner, None, generics, self_ty);
+        if matches!(target, DeclaredType::Unknown(_)) {
+            return target;
+        }
+        let interfaces: Vec<DeclaredType> = match &target {
+            DeclaredType::Param(parameter) => {
+                self.declarations.associated().bounds(*parameter).to_vec()
+            }
+            _ => self
+                .interface
+                .implementation_templates()
+                .iter()
+                .filter(|implementation| implementation.target == target)
+                .map(|implementation| implementation.interface.clone())
+                .collect(),
+        };
+        let mut candidates: Vec<_> = interfaces
+            .into_iter()
+            .filter_map(|interface| match interface {
+                DeclaredType::App(identity, arguments) => self
+                    .declarations
+                    .associated()
+                    .member(&identity, member.as_str())
+                    .map(|id| (identity, arguments, id)),
+                _ => None,
+            })
+            .collect();
+        let (owner, name, member) = (owner.as_str(), member.as_str(), member.span());
+        match candidates.len() {
+            1 => {
+                let (interface, arguments, id) = candidates.remove(0);
+                DeclaredType::Projection(Box::new(compose_typeinfo::semantic::Projection {
+                    target,
+                    interface,
+                    arguments,
+                    member: id,
+                }))
+            }
+            0 => DeclaredType::Unknown(
+                self.add_diagnostic(
+                    SourceDiagnostic::error(
+                        member,
+                        format!("`{owner}` has no associated type `{name}`"),
+                    )
+                    .with_hint(format!(
+                        "bound `{owner}` by an interface that declares `{name}`"
+                    )),
+                ),
+            ),
+            count => DeclaredType::Unknown(
+                self.add_diagnostic(
+                    SourceDiagnostic::error(
+                        annotation.span(),
+                        format!("ambiguous associated type `{name}`"),
+                    )
+                    .with_label_message(format!("{count} interfaces of `{owner}` declare `{name}`"))
+                    .with_hint(format!(
+                        "qualify the interface, as in `<{owner} as Interface>::{name}`"
+                    )),
+                ),
+            ),
+        }
+    }
+
+    /// Lowers `<Target as Interface>::Member`.
+    ///
+    /// A binder target must be bounded by the interface, so that the projection is
+    /// supplied by the declaration's evidence rather than by an unchecked assumption.
+    fn qualified_projection(
+        &mut self,
+        projection: compose_syntax::ast::ty::ProjectionType<'_>,
+        generics: &BTreeSet<TypeParameterId>,
+        self_ty: Option<&DeclaredType>,
+    ) -> DeclaredType {
+        let target = self.annotation_with_self(projection.target(), generics, self_ty);
+        let interface_annotation = projection.interface();
+        let interface = self.annotation_with_self(interface_annotation, generics, self_ty);
+        let (identity, arguments) = match interface {
+            DeclaredType::App(identity, arguments) if self.interface.is_interface(&identity) => {
+                (identity, arguments)
+            }
+            DeclaredType::Unknown(cause) => return DeclaredType::Unknown(cause),
+            _ => {
+                return DeclaredType::Unknown(self.error(
+                    interface_annotation.span(),
+                    "qualified associated type requires an interface after `as`",
+                ));
+            }
+        };
+        let Some(name) = projection.try_member() else {
+            return self.missing(&projection, "missing associated type name");
+        };
+        let Some(member) = self
+            .declarations
+            .associated()
+            .member(&identity, name.as_str())
+        else {
+            return DeclaredType::Unknown(
+                self.add_diagnostic(
+                    SourceDiagnostic::error(
+                        name.span(),
+                        format!("unknown associated type `{}`", name.as_str()),
+                    )
+                    .with_label(compose_syntax::Label::secondary(
+                        interface_annotation.span(),
+                        format!("this interface does not declare `{}`", name.as_str()),
+                    )),
+                ),
+            );
+        };
+        if let DeclaredType::Param(parameter) = &target
+            && !self
+                .declarations
+                .associated()
+                .bounds(*parameter)
+                .iter()
+                .any(|bound| matches!(bound, DeclaredType::App(bounded, _) if *bounded == identity))
+        {
+            return DeclaredType::Unknown(
+                self.add_diagnostic(
+                    SourceDiagnostic::error(
+                        projection.target().span(),
+                        "projection target is not bounded by this interface",
+                    )
+                    .with_label(compose_syntax::Label::secondary(
+                        interface_annotation.span(),
+                        "the declaration has no bound for this interface",
+                    ))
+                    .with_hint("add the interface as a bound of the type parameter"),
+                ),
+            );
+        }
+        if matches!(target, DeclaredType::Unknown(_)) {
+            return target;
+        }
+        DeclaredType::Projection(Box::new(compose_typeinfo::semantic::Projection {
+            target,
+            interface: identity,
+            arguments,
+            member,
+        }))
     }
 }
 
@@ -1052,29 +1325,20 @@ impl Checker<'_, InterfaceCollector> {
             return;
         };
         let mut type_parameters = Vec::new();
-        for ty in item.type_args().items() {
-            match ty.form() {
-                TypeForm::Named {
-                    name,
-                    arguments: None,
-                } => {
-                    if let Some(id) = self.type_parameter(name.span()) {
-                        type_parameters.push(id);
-                    }
-                }
-                _ => {
-                    self.error(ty.span(), "generic parameters must be simple names");
-                }
+        for ty in item.type_params().items() {
+            if let Some(id) = self.type_parameter(ty.name().span()) {
+                type_parameters.push(id);
             }
         }
         self.declarations.declare_binders(&type_parameters);
         let generics = type_parameters.iter().copied().collect();
-        let bounds = self.bounds(item.bounds(), &generics);
+        let mut bindings = Vec::new();
+        let bounds = self.bounds_with_self(item.bounds(), &generics, None, Some(&mut bindings));
         let parameters = item
             .params()
             .children()
             .map(|param| {
-                if param.is_ref() || param.name().is_none() {
+                if param.name().is_none() {
                     return compose_typeinfo::FunctionParameter::new(
                         None,
                         DeclaredType::Unknown(
@@ -1112,6 +1376,7 @@ impl Checker<'_, InterfaceCollector> {
                 parameters,
                 result,
                 bounds,
+                bindings,
             },
         );
     }
@@ -1123,25 +1388,9 @@ impl Checker<'_, InterfaceCollector> {
         let Some(symbol) = self.symbol(name.span()) else {
             return;
         };
-        let parameters: Vec<_> = class
-            .type_args()
-            .into_iter()
-            .flat_map(compose_syntax::ast::ty::TypeArgs::items)
-            .filter_map(|parameter| {
-                if let TypeForm::Named {
-                    name,
-                    arguments: None,
-                } = parameter.form()
-                {
-                    self.type_parameter(name.span())
-                } else {
-                    self.error(parameter.span(), "generic parameters must be simple names");
-                    None
-                }
-            })
-            .collect();
+        let parameters = self.declaration_parameters(class.type_params());
         self.declarations.declare_binders(&parameters);
-        let identity = self.source_identity(symbol, name.as_str());
+        let identity = self.source_identity(symbol);
         let ty = DeclaredType::App(
             identity.clone(),
             parameters
@@ -1193,6 +1442,9 @@ impl Checker<'_, InterfaceCollector> {
         let Some(header) = self.implementation_header(implementation) else {
             return;
         };
+        if header.interface.is_some() {
+            self.collect_assignments(implementation, &header);
+        }
         self.collect_implementation_methods(implementation, &header);
         if let Some(interface) = &header.interface {
             self.validate_interface_implementation(
@@ -1208,8 +1460,8 @@ impl Checker<'_, InterfaceCollector> {
         let Some(provider) = self.symbol(extension.name().span()) else {
             return;
         };
-        let parameter_sources = self.declaration_parameter_sources(extension.type_args());
-        let parameters = self.declaration_parameters(extension.type_args());
+        let parameter_sources = self.declaration_parameter_sources(extension.type_params());
+        let parameters = self.declaration_parameters(extension.type_params());
         self.declarations.declare_binders(&parameters);
         let generics = parameters.iter().copied().collect();
         let header = ExtensionHeader {
@@ -1273,42 +1525,25 @@ impl Checker<'_, InterfaceCollector> {
     }
 
     fn declaration_parameters(
-        &mut self,
-        arguments: Option<compose_syntax::ast::ty::TypeArgs<'_>>,
+        &self,
+        parameters: Option<compose_syntax::ast::ty::TypeParams<'_>>,
     ) -> Vec<TypeParameterId> {
-        arguments
+        parameters
             .into_iter()
-            .flat_map(compose_syntax::ast::ty::TypeArgs::items)
-            .filter_map(|parameter| {
-                if let TypeForm::Named {
-                    name,
-                    arguments: None,
-                } = parameter.form()
-                {
-                    self.type_parameter(name.span())
-                } else {
-                    self.error(parameter.span(), "generic parameters must be simple names");
-                    None
-                }
-            })
+            .flat_map(compose_syntax::ast::ty::TypeParams::items)
+            .filter_map(|parameter| self.type_parameter(parameter.name().span()))
             .collect()
     }
 
     fn declaration_parameter_sources(
         &self,
-        arguments: Option<compose_syntax::ast::ty::TypeArgs<'_>>,
+        parameters: Option<compose_syntax::ast::ty::TypeParams<'_>>,
     ) -> BTreeMap<TypeParameterId, (String, Span)> {
-        arguments
+        parameters
             .into_iter()
-            .flat_map(compose_syntax::ast::ty::TypeArgs::items)
+            .flat_map(compose_syntax::ast::ty::TypeParams::items)
             .filter_map(|parameter| {
-                let TypeForm::Named {
-                    name,
-                    arguments: None,
-                } = parameter.form()
-                else {
-                    return None;
-                };
+                let name = parameter.name();
                 self.type_parameter(name.span())
                     .map(|id| (id, (name.as_str().to_owned(), name.span())))
             })
@@ -1319,8 +1554,8 @@ impl Checker<'_, InterfaceCollector> {
         &mut self,
         implementation: ImplBlock<'_>,
     ) -> Option<ImplementationHeader> {
-        let parameter_sources = self.declaration_parameter_sources(implementation.type_args());
-        let parameters = self.declaration_parameters(implementation.type_args());
+        let parameter_sources = self.declaration_parameter_sources(implementation.type_params());
+        let parameters = self.declaration_parameters(implementation.type_params());
         self.declarations.declare_binders(&parameters);
         let generics: BTreeSet<_> = parameters.iter().copied().collect();
         let bounds = self.bounds(implementation.bounds(), &generics);
@@ -1328,22 +1563,10 @@ impl Checker<'_, InterfaceCollector> {
         let interface = implementation
             .interface()
             .map(|annotation| self.annotation(annotation, &generics));
-        if interface.is_none() && self.source.resolution.program().is_some() {
-            let impl_module = self
-                .source
-                .resolution
-                .scopes()
-                .iter()
-                .find_map(|scope| match scope.source() {
-                    compose_resolve::scope::ScopeSource::Expr { module, expr }
-                        if *expr == self.id(implementation.span()) =>
-                    {
-                        Some(*module)
-                    }
-                    _ => None,
-                });
+        if interface.is_none() {
+            let impl_module = self.source.resolution.module_at(implementation.span());
             let home = owner_symbol
-                .and_then(|symbol| self.source.resolution.symbol_table().get(symbol))
+                .and_then(|symbol| self.symbols().get(symbol))
                 .map(|symbol| symbol.module_id);
             if impl_module
                 .zip(home)
@@ -1366,6 +1589,9 @@ impl Checker<'_, InterfaceCollector> {
             return None;
         }
         let owner = self.annotation(implementation.target(), &generics);
+        if self.header_has_projection(implementation, &owner, interface.as_ref()) {
+            return None;
+        }
         let interface = match interface {
             Some(DeclaredType::App(name, args)) if self.interface.contains(&name) => {
                 Some(DeclaredType::App(name, args))
@@ -1477,6 +1703,167 @@ impl Checker<'_, InterfaceCollector> {
         }
         self.interface.register(implementation.span(), candidate);
         true
+    }
+
+    /// Reports a projection in an implementation's target or interface.
+    ///
+    /// Implementation selection matches header types structurally; a projection would
+    /// make selection depend on another implementation's assignment.
+    fn header_has_projection(
+        &mut self,
+        implementation: ImplBlock<'_>,
+        owner: &DeclaredType,
+        interface: Option<&DeclaredType>,
+    ) -> bool {
+        let found = declared_type_has_projection(owner)
+            || interface.is_some_and(declared_type_has_projection);
+        if found {
+            self.error(
+                implementation.span(),
+                "implementation headers cannot contain associated type projections",
+            );
+        }
+        found
+    }
+
+    /// Reports assignments whose expansion reaches themselves again.
+    ///
+    /// Each reported assignment becomes recovery, so one diagnostic covers its cycle and
+    /// later expansion through the other members of that cycle terminates.
+    fn validate_assignment_cycles(&mut self, implementations: &[ImplBlock<'_>]) {
+        for implementation in implementations {
+            let Some(id) = self.interface.implementation_at(implementation.span()) else {
+                continue;
+            };
+            let DeclaredType::App(identity, _) =
+                &self.interface.implementation_templates()[id.index()].interface
+            else {
+                continue;
+            };
+            let identity = identity.clone();
+            for assignment in implementation.associated_types() {
+                let Some(name) = assignment.try_name() else {
+                    continue;
+                };
+                let Some(member) = self
+                    .declarations
+                    .associated()
+                    .member(&identity, name.as_str())
+                else {
+                    continue;
+                };
+                if associated::is_cyclic(id, member, &self.interface) {
+                    let cause = self.add_diagnostic(
+                        SourceDiagnostic::error(
+                            assignment.ty().span(),
+                            format!(
+                                "associated type `{}` is defined in terms of itself",
+                                name.as_str()
+                            ),
+                        )
+                        .with_note("expanding this assignment through the selected implementations reaches it again"),
+                    );
+                    self.interface
+                        .assign(id, member, DeclaredType::Unknown(cause));
+                }
+            }
+        }
+    }
+
+    /// Replaces projections in collected signatures and fields once every implementation
+    /// and assignment is known; projections from rigid binders remain symbolic.
+    fn normalize_declared_projections(&mut self) {
+        let interfaces = &self.interface;
+        self.declarations
+            .rewrite_types(|ty| associated::normalize(ty, interfaces));
+    }
+
+    /// Records an interface implementation's associated assignments.
+    ///
+    /// Reports assignments to undeclared or repeated members and members left unassigned.
+    /// A missing or invalid assignment is recorded as recovery so later projections
+    /// reuse its diagnostic instead of reporting the implementation again.
+    fn collect_assignments(
+        &mut self,
+        implementation: ImplBlock<'_>,
+        header: &ImplementationHeader,
+    ) {
+        let Some(DeclaredType::App(identity, _)) = &header.interface else {
+            return;
+        };
+        let Some(id) = self.interface.implementation_at(implementation.span()) else {
+            return;
+        };
+        let members = self.declarations.associated().members(identity).to_vec();
+        let generics: BTreeSet<_> = header.parameters.iter().copied().collect();
+        let mut assigned = BTreeMap::new();
+        for assignment in implementation.associated_types() {
+            let Some(name) = assignment.try_name() else {
+                continue;
+            };
+            let Some(member) = members.iter().find(|member| member.name == name.as_str()) else {
+                self.add_diagnostic(
+                    SourceDiagnostic::error(
+                        name.span(),
+                        format!(
+                            "`{}` is not an associated type of the implemented interface",
+                            name.as_str()
+                        ),
+                    )
+                    .with_label(compose_syntax::Label::secondary(
+                        implementation
+                            .interface()
+                            .map_or_else(|| implementation.span(), |interface| interface.span()),
+                        "this interface does not declare it",
+                    )),
+                );
+                continue;
+            };
+            if let Some(first) = assigned.get(&member.id) {
+                self.add_diagnostic(
+                    SourceDiagnostic::error(
+                        name.span(),
+                        format!(
+                            "associated type `{}` is assigned more than once",
+                            name.as_str()
+                        ),
+                    )
+                    .with_label(compose_syntax::Label::secondary(
+                        *first,
+                        "first assigned here",
+                    )),
+                );
+                continue;
+            }
+            assigned.insert(member.id, name.span());
+            let ty = self.annotation_with_self(assignment.ty(), &generics, Some(&header.owner));
+            self.interface.assign(id, member.id, ty);
+        }
+        let missing: Vec<_> = members
+            .iter()
+            .filter(|member| !assigned.contains_key(&member.id))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let names = missing
+            .iter()
+            .map(|member| format!("`{}`", member.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let cause = self.add_diagnostic(
+            SourceDiagnostic::error(
+                implementation.span(),
+                format!("missing associated type {names} in interface implementation"),
+            )
+            .with_hint(
+                "assign each associated type the interface declares, as in `type Item = Int;`",
+            ),
+        );
+        for member in missing {
+            self.interface
+                .assign(id, member.id, DeclaredType::Unknown(cause));
+        }
     }
 
     fn collect_implementation_methods(
@@ -1643,16 +2030,22 @@ impl Checker<'_, InterfaceCollector> {
         {
             self.error(method.span(), "override must preserve its interface requirement scheme; it cannot strengthen a dynamic bound to concrete");
         }
-        if DeclaredType::Fn(actual.parameters.clone(), Box::new(actual.result.clone()))
-            != DeclaredType::Fn(
+        // Projections such as `Self::Item` compare by the assignments of this implementation.
+        let actual_type = associated::normalize(
+            &DeclaredType::Fn(actual.parameters.clone(), Box::new(actual.result.clone())),
+            &self.interface,
+        );
+        let expected_type = associated::normalize(
+            &DeclaredType::Fn(
                 expected_parameters,
                 Box::new(substitute_declared_type(
                     &expected.contract.result,
                     &substitutions,
                 )),
-            )
-            || actual_parameters.len() != method_parameters.len()
-        {
+            ),
+            &self.interface,
+        );
+        if actual_type != expected_type || actual_parameters.len() != method_parameters.len() {
             self.error(
                 method.span(),
                 "method does not match its interface signature",
@@ -1701,24 +2094,18 @@ impl Checker<'_, InterfaceCollector> {
             return;
         };
         let mut type_parameters = impl_parameters.to_vec();
-        for ty in item.type_args().items() {
-            match ty.form() {
-                TypeForm::Named {
-                    name,
-                    arguments: None,
-                } => {
-                    if let Some(id) = self.type_parameter(name.span()) {
-                        type_parameters.push(id);
-                    }
-                }
-                _ => {
-                    self.error(ty.span(), "generic parameters must be simple names");
-                }
+        for ty in item.type_params().items() {
+            if let Some(id) = self.type_parameter(ty.name().span()) {
+                type_parameters.push(id);
             }
         }
         self.declarations
             .declare_binders(&type_parameters[impl_parameters.len()..]);
         let generics = type_parameters.iter().copied().collect();
+        // Bounds come first: shorthand projections in the signature select through them.
+        let mut bindings = Vec::new();
+        let bounds =
+            self.bounds_with_self(item.bounds(), &generics, Some(owner), Some(&mut bindings));
         let (parameters, receiver) = self.collect_method_parameters(item, owner, &generics);
         let result = match item.return_type() {
             Some(ty) => self.annotation_with_self(ty, &generics, Some(owner)),
@@ -1745,7 +2132,6 @@ impl Checker<'_, InterfaceCollector> {
                     MemberRegistration::None | MemberRegistration::Inherent => None,
                 },
             });
-        let bounds = self.bounds_with_self(item.bounds(), &generics, Some(owner));
         self.declarations.declare_method(
             symbol,
             DeclaredSignature {
@@ -1753,6 +2139,7 @@ impl Checker<'_, InterfaceCollector> {
                 parameters,
                 result,
                 bounds,
+                bindings,
             },
             owner.clone(),
             public,
@@ -1787,7 +2174,7 @@ impl Checker<'_, InterfaceCollector> {
                     receiver = compose_typeinfo::Receiver::Shared;
                     return compose_typeinfo::FunctionParameter::new(None, owner.clone());
                 }
-                if param.is_ref() || param.name().is_none() {
+                if param.name().is_none() {
                     return compose_typeinfo::FunctionParameter::new(
                         None,
                         DeclaredType::Unknown(self.error(
@@ -1899,6 +2286,8 @@ impl<'a> SourceDeclarations<'a> {
         for extension in &self.extensions {
             checker.collect_extension(*extension);
         }
+        checker.validate_assignment_cycles(&self.implementations);
+        checker.normalize_declared_projections();
     }
 }
 
@@ -2127,7 +2516,7 @@ fn validate_entrypoint(checker: &mut Checker<'_>, graph: &compose_project::Modul
     }
 
     let main = mains[0];
-    if main.type_args().items().next().is_some() {
+    if main.type_params().items().next().is_some() {
         checker.error(main.span(), "`main` must not be generic");
     }
     if main.params().children().next().is_some() {

@@ -583,12 +583,11 @@ impl NodesTester {
 ///
 /// ```rust
 /// compose_syntax::test_utils::assert_parse_tree!(
-///     "{ ref mut a => a }",
+///     "{ mut a => a }",
 ///     Lambda [
 ///         LeftBrace("{")
 ///         Params [
 ///             Param [
-///                 RefKW("ref")
 ///                 MutKW("mut")
 ///                 Ident("a")
 ///             ]

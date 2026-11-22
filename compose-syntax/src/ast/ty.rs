@@ -11,6 +11,7 @@ node! { struct NeverType }
 node! { struct FunctionType }
 node! { struct InferType }
 node! { struct MissingType }
+node! { struct ProjectionType }
 
 /// One parser-classified syntactic type expression.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
@@ -21,6 +22,7 @@ pub enum Type<'a> {
     Function(FunctionType<'a>),
     Infer(InferType<'a>),
     Missing(MissingType<'a>),
+    Projection(ProjectionType<'a>),
 }
 
 impl<'a> AstNode<'a> for Type<'a> {
@@ -32,6 +34,9 @@ impl<'a> AstNode<'a> for Type<'a> {
             SyntaxKind::FunctionType => Some(Self::Function(FunctionType::from_untyped(node)?)),
             SyntaxKind::InferType => Some(Self::Infer(InferType::from_untyped(node)?)),
             SyntaxKind::MissingType => Some(Self::Missing(MissingType::from_untyped(node)?)),
+            SyntaxKind::ProjectionType => {
+                Some(Self::Projection(ProjectionType::from_untyped(node)?))
+            }
             _ => None,
         }
     }
@@ -44,6 +49,7 @@ impl<'a> AstNode<'a> for Type<'a> {
             Self::Function(ty) => ty.to_untyped(),
             Self::Infer(ty) => ty.to_untyped(),
             Self::Missing(ty) => ty.to_untyped(),
+            Self::Projection(ty) => ty.to_untyped(),
         }
     }
 }
@@ -75,23 +81,6 @@ impl<'a> Type<'a> {
         bounds(node).unwrap_or_else(|| node.span())
     }
 
-    /// Returns the syntactic form recorded by the parser.
-    pub fn form(self) -> TypeForm<'a> {
-        match self {
-            Self::Named(ty) => TypeForm::Named {
-                name: ty.ident(),
-                arguments: ty.args(),
-            },
-            Self::Unit(_) => TypeForm::Unit,
-            Self::Never(_) => TypeForm::Never,
-            Self::Function(ty) => TypeForm::Function {
-                parameters: ty.parameters(),
-                result: ty.result(),
-            },
-            Self::Infer(_) => TypeForm::Infer,
-            Self::Missing(_) => TypeForm::Missing,
-        }
-    }
     /// Returns the annotation name, using a placeholder if parser recovery omitted it.
     /// Use [`Self::try_ident`] when handling incomplete syntax.
     pub fn ident(self) -> Ident<'a> {
@@ -100,14 +89,11 @@ impl<'a> Type<'a> {
 
     /// Returns the annotation name, if the parser produced one.
     pub fn try_ident(self) -> Option<Ident<'a>> {
-        self.to_untyped()
-            .children()
-            .filter_map(SyntaxNode::cast)
-            .next_back()
+        self.to_untyped().cast_children().next_back()
     }
 
     pub fn path(self) -> impl DoubleEndedIterator<Item = Ident<'a>> {
-        self.to_untyped().children().filter_map(SyntaxNode::cast)
+        self.to_untyped().cast_children()
     }
 
     pub fn args(self) -> Option<TypeArgs<'a>> {
@@ -116,40 +102,89 @@ impl<'a> Type<'a> {
 }
 
 impl<'a> NamedType<'a> {
-    fn ident(self) -> Ident<'a> {
+    pub fn ident(self) -> Ident<'a> {
         self.0.cast_last()
     }
 
-    fn args(self) -> Option<TypeArgs<'a>> {
+    pub fn args(self) -> Option<TypeArgs<'a>> {
         self.0.try_cast_last()
     }
 }
 
 impl<'a> FunctionType<'a> {
-    fn parameters(self) -> TypeArgs<'a> {
+    pub fn parameters(self) -> FunctionTypeParameters<'a> {
         self.0.cast_first()
     }
 
-    fn result(self) -> Option<Type<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast).next_back()
+    pub fn result(self) -> Option<Type<'a>> {
+        self.0.cast_children().next_back()
     }
 }
 
-/// Syntactic annotation forms, including a recoverable missing type.
-#[derive(Debug, Clone, Copy)]
-pub enum TypeForm<'a> {
-    Named {
-        name: Ident<'a>,
-        arguments: Option<TypeArgs<'a>>,
-    },
-    Unit,
-    Never,
-    Function {
-        parameters: TypeArgs<'a>,
-        result: Option<Type<'a>>,
-    },
-    Infer,
-    Missing,
+/// An explicitly qualified projection such as `<T as Iterator>::Item`.
+impl<'a> ProjectionType<'a> {
+    fn qualifier(self) -> crate::ast::QualifiedType<'a> {
+        self.0.cast_first()
+    }
+
+    /// Returns the projected type, or a missing type if parser recovery omitted it.
+    pub fn target(self) -> Type<'a> {
+        self.qualifier().target()
+    }
+
+    /// Returns the qualifying interface, or a missing type if parser recovery omitted it.
+    pub fn interface(self) -> Type<'a> {
+        self.qualifier().interface().unwrap_or_default()
+    }
+
+    /// Returns the projected member name, if the parser produced one.
+    pub fn try_member(self) -> Option<Ident<'a>> {
+        self.0.try_cast_last()
+    }
+}
+
+node! {
+    struct TypeParams
+}
+
+impl<'a> TypeParams<'a> {
+    /// Iterates the declared parameters, each of which has a name.
+    ///
+    /// A recovery fragment without a name, as in `<T<Int>>`, is omitted; its parse error
+    /// remains in the tree.
+    pub fn items(self) -> impl DoubleEndedIterator<Item = TypeParam<'a>> {
+        self.0
+            .cast_children()
+            .filter(|parameter: &TypeParam<'a>| parameter.0.try_cast_first::<Ident>().is_some())
+    }
+}
+
+node! {
+    struct TypeParam
+}
+
+impl<'a> TypeParam<'a> {
+    pub fn name(self) -> Ident<'a> {
+        self.0.cast_first()
+    }
+
+    pub fn bounds(self) -> impl DoubleEndedIterator<Item = BoundRequirement<'a>> {
+        self.0.cast_children()
+    }
+}
+
+node! { struct Bound }
+
+
+node! { struct BoundRequirement }
+impl<'a> BoundRequirement<'a> {
+    pub fn is_concrete(self) -> bool {
+        self.0.children().any(|n| n.kind() == SyntaxKind::ConcreteKW)
+    }
+
+    pub fn ty(self) -> Type<'a> {
+        self.0.cast_last()
+    }
 }
 
 node! {
@@ -157,15 +192,38 @@ node! {
 }
 
 impl<'a> TypeArgs<'a> {
+    /// Iterates positional arguments, excluding associated type bindings.
     pub fn items(self) -> impl DoubleEndedIterator<Item = Type<'a>> {
-        self.0.children().filter_map(|node| {
-            node.cast()
-                .or_else(|| node.children().find_map(SyntaxNode::cast))
-        })
+        self.0.cast_children()
     }
 
-    pub fn function_parameters(self) -> impl Iterator<Item = FunctionTypeParameter<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+    /// Iterates named associated type bindings, excluding positional arguments.
+    pub fn bindings(self) -> impl DoubleEndedIterator<Item = AssociatedTypeBinding<'a>> {
+        self.0.cast_children()
+    }
+}
+
+node! { struct AssociatedTypeBinding }
+
+/// One `Member = Type` equality within an interface's type arguments.
+impl<'a> AssociatedTypeBinding<'a> {
+    pub fn name(self) -> Ident<'a> {
+        self.0.cast_first()
+    }
+
+    /// Returns the bound type, or a missing type if parser recovery omitted it.
+    pub fn ty(self) -> Type<'a> {
+        self.0.cast_last()
+    }
+}
+
+node! {
+    struct FunctionTypeParameters
+}
+
+impl<'a> FunctionTypeParameters<'a> {
+    pub fn iter(self) -> impl DoubleEndedIterator<Item = FunctionTypeParameter<'a>> {
+        self.0.cast_children()
     }
 }
 
@@ -221,17 +279,41 @@ mod tests {
             .find_map(SyntaxNode::cast::<crate::ast::FnItem>)
             .expect("function");
         assert!(matches!(
-            function.return_type().expect("return").form(),
-            TypeForm::Unit
+            function.return_type().expect("return"),
+            Type::Unit(_)
         ));
         let param = function.params().children().next().expect("parameter");
-        let TypeForm::Function { parameters, result } =
-            param.type_annotation().expect("annotation").form()
-        else {
+        let Type::Function(function_ty) = param.type_annotation().expect("annotation") else {
             panic!("function annotation")
         };
-        assert_eq!(parameters.items().count(), 1);
-        assert!(matches!(result.expect("result").form(), TypeForm::Unit));
+        assert_eq!(function_ty.parameters().iter().count(), 1);
+        assert!(matches!(
+            function_ty.result().expect("result"),
+            Type::Unit(_)
+        ));
+    }
+
+    #[test]
+    fn type_params_omit_recovery_fragments_without_a_name() {
+        let source = crate::Source::from_string("params.cmps", "fn f<T<Int>>() {}");
+        assert!(!source.root_node().errors().is_empty());
+        let function = source
+            .root_node()
+            .children()
+            .find_map(SyntaxNode::cast::<crate::ast::FnItem>)
+            .expect("function");
+        let parameters = function.type_params();
+        let fragments = parameters
+            .to_untyped()
+            .children()
+            .filter(|node| node.kind() == SyntaxKind::TypeParam)
+            .count();
+        let names: Vec<_> = parameters
+            .items()
+            .map(|parameter| parameter.name().get().clone())
+            .collect();
+        assert!(names.len() < fragments, "{names:?} of {fragments}");
+        assert!(names.iter().all(|name| !name.is_empty()));
     }
 
     #[test]

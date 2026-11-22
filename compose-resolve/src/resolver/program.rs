@@ -199,23 +199,78 @@ impl ProgramResolution {
     }
 
     /// Returns the symbol allocated for an indexed declaration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `declaration` does not belong to this program's index.
     #[must_use]
     pub fn symbol(&self, declaration: DeclarationId) -> crate::SymbolId {
-        self.symbols[&declaration]
+        self.symbols.symbol(declaration)
     }
 
     /// Returns the declaration represented by `symbol`, if it is canonical.
+    ///
+    /// Alias symbols are not canonical; canonicalize them through the symbol table first.
     #[must_use]
     pub fn declaration_for_symbol(&self, symbol: crate::SymbolId) -> Option<DeclarationId> {
-        self.symbols
-            .iter()
-            .find_map(|(declaration, candidate)| (*candidate == symbol).then_some(*declaration))
+        self.symbols.declaration(symbol)
     }
 
-    /// Returns whether `symbol` belongs to a canonical program declaration.
+    /// Reports whether `symbol` belongs to a canonical program declaration.
     #[must_use]
     pub fn contains_symbol(&self, symbol: crate::SymbolId) -> bool {
-        self.symbols.values().any(|candidate| *candidate == symbol)
+        self.declaration_for_symbol(symbol).is_some()
+    }
+
+    /// Returns the root-qualified name of the declaration represented by `symbol`.
+    ///
+    /// Returns `None` when `symbol` is not a canonical program declaration.
+    #[must_use]
+    pub fn qualified_name(&self, symbol: crate::SymbolId) -> Option<String> {
+        self.declaration_for_symbol(symbol)
+            .map(|declaration| self.index.qualified_name(declaration))
+    }
+}
+
+/// One-to-one pairing of indexed declarations with the symbols allocated for them.
+///
+/// Both directions are updated together, so a declaration and its symbol always map back to
+/// each other.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DeclarationSymbols {
+    /// Symbol allocated for each declaration.
+    symbols: BTreeMap<DeclarationId, crate::SymbolId>,
+    /// Declaration represented by each allocated symbol.
+    declarations: fxhash::FxHashMap<crate::SymbolId, DeclarationId>,
+}
+
+impl DeclarationSymbols {
+    /// Pairs `declaration` with its freshly allocated `symbol`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either side is already paired.
+    fn insert(&mut self, declaration: DeclarationId, symbol: crate::SymbolId) {
+        let previous_symbol = self.symbols.insert(declaration, symbol);
+        let previous_declaration = self.declarations.insert(symbol, declaration);
+        assert!(
+            previous_symbol.is_none() && previous_declaration.is_none(),
+            "declarations and symbols pair one-to-one"
+        );
+    }
+
+    /// Returns the symbol paired with `declaration`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `declaration` was never paired.
+    fn symbol(&self, declaration: DeclarationId) -> crate::SymbolId {
+        self.symbols[&declaration]
+    }
+
+    /// Returns the declaration paired with `symbol`, if any.
+    fn declaration(&self, symbol: crate::SymbolId) -> Option<DeclarationId> {
+        self.declarations.get(&symbol).copied()
     }
 }
 
@@ -247,11 +302,11 @@ impl NameResolver<'_, '_> {
         if matches!(
             self.scopes.current().source(),
             ScopeSource::ModuleRoot { .. }
-        ) && self.modules.program().is_some_and(|program| {
-            program
-                .index
-                .is_ambiguous(self.modules.graph(), name.as_str())
-        }) {
+        ) && self
+            .program_resolution()
+            .index
+            .is_ambiguous(self.modules.graph(), name.as_str())
+        {
             return;
         }
         self.scopes.bind_lexical(name.get().clone(), symbol);
@@ -317,8 +372,8 @@ impl NameResolver<'_, '_> {
         graph: &ModuleGraph,
         index: &ProgramIndex,
         resolver_modules: &fxhash::FxHashMap<ModuleId, crate::module::ModuleId>,
-    ) -> BTreeMap<DeclarationId, crate::SymbolId> {
-        let mut symbols = BTreeMap::new();
+    ) -> DeclarationSymbols {
+        let mut symbols = DeclarationSymbols::default();
         for (declaration_id, declaration) in index.declarations.iter() {
             let id = self.symbols.allocate();
             let origin = if declaration_id == index.root_declaration() {
@@ -357,7 +412,7 @@ impl NameResolver<'_, '_> {
     fn declare_alias_symbols(
         &mut self,
         index: &ProgramIndex,
-        symbols: &BTreeMap<DeclarationId, crate::SymbolId>,
+        symbols: &DeclarationSymbols,
         resolver_modules: &fxhash::FxHashMap<ModuleId, crate::module::ModuleId>,
     ) -> BTreeMap<Span, crate::SymbolId> {
         let mut alias_symbols = BTreeMap::new();
@@ -365,7 +420,7 @@ impl NameResolver<'_, '_> {
             for (name, binding) in &module.bindings {
                 if binding.explicit_alias {
                     let id = self.symbols.allocate();
-                    let target = symbols[&binding.declaration];
+                    let target = symbols.symbol(binding.declaration);
                     let mut alias = Symbol::new(
                         name.clone().into(),
                         id,
@@ -415,6 +470,7 @@ impl NameResolver<'_, '_> {
         self.modules.select_linked(module_id);
         self.scopes
             .enter_frame(ScopeSource::module(self.modules.current()));
+        self.scopes.cover_module_body(module.body);
         let body = module.body_node();
         let imports: Vec<_> = body.children().filter_map(SyntaxNode::cast).collect();
         self.resolve_code(
@@ -472,9 +528,6 @@ impl NameResolver<'_, '_> {
     }
 
     pub(crate) fn resolve_imports(&mut self, imports: &[UseDecl<'_>]) {
-        if self.modules.program().is_none() {
-            return;
-        }
         let mut pending: Vec<_> = imports.iter().flat_map(|import| import.paths()).collect();
         loop {
             let before = pending.len();
@@ -568,12 +621,44 @@ impl NameResolver<'_, '_> {
         }
     }
 
+    /// Returns the binding named by the leading segments of a type path, if any.
+    ///
+    /// A single segment may be a contextual `Self` or lexical binding that the linked
+    /// program does not index, such as a generic parameter.
+    fn type_path_prefix(&self, prefix: &[&str]) -> Option<crate::SymbolId> {
+        if let [head] = prefix
+            && !matches!(*head, "root" | "self" | "super")
+        {
+            return self
+                .captures
+                .self_type()
+                .filter(|_| *head == "Self")
+                .or_else(|| self.get(head));
+        }
+        self.source_symbol(prefix).ok()
+    }
+
+    /// Resolves a multi-segment type path through its module prefix.
+    ///
+    /// A segment naming a type ends the prefix: the one segment after it is an associated
+    /// member and stays unbound here, because selecting it depends on the owner's interface
+    /// bounds.
     pub(crate) fn resolve_type_path(&mut self, names: &[compose_syntax::ast::Ident<'_>]) {
         let components: Vec<_> = names.iter().map(|name| name.as_str()).collect();
         for (position, name) in names.iter().enumerate().take(names.len().saturating_sub(1)) {
-            if let Ok(symbol) = self.source_symbol(&components[..=position]) {
-                let expr_id = self.expr_id(name.span());
-                self.symbols.record_usage(expr_id, symbol);
+            let Some(symbol) = self.type_path_prefix(&components[..=position]) else {
+                continue;
+            };
+            let expr_id = self.expr_id(name.span());
+            self.symbols.record_usage(expr_id, symbol);
+            if self.symbol(self.symbols.canonical(symbol)).symbol_kind == SymbolKind::Type {
+                if let Some(extra) = names.get(position + 2) {
+                    self.sink.error(compose_library::SourceDiagnostic::error(
+                        extra.span(),
+                        "qualify a nested projection as `<Target as Interface>::Member`",
+                    ));
+                }
+                return;
             }
         }
         match self.source_path(&components) {
@@ -604,9 +689,7 @@ impl NameResolver<'_, '_> {
             return;
         };
         let target = self.symbols.canonical(target);
-        let Some(program) = self.modules.program() else {
-            return;
-        };
+        let program = self.program_resolution();
         let Some(declaration) = program.declaration_for_symbol(target) else {
             return;
         };
@@ -638,7 +721,7 @@ impl NameResolver<'_, '_> {
         let compose_syntax::ast::Expr::Ident(name) = target else {
             return false;
         };
-        if !matches!(name.as_str(), "root" | "self" | "super") || self.modules.program().is_none() {
+        if !matches!(name.as_str(), "root" | "self" | "super") {
             return false;
         }
         match self

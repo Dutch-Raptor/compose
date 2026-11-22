@@ -3,7 +3,7 @@
 use crate::kind::SyntaxKind;
 use crate::parser::Parser;
 use crate::parser::expressions::code_expression;
-use crate::parser::ty::{parse_type, parse_type_args};
+use crate::parser::ty::{Bounds, parse_type, parse_type_params};
 
 /// Parses a class declaration and its ordered field definitions.
 pub fn class_decl(p: &mut Parser) {
@@ -13,7 +13,7 @@ pub fn class_decl(p: &mut Parser) {
     p.expect(SyntaxKind::Ident);
 
     if p.at(SyntaxKind::Lt) {
-        parse_type_args(p);
+        parse_type_params(p, Bounds::Optional);
     }
 
     let body = p.marker();

@@ -44,8 +44,7 @@ impl Body<'_, '_> {
         path: compose_syntax::ast::PathAccess<'_>,
         span: Span,
     ) -> Completion {
-        if self.file.source.resolution.program().is_some()
-            && let Some(symbol) = self.file.function(path.span())
+        if let Some(symbol) = self.file.function(path.span())
             && self.file.declarations.signature(symbol).is_some()
         {
             let ty = self.builtin(symbol, span);
@@ -121,9 +120,7 @@ impl Body<'_, '_> {
                 owner_symbol
                     .and_then(|symbol| {
                         self.file
-                            .source
-                            .resolution
-                            .symbol_table()
+                            .symbols()
                             .type_parameter_id(symbol)
                             .filter(|id| self.generics.contains(id))
                     })

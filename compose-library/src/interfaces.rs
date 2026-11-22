@@ -503,6 +503,7 @@ pub(crate) fn add_conversion_declarations(builder: &mut compose_typeinfo::TypeIn
             parameters,
             result,
             bounds: vec![(s, application.clone(), mode)],
+            bindings: vec![],
         };
         builder.add_type(
             name,
@@ -556,6 +557,7 @@ static BLANKET_INTO: LazyLock<NativeFuncData> = LazyLock::new(|| NativeFuncData 
                 T::App(CONVERSIONS.from.clone(), vec![T::Param(CONVERSIONS.source)]),
                 EvidenceMode::Concrete,
             )],
+            bindings: vec![],
         })
     }),
     closure: |vm, args| {

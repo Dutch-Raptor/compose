@@ -959,6 +959,240 @@ fn checks_generic_class_literals_fields_and_identity_preserving_mutation() {
 }
 
 #[test]
+fn associated_type_declarations_and_assignments_resolve_through_the_program() {
+    assert_valid(
+        "
+        class Foo {}
+        interface Iterator { type Item; }
+        impl Iterator for Foo { type Item = Foo; }
+        ",
+    );
+    let report = check_recovering(
+        "
+        class Foo {}
+        interface Iterator { type Item; }
+        impl Iterator for Foo { type Item = Missing; }
+        ",
+        compose_test_support::Stage::Resolve,
+        &["E0011"],
+    );
+    assert!(!report.is_valid());
+}
+
+/// A container interface whose implementations select `Item` differently.
+const CONTAINERS: &str = "
+    interface Container {
+        type Item;
+        fn get(self) -> Self::Item;
+    }
+    class Boxed { value: Int }
+    impl Container for Boxed {
+        type Item = Int;
+        fn get(self) -> Int { self.value }
+    }
+    class Named { name: String }
+    impl Container for Named {
+        type Item = String;
+        fn get(self) -> Self::Item { self.name }
+    }
+";
+
+/// Asserts that checking `text` reports a diagnostic with exactly `message`.
+fn assert_reports(text: &str, message: &str) {
+    let report = check(text);
+    assert!(
+        report
+            .source_diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.message == message),
+        "{text}: expected {message:?}, got {:?}",
+        report.source_diagnostics()
+    );
+}
+
+#[test]
+fn projections_normalize_through_the_selected_implementation() {
+    let text = format!(
+        "{CONTAINERS}
+        fn first<C>(container: C) -> C::Item where C: Container {{ container.get() }}
+        fn qualified<C: Container>(container: C) -> <C as Container>::Item {{ first(container) }}
+        let number: Int = first(Boxed {{ value: 1 }});
+        let name: String = qualified(Named {{ name: \"x\" }});
+        let direct: <Boxed as Container>::Item = 3;
+        let inferred = first(Boxed {{ value: 2 }});
+        let local: Vec<<Named as Container>::Item> = [\"y\"];
+        "
+    );
+    assert_valid(&text);
+    let report = check(&text);
+    assert_eq!(
+        expression_type(&report, &text, "first(Boxed { value: 2 })"),
+        Type::Int
+    );
+}
+
+#[test]
+fn generic_bodies_keep_projections_symbolic() {
+    let declarations = format!(
+        "{CONTAINERS}
+        interface Pair {{ type Left; type Right; }}
+        "
+    );
+    for invalid in [
+        "fn leak<C: Container>(container: C) -> Int { container.get() }",
+        "fn swap<P: Pair>(left: P::Left) -> P::Right { left }",
+        "fn take(value: <Boxed as Container>::Item) {} take(true);",
+    ] {
+        let text = format!("{declarations}{invalid}");
+        assert!(!check(&text).is_valid(), "accepted {invalid}");
+    }
+    assert_valid(&format!(
+        "{declarations}
+        fn same<P: Pair>(left: P::Left) -> <P as Pair>::Left {{ left }}
+        "
+    ));
+}
+
+#[test]
+fn projection_results_do_not_select_implementations() {
+    assert_reports(
+        &format!(
+            "{CONTAINERS}
+            fn first<C: Container>(container: C) -> C::Item {{ container.get() }}
+            let wrong: Bool = first(Boxed {{ value: 1 }});
+            "
+        ),
+        "expected Bool, found Int",
+    );
+    assert_reports(
+        &format!("{CONTAINERS} let missing: <Int as Container>::Item = 1;"),
+        "Int does not implement Container",
+    );
+}
+
+#[test]
+fn implementations_must_assign_each_declared_member_once() {
+    for (text, message) in [
+        (
+            "interface I { type Item; type Item; }",
+            "associated type `Item` is declared more than once",
+        ),
+        (
+            "interface I { type Item; } class C {} impl I for C { type Item = Int; type Item = Bool; }",
+            "associated type `Item` is assigned more than once",
+        ),
+        (
+            "interface I { type Item; } class C {} impl I for C { type Item = Int; type Other = Int; }",
+            "`Other` is not an associated type of the implemented interface",
+        ),
+        (
+            "interface I { type Item; } class C {} impl I for C {}",
+            "missing associated type `Item` in interface implementation",
+        ),
+        (
+            "interface I { type A; type B; } class C {} impl I for C { type A = Self::B; type B = Self::A; }",
+            "associated type `A` is defined in terms of itself",
+        ),
+        (
+            "interface I { type Item; } interface J {} impl<T: I> J for T::Item {}",
+            "implementation headers cannot contain associated type projections",
+        ),
+    ] {
+        assert_reports(text, message);
+    }
+}
+
+#[test]
+fn implementation_methods_compare_projections_by_assignment() {
+    assert_reports(
+        "interface I { type Item; fn get(self) -> Self::Item; }
+        class C {}
+        impl I for C { type Item = Int; fn get(self) -> Bool { true } }",
+        "method does not match its interface signature",
+    );
+    assert_valid(
+        "interface I { type Item; fn get(self) -> Self::Item; }
+        class C {}
+        impl I for C { type Item = Int; fn get(self) -> Self::Item { 1 } }",
+    );
+}
+
+#[test]
+fn shorthand_projections_require_one_bound_declaring_the_member() {
+    for (text, message) in [
+        (
+            "interface I { type Item; } fn f<T>(value: T) -> T::Item { value }",
+            "`T` has no associated type `Item`",
+        ),
+        (
+            "interface L { type Item; } interface R { type Item; } fn f<T: L + R>(value: T) -> T::Item { value }",
+            "ambiguous associated type `Item`",
+        ),
+        (
+            "interface I { type Item; } fn f<T>(value: <T as I>::Item) {}",
+            "projection target is not bounded by this interface",
+        ),
+        (
+            "interface I { type Item; } fn f<T: I>(value: <T as I>::Missing) {}",
+            "unknown associated type `Missing`",
+        ),
+        // The member segment must not be mistaken for the contextual `Self` type.
+        (
+            "class C {} impl C { fn f(self) -> C::Self { self } }",
+            "`C` has no associated type `Self`",
+        ),
+        (
+            "interface I { type Item; } fn f(x: I<Item = Int>) {}",
+            "associated type bindings on interface values are not supported yet",
+        ),
+    ] {
+        assert_reports(text, message);
+    }
+    assert_valid(
+        "interface L { type Item; } interface R { type Item; }
+        fn f<T: L + R>(value: <T as L>::Item) -> <T as L>::Item { value }",
+    );
+}
+
+#[test]
+fn bindings_fix_projections_for_bodies_and_callers() {
+    let declarations = format!(
+        "{CONTAINERS}
+        fn number<C: Container<Item = Int>>(container: C) -> Int {{ container.get() }}
+        fn echo<C, T>(container: C, value: T) -> C::Item where C: Container<Item = T> {{ value }}
+        "
+    );
+    assert_valid(&format!(
+        "{declarations}
+        let a: Int = number(Boxed {{ value: 1 }});
+        let b: String = echo(Named {{ name: \"x\" }}, \"y\");
+        "
+    ));
+    assert!(
+        !check(&format!(
+            "{declarations} let wrong: Int = number(Named {{ name: \"x\" }});"
+        ))
+        .is_valid()
+    );
+    for (text, message) in [
+        (
+            "interface I { type Item; } fn f<T: I<Missing = Int>>() {}",
+            "unknown associated type `Missing`",
+        ),
+        (
+            "interface I { type Item; } fn f<T: I<Item = Int, Item = Bool>>() {}",
+            "associated type `Item` is bound more than once",
+        ),
+        (
+            "interface I { type Item; } class C {} impl<T> C where T: I<Item = Int> {}",
+            "associated type bindings are only supported in function and method bounds",
+        ),
+    ] {
+        assert_reports(text, message);
+    }
+}
+
+#[test]
 fn checks_generic_inherent_associated_and_receiver_methods() {
     assert_valid(
         r"
@@ -1507,6 +1741,7 @@ fn supplied_library_controls_nominal_declarations_and_signatures() {
             "supplied",
             CallableSignature {
                 bounds: vec![],
+                bindings: vec![],
                 type_parameters: vec![],
                 parameters: vec![compose_typeinfo::FunctionParameter::new(
                     Some("value".into()),

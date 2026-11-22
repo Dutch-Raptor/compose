@@ -419,7 +419,6 @@ impl FileCheckResult {
     pub fn interface_visible(&self, identity: &compose_typeinfo::TypeName, span: Span) -> bool {
         interface_visible(
             &self.source.resolution,
-            &self.source.expression_ids,
             &self.declarations.types.templates,
             self.declarations.interfaces.prelude(),
             identity,
@@ -428,12 +427,7 @@ impl FileCheckResult {
     }
 
     fn extension_visible(&self, extension: SymbolId, span: Span) -> bool {
-        super::symbol_visible(
-            &self.source.resolution,
-            &self.source.expression_ids,
-            extension,
-            span,
-        )
+        super::symbol_visible(&self.source.resolution, extension, span)
     }
     /// Whether all checked declarations and bodies are valid.
     #[must_use]

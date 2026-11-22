@@ -7,7 +7,7 @@ use super::Body;
 use crate::declared::LowerDeclared;
 use crate::{Origin, OriginKind, Ty};
 use compose_syntax::ast::AstNode;
-use compose_syntax::ast::ty::{Type as AstType, TypeForm};
+use compose_syntax::ast::ty::Type as AstType;
 use std::collections::BTreeMap;
 
 /// `LocalAnnotation` retains a body type and its complete written declaration, when available.
@@ -32,17 +32,28 @@ impl LocalAnnotation {
 impl Body<'_, '_> {
     /// `annotation_contains_infer` reports whether any nested annotation uses a placeholder.
     fn annotation_contains_infer(annotation: AstType<'_>) -> bool {
-        match annotation.form() {
-            TypeForm::Infer => true,
-            TypeForm::Function { parameters, result } => {
-                parameters
-                    .function_parameters()
+        match annotation {
+            AstType::Infer(_) => true,
+            AstType::Function(function) => {
+                function
+                    .parameters()
+                    .iter()
                     .any(|parameter| Self::annotation_contains_infer(parameter.ty()))
-                    || result.is_some_and(Self::annotation_contains_infer)
+                    || function
+                        .result()
+                        .is_some_and(Self::annotation_contains_infer)
             }
-            TypeForm::Named { arguments, .. } => arguments
-                .is_some_and(|arguments| arguments.items().any(Self::annotation_contains_infer)),
-            TypeForm::Unit | TypeForm::Never | TypeForm::Missing => false,
+            AstType::Named(named) => named.args().is_some_and(|arguments| {
+                arguments.items().any(Self::annotation_contains_infer)
+                    || arguments
+                        .bindings()
+                        .any(|binding| Self::annotation_contains_infer(binding.ty()))
+            }),
+            AstType::Projection(projection) => {
+                Self::annotation_contains_infer(projection.target())
+                    || Self::annotation_contains_infer(projection.interface())
+            }
+            AstType::Unit(_) | AstType::Never(_) | AstType::Missing(_) => false,
         }
     }
 
@@ -50,14 +61,29 @@ impl Body<'_, '_> {
     /// Placeholder holes retain the supplied definition owner. Invalid names and
     /// shapes produce recovery types with their originating diagnostics.
     fn lower_local_annotation(&mut self, annotation: AstType<'_>, owner: &Origin) -> Ty {
-        match annotation.form() {
-            TypeForm::Infer => self.solver.fresh(owner.clone()),
-            TypeForm::Unit => Ty::Unit,
-            TypeForm::Never => Ty::Never,
-            TypeForm::Missing => self.error(annotation.span(), "missing type annotation"),
-            TypeForm::Function { parameters, result } => {
-                let parameters = parameters
-                    .function_parameters()
+        if let Some(message) = crate::check::unsupported_associated_syntax(annotation) {
+            return self.error(annotation.span(), message);
+        }
+        // Projections select members through declared bounds, which local syntax cannot
+        // extend, so they lower as complete declarations.
+        if matches!(annotation, AstType::Projection(_))
+            || self.file.path_projection(annotation).is_some()
+        {
+            let declared =
+                self.file
+                    .annotation_with_self(annotation, &self.generics, self.self_type.as_ref());
+            return declared.lower(&mut self.solver, owner, &BTreeMap::new());
+        }
+        match annotation {
+            AstType::Projection(_) => unreachable!("projections lower as declarations"),
+            AstType::Infer(_) => self.solver.fresh(owner.clone()),
+            AstType::Unit(_) => Ty::Unit,
+            AstType::Never(_) => Ty::Never,
+            AstType::Missing(_) => self.error(annotation.span(), "missing type annotation"),
+            AstType::Function(function) => {
+                let parameters = function
+                    .parameters()
+                    .iter()
                     .map(|parameter| {
                         let ty = self.lower_local_annotation(parameter.ty(), owner);
                         if parameter.is_optional() {
@@ -75,13 +101,14 @@ impl Body<'_, '_> {
                 if let Err(message) = compose_typeinfo::semantic::validate_parameters(&parameters) {
                     self.file.error(annotation.span(), message);
                 }
-                let result = match result {
+                let result = match function.result() {
                     Some(result) => self.lower_local_annotation(result, owner),
                     None => self.error(annotation.span(), "missing function result type"),
                 };
                 Ty::function_with_parameters(parameters, result)
             }
-            TypeForm::Named { name, arguments } => {
+            AstType::Named(named) => {
+                let (name, arguments) = (named.ident(), named.args());
                 if name.as_str() == "Self" && arguments.is_none() {
                     return match self.self_type.clone() {
                         Some(ty) => ty.lower(&mut self.solver, owner, &BTreeMap::new()),
@@ -102,9 +129,7 @@ impl Body<'_, '_> {
                 if arguments.is_empty()
                     && let Some(parameter) = self
                         .file
-                        .source
-                        .resolution
-                        .symbol_table()
+                        .symbols()
                         .type_parameter_id(symbol)
                         .filter(|id| self.generics.contains(id))
                 {

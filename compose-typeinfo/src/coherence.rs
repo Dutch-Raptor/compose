@@ -62,6 +62,9 @@ pub fn substitute<V: Clone, E: Clone>(
                     .collect(),
                 Box::new(walk(result, bindings, active)),
             ),
+            TypeExpr::Projection(projection) => TypeExpr::Projection(Box::new(
+                projection.map(|component| walk(component, bindings, active)),
+            )),
             _ => ty.clone(),
         }
     }
@@ -82,6 +85,11 @@ pub fn parameters<V, E>(ty: &TypeExpr<V, E>, visit: &mut impl FnMut(TypeParamete
                 parameters(&arg.ty, visit);
             }
             parameters(result, visit);
+        }
+        TypeExpr::Projection(projection) => {
+            for component in projection.components() {
+                parameters(component, visit);
+            }
         }
         _ => {}
     }

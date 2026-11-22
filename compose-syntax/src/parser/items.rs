@@ -9,9 +9,12 @@ use crate::kind::SyntaxKind;
 use crate::parser::Parser;
 use crate::parser::classes::class_decl;
 use crate::parser::extensions::extension_decl;
-use crate::parser::funcs::{fn_item, interface_decl};
+use crate::parser::funcs::{ImplementedFn, fn_item};
 use crate::parser::implementations::impl_block;
+use crate::parser::interfaces::interface_decl;
 use crate::set::{MODULE_ITEMS, SyntaxSet, syntax_set};
+
+use super::funcs::Receivers;
 
 /// Parses static items until `end_set` without consuming the terminating token.
 ///
@@ -42,7 +45,8 @@ pub(super) fn item(p: &mut Parser) {
         SyntaxKind::ModKW => module_decl(p),
         SyntaxKind::UseKW => use_decl(p),
         SyntaxKind::InterfaceKW => interface_decl(p),
-        SyntaxKind::FnKW => fn_item(p),
+        // A body-less declaration parses so the checker can report it with its signature.
+        SyntaxKind::FnKW => fn_item(p, Receivers::Disallowed, ImplementedFn::Optional),
         SyntaxKind::ClassKW => class_decl(p),
         SyntaxKind::ExtensionKW => extension_decl(p),
         SyntaxKind::ImplKW => impl_block(p),
@@ -197,11 +201,5 @@ mod tests {
             "{:#?}",
             source.root_node()
         );
-
-        let legacy = crate::Source::from_string(
-            "legacy-extension.cmps",
-            "extension VecFallback<T> for Vec<T> { fn fallback(self, value: T) -> T { value } }",
-        );
-        assert!(!legacy.root_node().errors().is_empty());
     }
 }

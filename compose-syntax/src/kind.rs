@@ -129,6 +129,7 @@ pub enum SyntaxKind {
     InferType,
     MissingType,
     FunctionTypeParameter,
+    FunctionTypeParameters,
     WhiteSpace,
     FnKW,
     TypeArgs,
@@ -157,6 +158,14 @@ pub enum SyntaxKind {
     UseTreeLeaf,
     UseTreePath,
     ModuleContents,
+    TypeKW,
+    AssociatedTypeDecl,
+    BoundRequirement,
+    TypeParam,
+    TypeParams,
+    AssociatedType,
+    AssociatedTypeBinding,
+    ProjectionType,
 }
 
 impl SyntaxKind {
@@ -247,6 +256,7 @@ impl SyntaxKind {
             Self::PubKW => "pub",
             Self::RefKW => "ref",
             Self::ReturnKW => "return",
+            Self::TypeKW => "type",
             Self::UseKW => "use",
             Self::WhereKW => "where",
             Self::WhileKW => "while",
@@ -383,6 +393,7 @@ impl SyntaxKind {
             SyntaxKind::InferType => "inferred type",
             SyntaxKind::MissingType => "missing type",
             SyntaxKind::FunctionTypeParameter => "function type parameter",
+            SyntaxKind::FunctionTypeParameters => "function type parameters",
             SyntaxKind::Lambda => "trailing lambda",
             SyntaxKind::Unary => "unary expression",
             SyntaxKind::Underscore => "_",
@@ -421,6 +432,14 @@ impl SyntaxKind {
             SyntaxKind::UseTreeLeaf => "import item",
             SyntaxKind::UseTreePath => "import path",
             SyntaxKind::ModuleContents => "module contents",
+            SyntaxKind::TypeKW => "type",
+            SyntaxKind::AssociatedTypeDecl => "associated type declaration",
+            SyntaxKind::BoundRequirement => "bound requirement",
+            SyntaxKind::TypeParam => "type parameter",
+            SyntaxKind::TypeParams => "type parameters",
+            SyntaxKind::AssociatedType => "associated type",
+            SyntaxKind::AssociatedTypeBinding => "associated type binding",
+            SyntaxKind::ProjectionType => "qualified associated type",
         }
     }
 
@@ -494,6 +513,7 @@ impl SyntaxKind {
                 | Self::InterfaceKW
                 | Self::ModKW
                 | Self::UseKW
+                | Self::TypeKW
         )
     }
 }

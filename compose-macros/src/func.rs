@@ -148,7 +148,7 @@ fn create_type_info(func: &Func) -> Result<TokenStream> {
     let result = ty_tokens(&result, &generics)?;
     Ok(quote! { Some({
         #(#declarations)*
-        ::compose_typeinfo::CallableSignature { type_parameters: vec![#(#binders),*], parameters: vec![#(#parameters),*], result: #result, bounds: vec![] }
+        ::compose_typeinfo::CallableSignature { type_parameters: vec![#(#binders),*], parameters: vec![#(#parameters),*], result: #result, bounds: vec![], bindings: vec![] }
     }) })
 }
 

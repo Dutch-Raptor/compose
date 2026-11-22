@@ -81,7 +81,13 @@ impl<'a> Formatter<'a> {
             ),
             K::ClassLiteral => self.braces(&children, true, false, true),
             K::UseTreeGroup | K::ModuleImport => self.braces(&children, true, false, false),
-            K::Args | K::Params | K::TypeArgs | K::Array | K::Destructuring => {
+            K::Args
+            | K::Params
+            | K::TypeArgs
+            | K::TypeParams
+            | K::FunctionTypeParameters
+            | K::Array
+            | K::Destructuring => {
                 if let Some(open) = children.iter().position(|n| {
                     matches!(
                         n.kind(),
@@ -529,7 +535,10 @@ impl<'a> Formatter<'a> {
         if node.kind() == K::Args && b == K::LeftBrace {
             return true;
         }
-        if matches!(node.kind(), K::TypeArgs | K::Params | K::Args) {
+        if matches!(
+            node.kind(),
+            K::TypeArgs | K::TypeParams | K::FunctionTypeParameters | K::Params | K::Args
+        ) {
             return false;
         }
         if matches!(a, K::Ellipsis)

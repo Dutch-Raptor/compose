@@ -336,6 +336,7 @@ fn keyword(ident: &str) -> Option<SyntaxKind> {
         "match" => SyntaxKind::MatchKW,
         "is" => SyntaxKind::IsKW,
         "fn" => SyntaxKind::FnKW,
+        "type" => SyntaxKind::TypeKW,
         _ => return None,
     })
 }

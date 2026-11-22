@@ -171,6 +171,9 @@ fn emit_parameters(
 fn type_has_parameter(ty: &compose_types::Type) -> bool {
     match ty {
         compose_types::Type::Param(_) => true,
+        compose_types::Type::Projection(projection) => {
+            projection.components().any(type_has_parameter)
+        }
         compose_types::Type::App(_, arguments) => arguments.iter().any(type_has_parameter),
         compose_types::Type::Fn(parameters, result) => {
             parameters

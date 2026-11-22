@@ -111,6 +111,9 @@ impl TypeResolver {
                     .collect(),
                 Box::new(self.normalized(&result)),
             ),
+            Ty::Projection(projection) => Ty::Projection(Box::new(
+                projection.map(|component| self.normalized(component)),
+            )),
             other => other,
         }
     }
@@ -524,6 +527,7 @@ impl TypeResolver {
         match ty {
             Ty::Unknown(_) => true,
             Ty::App(_, args) => args.iter().any(Self::contains_unknown),
+            Ty::Projection(projection) => projection.components().any(Self::contains_unknown),
             Ty::Fn(parameters, result) => {
                 parameters
                     .iter()
@@ -557,6 +561,9 @@ impl TypeResolver {
                     .collect(),
                 self.learn_structure(result, current),
             ),
+            Ty::Projection(projection) => Ty::Projection(Box::new(
+                projection.map(|component| self.learn_structure(component, current)),
+            )),
             _ => ty.clone(),
         }
     }
@@ -581,6 +588,11 @@ impl TypeResolver {
                 }
                 self.depend_on(&result, causes);
             }
+            Ty::Projection(projection) => {
+                for component in projection.components() {
+                    self.depend_on(component, causes);
+                }
+            }
             _ => {}
         }
     }
@@ -590,6 +602,9 @@ impl TypeResolver {
         match self.resolve(ty, &mut Provenance::default()) {
             Ty::Var(id) => *id == variable,
             Ty::App(_, args) => args.iter().any(|t| self.occurs(variable, t)),
+            Ty::Projection(projection) => projection
+                .components()
+                .any(|component| self.occurs(variable, component)),
             Ty::Fn(parameters, result) => {
                 parameters
                     .iter()
@@ -603,6 +618,9 @@ impl TypeResolver {
     /// Projects a solver-owned type into portable output with no live variables.
     pub(super) fn output(&self, ty: &Ty, fallback: Option<DiagnosticId>) -> Type {
         match self.resolve(ty, &mut Provenance::default()) {
+            Ty::Projection(projection) => Type::Projection(Box::new(
+                projection.map(|component| self.output(component, fallback)),
+            )),
             Ty::Int => Type::Int,
             Ty::Bool => Type::Bool,
             Ty::Unit => Type::Unit,
@@ -772,6 +790,11 @@ impl TypeResolver {
                     self.validate(&parameter.ty);
                 }
                 self.validate(result);
+            }
+            Ty::Projection(projection) => {
+                for component in projection.components() {
+                    self.validate(component);
+                }
             }
             _ => {}
         }

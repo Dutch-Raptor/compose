@@ -18,11 +18,10 @@ use crate::symbol::{SymbolKind, SymbolOrigin, SymbolTable, UnresolvedSymbol};
 use compose_library::sink::Sink;
 use compose_library::{GlobalKind, ResolutionEnvironment, World, error};
 use compose_syntax::ast::DestructuringItem;
-use compose_syntax::ast::ty::{Type, TypeForm};
+use compose_syntax::ast::ty::{Type, TypeParam, TypeParams};
 use compose_syntax::ast::{
     Arg, AstNode, ClassDecl, Conditional, Expr, ExtensionDecl, FnItem, ForLoop, Ident, ImplBlock,
-    InterfaceDecl, Lambda, MatchExpression, ModuleContents, ParamKind, Pattern, Statement,
-    WhileLoop,
+    InterfaceDecl, Lambda, MatchExpression, ParamKind, Pattern, Statement, WhileLoop,
 };
 use compose_syntax::{Label, Span};
 use compose_typeinfo::SymbolId;
@@ -38,8 +37,8 @@ use state::{Captures, Modules, Scopes, Symbols};
 pub struct ProgramResolution {
     /// Immutable declaration and import routes.
     index: program::ProgramIndex,
-    /// Symbol identity corresponding to each indexed declaration.
-    symbols: std::collections::BTreeMap<program::DeclarationId, SymbolId>,
+    /// Symbol identity corresponding to each indexed declaration, and back.
+    symbols: program::DeclarationSymbols,
     /// Distinct explicit alias bindings, keyed by their declaration name span.
     alias_symbols: std::collections::BTreeMap<Span, SymbolId>,
     /// Project-graph identity corresponding to each resolver-local module.
@@ -349,38 +348,21 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
     /// Resolves a standalone entrypoint source and returns all partial tables.
     ///
+    /// The entrypoint is resolved as a one-module program rooted at `root`, so the result has
+    /// the same shape as [`Self::resolve_program`]. Module declarations in the entrypoint are
+    /// not loaded; imports can name only the entrypoint's own declarations.
+    ///
     /// # Panics
     ///
     /// Panics if the world's entrypoint is unavailable or its expression table
     /// does not cover the entrypoint syntax.
     #[must_use]
-    pub fn resolve(mut self) -> ResolutionResult {
+    pub fn resolve(self) -> ResolutionResult {
         let source = self
             .world
             .source(self.world.entry_point())
             .expect("entry point must exist");
-        let code = source
-            .root_node()
-            .cast::<ModuleContents<'_>>()
-            .expect("Root node must be a code node");
-
-        self.scopes
-            .enter_frame(ScopeSource::module(self.modules.current()));
-
-        let imports: Vec<_> = code.imports().collect();
-        self.resolve_code(
-            code.functions().collect(),
-            code.classes().collect(),
-            code.interfaces().collect(),
-            code.extensions().collect(),
-            code.implementations().collect(),
-            Vec::new(),
-            &imports,
-        );
-
-        self.scopes.exit_frame();
-
-        self.result()
+        self.resolve_program(&compose_project::ModuleGraph::standalone(source))
     }
 
     /// Consumes traversal state and freezes its partial resolution output.
@@ -461,39 +443,70 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             ));
     }
 
-    fn resolve_type_annotation(&mut self, annotation: Type<'_>) {
-        match annotation.form() {
-            TypeForm::Named { name, arguments } => {
-                let path: Vec<_> = annotation.path().collect();
-                if self.modules.program().is_some() && path.len() > 1 {
+    fn resolve_type_ref(&mut self, ty: Type<'_>) {
+        match ty {
+            Type::Named(named) => {
+                let path: Vec<_> = ty.path().collect();
+                if path.len() > 1 {
                     self.resolve_type_path(&path);
                 } else {
-                    self.resolve_type(name);
+                    self.resolve_type(named.ident());
                 }
-                if let Some(arguments) = arguments {
+                if let Some(arguments) = named.args() {
                     for arg in arguments.items() {
-                        self.resolve_type_annotation(arg);
+                        self.resolve_type_ref(arg);
+                    }
+                    for binding in arguments.bindings() {
+                        self.resolve_type_ref(binding.ty());
                     }
                 }
             }
-            TypeForm::Function { parameters, result } => {
-                for param in parameters.items() {
-                    self.resolve_type_annotation(param);
+            Type::Projection(projection) => {
+                self.resolve_type_ref(projection.target());
+                self.resolve_type_ref(projection.interface());
+            }
+            Type::Function(function) => {
+                for param in function.parameters().iter() {
+                    self.resolve_type_ref(param.ty());
                 }
-                if let Some(result) = result {
-                    self.resolve_type_annotation(result);
+                if let Some(result) = function.result() {
+                    self.resolve_type_ref(result);
                 }
             }
-            TypeForm::Unit | TypeForm::Never | TypeForm::Infer | TypeForm::Missing => {}
+            Type::Unit(_) | Type::Never(_) | Type::Infer(_) | Type::Missing(_) => {}
         }
     }
 
-    fn bind_type_param(&mut self, ty: Type<'_>) {
-        if let TypeForm::Named { name, .. } = ty.form() {
-            let expr_id = self.expr_id(name.span());
-            self.bind_ident_lexical(name, SymbolOrigin::Param(expr_id))
-                .with_type_parameter();
+    /// Binds every parameter of one generic declaration, then resolves their bounds.
+    ///
+    /// Binding comes first so a bound may mention any parameter of the same list,
+    /// such as `<A: Foo<B>, B>`.
+    fn bind_type_params(&mut self, parameters: TypeParams<'_>) {
+        for parameter in parameters.items() {
+            self.bind_type_param(parameter);
         }
+        for bound in parameters.items().flat_map(TypeParam::bounds) {
+            self.resolve_type_ref(bound.ty());
+        }
+    }
+
+    /// Resolves the subject and interfaces of each `where` clause item.
+    ///
+    /// Inline bounds are skipped: [`Self::bind_type_params`] resolves them with their list.
+    fn resolve_where_bounds(&mut self, bounds: Vec<compose_syntax::ast::Bound<'_>>) {
+        for bound in bounds.into_iter().filter(|bound| !bound.is_inline()) {
+            self.resolve_type(bound.subject());
+            for interface in bound.interfaces() {
+                self.resolve_type_ref(interface);
+            }
+        }
+    }
+
+    fn bind_type_param(&mut self, ty: TypeParam<'_>) {
+        let name = ty.name();
+        let expr_id = self.expr_id(name.span());
+        self.bind_ident_lexical(name, SymbolOrigin::Param(expr_id))
+            .with_type_parameter();
     }
 
     /// Resolves names used by `pat`, invoking `bind` for each introduced binding.
@@ -578,9 +591,9 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             }
             Expr::FieldAccess(access) => self.resolve_expression(access.target()),
             Expr::QualifiedType(qualified) => {
-                self.resolve_type_annotation(qualified.target());
+                self.resolve_type_ref(qualified.target());
                 if let Some(interface) = qualified.interface() {
-                    self.resolve_type_annotation(interface);
+                    self.resolve_type_ref(interface);
                 }
             }
             Expr::PathAccess(path) => {
@@ -727,7 +740,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         // Defaults capture the enclosing scope before any callable parameter is bound.
         for param in lambda.params().children() {
             if let Some(annotation) = param.type_annotation() {
-                self.resolve_type_annotation(annotation);
+                self.resolve_type_ref(annotation);
             }
             if let ParamKind::Defaulted(named) = param.kind() {
                 self.resolve_expression(named.expr());
@@ -801,9 +814,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             return;
         };
         let function_expr_id = self.expr_id(name.span());
-        if self.modules.program().is_some()
-            && let Some(symbol) = self.symbols.expression(function_expr_id)
-        {
+        // Module-level functions were predeclared by program linking; nested ones bind here.
+        if let Some(symbol) = self.symbols.expression(function_expr_id) {
             self.symbols
                 .get_mut(symbol)
                 .expect("predeclared function")
@@ -838,9 +850,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     fn declare_named<'b>(&mut self, names: impl IntoIterator<Item = Ident<'b>>, kind: SymbolKind) {
         for name in names {
             let id = self.expr_id(name.span());
-            if self.modules.program().is_some()
-                && let Some(symbol) = self.symbols.expression(id)
-            {
+            // Module-level declarations were predeclared by program linking; nested ones bind here.
+            if let Some(symbol) = self.symbols.expression(id) {
                 self.bind_linked_ident(name, symbol);
                 continue;
             }
@@ -895,24 +906,27 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .symbols
             .expression(self.expr_id(interface.name().span()))
             .expect("declared interface must retain its symbol");
+
         self.symbols
             .get_mut(owner)
             .expect("declared interface")
             .with_type_parameter();
+
         let source = ScopeSource::expr(self.modules.current(), self.expr_id(interface.span()));
         let mut scope = self.new_lexical_guard(source);
-        if let Some(parameters) = interface.type_args() {
-            for parameter in parameters.items() {
-                scope.bind_type_param(parameter);
-            }
+        if let Some(parameters) = interface.type_params() {
+            scope.bind_type_params(parameters);
         }
         scope.captures.push_self_type(owner);
-        for bound in interface.bounds() {
-            scope.resolve_type_annotation(bound.subject());
-            for applied in bound.interfaces() {
-                scope.resolve_type_annotation(applied);
-            }
+        scope.resolve_where_bounds(interface.bounds());
+
+        for assoc in interface.associated_types() {
+            let Some(name) = assoc.try_name() else {
+                continue;
+            };
+            scope.declare_member(name, SymbolKind::AssociatedType, assoc.documentation());
         }
+
         let methods: Vec<_> = interface.methods().collect();
         scope.declare_fn_items(&methods);
         for method in methods {
@@ -924,26 +938,24 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     fn resolve_impl(&mut self, implementation: ImplBlock<'_>) {
         let source = ScopeSource::expr(self.modules.current(), self.expr_id(implementation.span()));
         let mut self_ = self.new_lexical_guard(source);
-        if let Some(parameters) = implementation.type_args() {
-            for parameter in parameters.items() {
-                self_.bind_type_param(parameter);
-            }
+        if let Some(parameters) = implementation.type_params() {
+            self_.bind_type_params(parameters);
         }
         if let Some(interface) = implementation.interface() {
-            self_.resolve_type_annotation(interface);
+            self_.resolve_type_ref(interface);
         }
-        self_.resolve_type_annotation(implementation.target());
-        for bound in implementation.bounds() {
-            self_.resolve_type_annotation(bound.subject());
-            for interface in bound.interfaces() {
-                self_.resolve_type_annotation(interface);
-            }
-        }
+        self_.resolve_type_ref(implementation.target());
+        self_.resolve_where_bounds(implementation.bounds());
         let target = implementation.target().ident();
         let Some(owner) = self_.symbols.expression(self_.expr_id(target.span())) else {
             return;
         };
         self_.captures.push_self_type(owner);
+        // Assignment names select interface members by name during checking, so only
+        // the assigned types resolve here.
+        for assignment in implementation.associated_types() {
+            self_.resolve_type_ref(assignment.ty());
+        }
         let methods: Vec<_> = implementation.methods().collect();
         self_.declare_fn_items(&methods);
         for method in methods {
@@ -955,18 +967,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     fn resolve_extension(&mut self, extension: ExtensionDecl<'_>) {
         let source = ScopeSource::expr(self.modules.current(), self.expr_id(extension.span()));
         let mut scope = self.new_lexical_guard(source);
-        if let Some(parameters) = extension.type_args() {
-            for parameter in parameters.items() {
-                scope.bind_type_param(parameter);
-            }
+        if let Some(parameters) = extension.type_params() {
+            scope.bind_type_params(parameters);
         }
-        scope.resolve_type_annotation(extension.target());
-        for bound in extension.bounds() {
-            scope.resolve_type_annotation(bound.subject());
-            for interface in bound.interfaces() {
-                scope.resolve_type_annotation(interface);
-            }
-        }
+        scope.resolve_type_ref(extension.target());
+        scope.resolve_where_bounds(extension.bounds());
         let target = extension.target().ident();
         let Some(owner) = scope.symbols.expression(scope.expr_id(target.span())) else {
             return;
@@ -983,14 +988,12 @@ impl<'a, 'w> NameResolver<'a, 'w> {
     fn resolve_class(&mut self, class: ClassDecl<'_>) {
         let source = ScopeSource::expr(self.modules.current(), self.expr_id(class.span()));
         let mut self_ = self.new_lexical_guard(source);
-        if let Some(parameters) = class.type_args() {
-            for parameter in parameters.items() {
-                self_.bind_type_param(parameter);
-            }
+        if let Some(parameters) = class.type_params() {
+            self_.bind_type_params(parameters);
         }
         for field in class.fields() {
             self_.declare_member(field.name(), SymbolKind::Field, field.documentation());
-            self_.resolve_type_annotation(field.ty());
+            self_.resolve_type_ref(field.ty());
         }
     }
 
@@ -999,19 +1002,12 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         let source = ScopeSource::expr(self.modules.current(), self.expr_id(item.span()));
         let mut self_ = self.new_lexical_guard(source);
 
-        for ty in item.type_args().items() {
-            self_.bind_type_param(ty);
-        }
+        self_.bind_type_params(item.type_params());
 
-        for bound in item.bounds() {
-            self_.resolve_type_annotation(bound.subject());
-            for interface in bound.interfaces() {
-                self_.resolve_type_annotation(interface);
-            }
-        }
+        self_.resolve_where_bounds(item.bounds());
         for param in item.params().children() {
             if let Some(annotation) = param.type_annotation() {
-                self_.resolve_type_annotation(annotation);
+                self_.resolve_type_ref(annotation);
             }
 
             if let ParamKind::Defaulted(named) = param.kind() {
@@ -1020,7 +1016,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
 
         if let Some(return_type) = item.return_type() {
-            self_.resolve_type_annotation(return_type);
+            self_.resolve_type_ref(return_type);
         }
 
         for param in item.params().children() {
@@ -1064,7 +1060,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 }
 
                 if let Some(ty_annotation) = let_binding.type_annotation() {
-                    self.resolve_type_annotation(ty_annotation);
+                    self.resolve_type_ref(ty_annotation);
                 }
 
                 let bindings = let_binding.pattern().bindings();
@@ -1242,13 +1238,14 @@ mod tests {
     #[test]
     fn typed_lookup_checks_native_binders_and_callable_members() {
         let world = TestWorld::from_body("");
-        let ids = ExprIdTable::new();
+        let mut ids = ExprIdTable::new();
+        ids.visit_node(world.graph.root().source.root_node());
         let mut resolver = NameResolver::new(&ids, &world);
         let builtin = resolver.register_builtin_parameter("T");
         let native = compose_typeinfo::TypeParameterId::fresh();
         resolver.register_native_parameter(native, "U");
         let member = resolver.register_builtin_member("native::method");
-        let resolution = resolver.result();
+        let resolution = resolver.resolve_program(&world.graph);
         assert!(resolution.symbol_table().get(builtin).is_some());
         assert!(resolution.symbol_table().get(native).is_some());
         assert!(
@@ -1264,6 +1261,127 @@ mod tests {
                 .map(|s| s.metadata().symbol_kind),
             Some(SymbolKind::Function),
         );
+    }
+
+    fn assert_resolved(resolution: &ResolutionResult) {
+        assert!(
+            resolution.unresolved_symbols().is_empty(),
+            "{:#?}",
+            resolution.unresolved_symbols()
+        );
+        assert!(
+            resolution.sink().errors().is_empty(),
+            "{:#?}",
+            resolution.sink().errors()
+        );
+    }
+
+    #[test]
+    fn associated_type_declaration_has_a_role_checked_identity() {
+        let resolution = resolve("interface Iterator { type Item; }");
+        assert_resolved(&resolution);
+
+        let table = resolution.symbol_table();
+        let (symbol, _) = table
+            .iter()
+            .find(|(_, symbol)| symbol.name == "Item")
+            .expect("declared associated type");
+        let associated = table.associated_type_id(*symbol).expect("role");
+        assert_eq!(associated.symbol(), *symbol);
+        assert!(table.function_id(*symbol).is_none());
+        assert!(table.type_parameter_id(*symbol).is_none());
+    }
+
+    #[test]
+    fn associated_type_declaration_without_a_name_recovers() {
+        let world = TestWorld::from_body("interface Iterator { type ; }");
+        assert!(!world.syntax_errors().is_empty());
+        let source = world.entrypoint_src();
+        let mut ids = ExprIdTable::new();
+        ids.visit_node(source.root_node());
+
+        let resolution = NameResolver::new(&ids, &world).resolve();
+        assert!(resolution.unresolved_symbols().is_empty());
+    }
+
+    #[test]
+    fn associated_type_assignment_resolves_its_type_in_the_impl_scope() {
+        assert_resolved(&resolve(
+            "
+            class Foo<T> {}
+            interface Iterator { type Item; type Own; }
+            impl<T> Iterator for Foo<T> { type Item = T; type Own = Self; }
+            ",
+        ));
+
+        let resolution = resolve(
+            "
+            class Foo {}
+            interface Iterator { type Item; }
+            impl Iterator for Foo { type Item = Missing; }
+            ",
+        );
+        let names: Vec<_> = resolution
+            .unresolved_symbols()
+            .iter()
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+        assert_eq!(names, ["Missing"]);
+    }
+
+    #[test]
+    fn projection_paths_resolve_their_owner_and_leave_the_member_unbound() {
+        let resolution = resolve(
+            "
+            interface Iterator { type Item; fn next(self) -> Self::Item; }
+            fn first<T: Iterator>(iterator: T) -> T::Item { iterator.next() }
+            ",
+        );
+        assert_resolved(&resolution);
+        // `Self::Item` and `T::Item` use the declaration's name without binding to it.
+        let declaration = resolution
+            .symbol_table()
+            .iter()
+            .find(|(_, symbol)| symbol.name == "Item")
+            .map(|(id, _)| *id)
+            .expect("declared associated type");
+        assert!(
+            resolution
+                .usages()
+                .iter()
+                .all(|usage| usage.symbol_id != declaration)
+        );
+    }
+
+    #[test]
+    fn qualified_projections_and_bindings_resolve_their_nested_types() {
+        assert_resolved(&resolve(
+            "
+            interface Iterator { type Item; }
+            fn first<T: Iterator>(iterator: T) -> <T as Iterator>::Item { iterator }
+            fn erase(iterator: Iterator<Item = Int>) -> Iterator<Item = Int> { iterator }
+            ",
+        ));
+
+        for text in [
+            "interface I { type Item; } fn f(x: <Missing as I>::Item) {}",
+            "interface I { type Item; } fn f<T>(x: <T as Missing>::Item) {}",
+            "interface I { type Item; } fn f(x: I<Item = Missing>) {}",
+        ] {
+            let resolution = resolve(text);
+            let names: Vec<_> = resolution
+                .unresolved_symbols()
+                .iter()
+                .map(|symbol| symbol.name.as_str())
+                .collect();
+            assert_eq!(names, ["Missing"], "{text}");
+        }
+    }
+
+    #[test]
+    fn nested_projection_paths_require_qualification() {
+        let resolution = resolve("interface I { type Item; } fn f<T: I>(x: T::Item::Other) {}");
+        assert_eq!(resolution.sink().errors().len(), 1);
     }
 
     #[test]

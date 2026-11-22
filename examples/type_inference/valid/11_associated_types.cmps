@@ -1,0 +1,9 @@
+class Foo {};
+
+interface Iterator<T: Foo> where T: Bar {
+    type Output;
+}
+
+impl Iterator for Foo {
+    type Output = Foo;
+}

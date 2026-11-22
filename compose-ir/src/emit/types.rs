@@ -16,6 +16,11 @@ pub enum Error {
     MissingParameter(TypeParameterId),
     /// Recovering type information reached the valid-only lowering seam.
     RecoveryType,
+    /// A symbolic associated type projection, which the IR type table cannot represent yet.
+    ///
+    /// Checking normalizes projections with known implementations, so only projections
+    /// from generic binders reach this seam.
+    Projection,
 }
 
 /// Program-scoped owner of IR type interning and nominal identity assignment.
@@ -116,6 +121,7 @@ impl TypeLowerer {
     /// [`Error::RecoveryType`] if invalid-program recovery escaped its seam.
     pub fn lower(&mut self, ty: &compose_types::Type) -> Result<TypeId, Error> {
         match ty {
+            compose_types::Type::Projection(_) => Err(Error::Projection),
             compose_types::Type::Int => Ok(self.table.intern(TypeKind::Int)),
             compose_types::Type::Bool => Ok(self.table.intern(TypeKind::Bool)),
             compose_types::Type::Str => Ok(self.table.intern(TypeKind::String)),
@@ -173,6 +179,7 @@ impl TypeLowerer {
     /// [`Error::RecoveryType`] if a declaration diagnostic escaped validation.
     pub fn lower_declared(&mut self, ty: &compose_types::DeclaredType) -> Result<TypeId, Error> {
         match ty {
+            compose_types::DeclaredType::Projection(_) => Err(Error::Projection),
             compose_types::DeclaredType::Int => Ok(self.table.intern(TypeKind::Int)),
             compose_types::DeclaredType::Bool => Ok(self.table.intern(TypeKind::Bool)),
             compose_types::DeclaredType::Str => Ok(self.table.intern(TypeKind::String)),

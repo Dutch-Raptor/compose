@@ -32,6 +32,11 @@ impl LowerDeclared for DeclaredType {
         substitutions: &BTreeMap<TypeParameterId, Ty>,
     ) -> Ty {
         match self {
+            Self::Projection(projection) => {
+                let projection =
+                    projection.map(|component| component.lower(solver, origin, substitutions));
+                solver.project(projection, origin)
+            }
             Self::Int => Ty::Int,
             Self::Bool => Ty::Bool,
             Self::Unit => Ty::Unit,
@@ -93,6 +98,17 @@ impl InstantiateDeclaration for DeclaredSignature {
             let ty = ty.lower(solver, origin, &substitutions);
             let interface = interface.lower(solver, origin, &substitutions);
             solver.require_bound(ty, interface, *mode, origin.clone());
+        }
+        // A binding constrains the selected implementation's assignment; it never selects
+        // the implementation, so the projection is equated after it is lowered.
+        for binding in &self.bindings {
+            let projected = DeclaredType::Projection(Box::new(binding.projection.clone())).lower(
+                solver,
+                origin,
+                &substitutions,
+            );
+            let expected = binding.ty.lower(solver, origin, &substitutions);
+            solver.equal(&expected, &projected, origin.clone());
         }
         DeclaredType::Fn(self.parameters.clone(), Box::new(self.result.clone())).lower(
             solver,

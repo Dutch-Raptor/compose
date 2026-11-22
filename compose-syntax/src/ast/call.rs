@@ -24,7 +24,7 @@ node! {
 
 impl<'a> Args<'a> {
     pub fn items(self) -> impl DoubleEndedIterator<Item = Arg<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 }
 

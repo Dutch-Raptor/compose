@@ -1,7 +1,7 @@
 //! Function, interface, parameter, and closure views.
 
 use crate::ast::pattern::Pattern;
-use crate::ast::ty::{Type, TypeArgs};
+use crate::ast::ty::{Type, TypeParams};
 use crate::ast::{AstNode, CodeBlock, Expr, Ident, Statement, node};
 use crate::kind::SyntaxKind;
 use crate::{Span, SyntaxNode};
@@ -69,6 +69,7 @@ node! {
 }
 
 impl<'a> FnItem<'a> {
+    
     /// Whether this member requires type-directed interface evidence.
     pub fn is_concrete(self) -> bool {
         self.0
@@ -76,12 +77,9 @@ impl<'a> FnItem<'a> {
             .any(|node| node.kind() == SyntaxKind::ConcreteKW)
     }
 
+    /// Returns inline parameter bounds followed by `where` clause items.
     pub fn bounds(self) -> Vec<crate::ast::Bound<'a>> {
-        self.0
-            .children()
-            .find(|node| node.kind() == SyntaxKind::Bounds)
-            .map(|node| node.children().filter_map(SyntaxNode::cast).collect())
-            .unwrap_or_default()
+        crate::ast::implementation::declared_bounds(self.0)
     }
     pub fn is_public(self) -> bool {
         self.0
@@ -104,7 +102,7 @@ impl<'a> FnItem<'a> {
         self.0.try_cast_first()
     }
 
-    pub fn type_args(self) -> TypeArgs<'a> {
+    pub fn type_params(self) -> TypeParams<'a> {
         self.0.cast_first()
     }
 
@@ -134,7 +132,7 @@ node! {
 
 impl<'a> Params<'a> {
     pub fn children(self) -> impl DoubleEndedIterator<Item = Param<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 }
 
@@ -166,17 +164,6 @@ impl<'a> Param<'a> {
         }
 
         self.0.children().find_map(find_type)
-    }
-
-    pub fn is_ref(self) -> bool {
-        self.0.children().any(|n| n.kind() == SyntaxKind::RefKW)
-    }
-
-    pub fn ref_span(self) -> Option<Span> {
-        self.0
-            .children()
-            .find(|n| n.kind() == SyntaxKind::RefKW)
-            .map(|n| n.span())
     }
 
     pub fn is_mut(self) -> bool {
@@ -252,7 +239,7 @@ mod tests {
     use crate::assert_ast;
     use crate::ast::FuncCall;
     use crate::ast::binary::{BinOp, Binary};
-    use crate::ast::ty::Type;
+    use crate::ast::ty::{Type, TypeParam};
 
     #[test]
     fn trailing_lambda() {
@@ -305,9 +292,9 @@ mod tests {
                 with name: Ident = item.name() => {
                     assert_eq!(name.get(), "add");
                 }
-                item.type_args().items() => [
-                    ty as Type {
-                        with ident: Ident = ty.ident() => {
+                item.type_params().items() => [
+                    ty as TypeParam {
+                        with ident: Ident = ty.name() => {
                             assert_eq!(ident.get(), "T");
                         }
                     }

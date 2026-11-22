@@ -109,6 +109,34 @@ impl FieldId {
     }
 }
 
+/// The identity of an associated type member declared by an interface.
+///
+/// One declaration has one identity across every application of its interface and
+/// every implementation; the interface's arguments and implementing type are not part of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub struct AssociatedTypeId(SymbolId);
+
+impl AssociatedTypeId {
+    /// Retain a symbol identity after establishing that it denotes an associated type.
+    /// Prefer the resolver's checked conversion when a symbol table is available.
+    #[must_use]
+    pub const fn from_symbol(symbol: SymbolId) -> Self {
+        Self(symbol)
+    }
+
+    /// Allocate an identity for a native declaration, disjoint from resolver-local symbols.
+    #[must_use]
+    pub fn fresh() -> Self {
+        Self(SymbolId::fresh())
+    }
+
+    /// The identity used by mixed symbol tables and resolution.
+    #[must_use]
+    pub const fn symbol(self) -> SymbolId {
+        self.0
+    }
+}
+
 /// The identity of a generic type binder, including an interface's `Self` binder.
 ///
 /// Type substitutions accept these identities rather than arbitrary resolved symbols.

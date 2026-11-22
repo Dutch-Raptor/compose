@@ -46,7 +46,7 @@ impl Body<'_, '_> {
             .cloned()
             .unwrap_or_default();
         for capture in captures {
-            let Some(symbol) = self.file.source.resolution.symbol_table().get(capture) else {
+            let Some(symbol) = self.file.symbols().get(capture) else {
                 continue;
             };
             let compose_resolve::symbol::SymbolOrigin::Capture { source, .. } =
@@ -73,9 +73,7 @@ impl Body<'_, '_> {
     ) -> Vec<compose_typeinfo::FunctionParameter<Ty>> {
         let mut parameters = Vec::new();
         for param in lambda.params().children() {
-            let parameter_ty = if param.is_ref() {
-                self.error(param.span(), "reference parameters are not supported")
-            } else if param.name().is_none() {
+            let parameter_ty = if param.name().is_none() {
                 self.error(param.span(), "only simple lambda parameters are supported")
             } else if let Some(annotation) = param.type_annotation() {
                 let (ty, declared) = self.local_annotation(annotation, owner).into_parts();
@@ -233,6 +231,13 @@ impl Body<'_, '_> {
                     *mode
                 },
             );
+        }
+        for binding in &signature.bindings {
+            let projection = binding
+                .projection
+                .map(|component| component.lower(&mut self.solver, origin, &BTreeMap::new()));
+            let ty = binding.ty.lower(&mut self.solver, origin, &BTreeMap::new());
+            self.solver.assume_binding(projection, ty);
         }
     }
 

@@ -176,17 +176,12 @@ impl LocalBindings {
         symbol: SymbolId,
         assignment: Span,
     ) -> Result<(), Box<SourceDiagnostic>> {
-        let captured_symbol = file
-            .source
-            .resolution
-            .symbol_table()
-            .get(symbol)
-            .is_some_and(|symbol| {
-                matches!(
-                    symbol.symbol_origin,
-                    compose_resolve::symbol::SymbolOrigin::Capture { .. }
-                )
-            });
+        let captured_symbol = file.symbols().get(symbol).is_some_and(|symbol| {
+            matches!(
+                symbol.symbol_origin,
+                compose_resolve::symbol::SymbolOrigin::Capture { .. }
+            )
+        });
         let Some(binding) = self.entries.get_mut(&symbol) else {
             return Err(Box::new(if captured_symbol {
                 captured_assignment_diagnostic(assignment)

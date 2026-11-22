@@ -68,6 +68,11 @@ impl SyntaxNode {
         self.children().rev().find_map(Self::cast)
     }
 
+    /// Casts each direct child whose kind is accepted by `T`, in source order.
+    pub fn cast_children<'a, T: AstNode<'a>>(&'a self) -> impl DoubleEndedIterator<Item = T> {
+        self.children().filter_map(Self::cast)
+    }
+
     pub(crate) fn cast_first<'a, T: AstNode<'a> + Default>(&'a self) -> T {
         self.try_cast_first().unwrap_or_default()
     }

@@ -5,6 +5,7 @@ use crate::expr_id::ExprId;
 use crate::module::{Module, ModuleId};
 use crate::scope::{Frames, Scope, ScopeId, ScopeSource};
 use crate::symbol::{Symbol, SymbolKind, SymbolOrigin, SymbolTable, SymbolUsage, UnresolvedSymbol};
+use compose_syntax::Span;
 use compose_typeinfo::SymbolId;
 use compose_utils::id::IdAllocator;
 use ecow::EcoString;
@@ -120,6 +121,8 @@ pub(super) struct Scopes {
     ids: IdAllocator<ScopeId>,
     /// Scope containing library globals and checker-provided builtins.
     global: Scope,
+    /// Source covered by each module-root scope; no expression identifies these regions.
+    module_regions: Vec<(Span, ScopeId)>,
 }
 
 impl Scopes {
@@ -130,12 +133,19 @@ impl Scopes {
             frames: Frames::new(),
             global: Scope::new_lexical(ids.allocate(), ScopeSource::module(global_module), None),
             ids,
+            module_regions: Vec::new(),
         }
     }
 
     /// Enters a root frame with a freshly allocated scope identity.
     pub(super) fn enter_frame(&mut self, source: ScopeSource) {
         self.frames.enter_frame(self.ids.allocate(), source);
+    }
+
+    /// Records that the active module-root scope covers `body`.
+    pub(super) fn cover_module_body(&mut self, body: Span) {
+        let scope = self.current().id();
+        self.module_regions.push((body, scope));
     }
 
     /// Exits the active root frame.
@@ -207,13 +217,13 @@ impl Scopes {
         self.frames.bind_in_lexical(scope, name, symbol);
     }
 
-    /// Transfers active and exited scopes from the consumed traversal.
-    pub(super) fn completed(self) -> Vec<Scope> {
-        self.frames.into_scopes()
+    /// Transfers active and exited scopes, with the module bodies their roots cover.
+    pub(super) fn completed(self) -> (Vec<Scope>, Vec<(Span, ScopeId)>) {
+        (self.frames.into_scopes(), self.module_regions)
     }
 }
 
-/// Owns resolver-local modules and optional linked-program context.
+/// Owns resolver-local modules and linked-program context.
 pub(super) struct Modules {
     /// Resolver-local module metadata, with the global module first.
     entries: Vec<Module>,
@@ -223,7 +233,8 @@ pub(super) struct Modules {
     global: ModuleId,
     /// Module whose syntax the traversal is currently resolving.
     current: ModuleId,
-    /// Linked-program routes and predeclared symbols, when resolving a graph.
+    /// Linked-program routes and predeclared symbols, installed once program preparation
+    /// has allocated declarations and aliases.
     program: Option<ProgramResolution>,
     /// Project module corresponding to `current` in linked mode.
     graph: Option<compose_project::ModuleId>,
@@ -270,7 +281,7 @@ impl Modules {
             .expect("operation requires a current project module")
     }
 
-    /// Returns linked-program context.
+    /// Returns linked-program context, or `None` before it is installed.
     pub(super) const fn program(&self) -> Option<&ProgramResolution> {
         self.program.as_ref()
     }
@@ -330,8 +341,16 @@ impl Modules {
     }
 
     /// Transfers namespace metadata and its matching linked-program routes.
-    pub(super) fn finish(self) -> (Vec<Module>, Option<ProgramResolution>) {
-        (self.entries, self.program)
+    ///
+    /// # Panics
+    ///
+    /// Panics if no linked program was installed.
+    pub(super) fn finish(self) -> (Vec<Module>, ProgramResolution) {
+        (
+            self.entries,
+            self.program
+                .expect("resolution installs a linked program before finishing"),
+        )
     }
 }
 

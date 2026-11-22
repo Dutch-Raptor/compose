@@ -45,6 +45,12 @@ impl compose_typeinfo::SymbolNames for HoverNames<'_> {
                 .map(|symbol| symbol.metadata().name.as_str())
         }
     }
+
+    fn associated_type_name(&self, id: compose_typeinfo::AssociatedTypeId) -> Option<&str> {
+        self.symbols
+            .get(id)
+            .map(|symbol| symbol.metadata().name.as_str())
+    }
 }
 
 /// Fully resolved hover payload before conversion to LSP markup.
@@ -615,7 +621,7 @@ impl Document {
         let Some(program) = self
             .report
             .as_ref()
-            .and_then(|report| report.source().resolution().program().as_ref())
+            .map(|report| report.source().resolution().program())
         else {
             return Ok(vec![]);
         };

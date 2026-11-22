@@ -5,7 +5,7 @@ use super::{
     FinalizedInterfaces, ImplementationId, Origin, Ty, TypeDiagnostic, TypeResolver, Witness,
     WitnessSource, implementation_type,
 };
-use compose_typeinfo::{EvidenceMode, TypeName, TypeParameterId};
+use compose_typeinfo::{AssociatedTypeId, EvidenceMode, TypeName, TypeParameterId};
 use std::collections::{HashMap, HashSet};
 
 /// Requirements declared by one interface and instantiated at each application.
@@ -59,6 +59,8 @@ pub(crate) struct InterfaceEnvironment {
     declarations: HashSet<TypeName>,
     /// Coherent implementations in their checked declaration order.
     implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
+    /// Associated types assigned by each implementation, in that implementation's binders.
+    pub(super) assignments: BTreeMap<(ImplementationId, AssociatedTypeId), crate::DeclaredType>,
 }
 
 /// Assumptions and deferred proof requests accumulated while checking one body.
@@ -78,12 +80,14 @@ impl InterfaceEnvironment {
     pub(crate) const fn new(
         declarations: HashSet<TypeName>,
         implementations: Vec<compose_typeinfo::InterfaceImplementation<crate::DeclaredType>>,
+        assignments: BTreeMap<(ImplementationId, AssociatedTypeId), crate::DeclaredType>,
         requirements: HashMap<TypeName, InterfaceRequirement>,
     ) -> Self {
         Self {
             requirements,
             declarations,
             implementations,
+            assignments,
         }
     }
 }
@@ -128,6 +132,14 @@ impl TypeResolver {
             interface,
             mode,
         });
+    }
+
+    /// Reports whether a declared bound already supplies `target: interface`.
+    pub(super) fn assumes(&self, target: &Ty, interface: &Ty) -> bool {
+        self.evidence.assumptions.iter().any(|bound| {
+            self.normalized(&bound.target) == *target
+                && self.normalized(&bound.interface) == *interface
+        })
     }
 
     /// Defers a proof obligation until inference has resolved its participating types.

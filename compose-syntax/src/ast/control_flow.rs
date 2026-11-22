@@ -23,7 +23,7 @@ impl<'a> Conditional<'a> {
 
     /// the else if branches
     pub fn cond_alternates(self) -> impl DoubleEndedIterator<Item = ConditionalAlternate<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     /// the else node if any

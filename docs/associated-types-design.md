@@ -1,9 +1,9 @@
 # Associated types design
 
-Status: ready for final shared-understanding confirmation; implementation pending.
+Status: delivery stages 1 and 2 are implemented in the checker; later stages are pending.
 This document records the agreed language model and proposed compiler integration.
-ADRs 0029 through 0032 record the consequential decisions. The syntax described here
-is planned, rather than currently supported.
+ADRs 0029 through 0032 record the consequential decisions. "Existing implementation"
+describes which parts of the syntax are currently supported.
 
 ## Accepted scope
 
@@ -214,17 +214,32 @@ promise that a preceding mapper's effects are omitted.
   the canonical language-core `PartialEq<Rhs>` implementation.
 - Checked `for` loops currently require `Vec<T>`. The native runtime `Iterator` wrapper
   is not a checked Compose iterator interface.
-- Type annotations have explicit CST forms, but the shared semantic type representation
-  has no associated projection. Interface and implementation bodies currently accept
-  methods, with no associated type declarations or assignments.
+- Associated type declarations, assignments, projections, and bindings parse, resolve,
+  and check. Every interface implementation assigns each declared member exactly once;
+  unknown, repeated, missing, and cyclic assignments are diagnosed, and implementation
+  headers cannot contain projections.
+- `T::Item`, `Self::Item`, and `<T as I>::Item` lower to projections identified by target,
+  applied interface, and member. Shorthand selects through the declaration's bounds and
+  requires qualification when several bounded interfaces declare the member. A projection
+  normalizes through its selected implementation, stays symbolic for a bounded generic
+  parameter, and waits while inference determines its target; a projected result never
+  selects an implementation. Implementation methods are compared with interface
+  contracts after normalization.
+- Function and method bounds accept bindings such as `C: Container<Item = Int>`. Bodies
+  assume the equality and callers must satisfy it. Bindings on interface values and in
+  implementation, interface, or extension bounds are reported as unsupported.
+- HIR lowering rejects the symbolic projections that remain in generic declarations;
+  carrying them through HIR/MIR belongs to stage 3.
 - Enums and a checked `Option<T>` iteration protocol are not established by the current
   implementation and are prerequisites of the accepted iterator contract.
-- Source extension declarations, including blanket extensions over bounded generic
-  targets, are approved designs but are not implemented by the current item parser.
+- Source extension declarations and implicit defining-scope lookup are implemented, including
+  blanket extensions over bounded generic targets. Qualified extension access and explicit
+  `use extension` activation remain pending.
 
 ## Final review
 
 The interview's language-policy decisions are settled. This consolidated model and
 the proposed compiler integration and delivery stages await final confirmation of
 shared understanding before implementation. The general enum/`Option` design and
-generic extension syntax remain explicit prerequisite work for their delivery stages.
+the remaining extension activation syntax remain explicit prerequisite work for their delivery
+stages.

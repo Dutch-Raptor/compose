@@ -37,8 +37,6 @@ impl Fixture {
             .source()
             .resolution()
             .program()
-            .as_ref()
-            .expect("program fixture was linked")
     }
 
     fn symbol_at_marker(

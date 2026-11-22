@@ -15,7 +15,7 @@ impl<'a> MatchExpression<'a> {
     }
 
     pub fn match_arms(self) -> impl DoubleEndedIterator<Item = MatchArm<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 }
 

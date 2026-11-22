@@ -9,7 +9,8 @@
 use super::{DeclaredType, LibraryDeclarations};
 use compose_syntax::{Span, SyntaxNode};
 use compose_typeinfo::{
-    FunctionId, ImplementationId, InterfaceImplementation, TypeName, TypeParameterId,
+    AssociatedTypeId, FunctionId, ImplementationId, InterfaceImplementation, TypeName,
+    TypeParameterId,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -36,6 +37,24 @@ struct Implementations {
     sources: BTreeMap<Span, ImplementationId>,
     /// `members` contains source overrides selected after establishing an implementation witness.
     members: BTreeMap<(ImplementationId, String), FunctionId>,
+    /// `assignments` contains each implementation's associated types, in its own binders.
+    assignments: Assignments,
+}
+
+/// Associated type assignments keyed by implementation and member declaration.
+pub(crate) type Assignments = BTreeMap<(ImplementationId, AssociatedTypeId), DeclaredType>;
+
+/// Interface queries shared by declaration collection and body checking.
+///
+/// Annotation lowering runs in both phases; it needs interface identities to validate
+/// qualified projections and implementation assignments to select shorthand members.
+pub(crate) trait InterfaceView {
+    /// Reports whether an identity denotes an interface.
+    fn is_interface(&self, name: &TypeName) -> bool;
+    /// Returns coherent templates in stable implementation identity order.
+    fn implementation_templates(&self) -> &[InterfaceImplementation<DeclaredType>];
+    /// Returns associated assignments recorded for registered implementations.
+    fn assignments(&self) -> &Assignments;
 }
 
 /// `InterfaceCollector` registers interface contracts and their implementation indexes.
@@ -88,6 +107,7 @@ impl InterfaceCollector {
                 entries: library.implementations.clone(),
                 sources: BTreeMap::new(),
                 members: BTreeMap::new(),
+                assignments: BTreeMap::new(),
             },
             prototypes: BTreeMap::new(),
         }
@@ -235,6 +255,25 @@ impl InterfaceCollector {
         }
     }
 
+    /// `assign` records or replaces the type a registered implementation assigns to a member.
+    ///
+    /// Replacement lets validation substitute recovery for a cyclic assignment.
+    ///
+    /// # Panics
+    /// Panics if the implementation is unregistered.
+    pub(super) fn assign(
+        &mut self,
+        id: ImplementationId,
+        member: AssociatedTypeId,
+        ty: DeclaredType,
+    ) {
+        assert!(
+            id.index() < self.implementations.entries.len(),
+            "implementation must be registered"
+        );
+        self.implementations.assignments.insert((id, member), ty);
+    }
+
     /// `finish` completes collection and transfers contracts and identity indexes together.
     ///
     /// Recovery types retained during collection remain available after completion.
@@ -247,6 +286,7 @@ impl InterfaceCollector {
         let environment = Arc::new(crate::solver::InterfaceEnvironment::new(
             self.declarations.keys().cloned().collect(),
             self.implementations.entries.clone(),
+            self.implementations.assignments.clone(),
             requirements,
         ));
         let layouts = self
@@ -343,6 +383,34 @@ impl InterfaceDeclarations {
         &self,
     ) -> &BTreeMap<(ImplementationId, String), FunctionId> {
         &self.implementations.members
+    }
+}
+
+impl InterfaceView for InterfaceCollector {
+    fn is_interface(&self, name: &TypeName) -> bool {
+        self.contains(name)
+    }
+
+    fn implementation_templates(&self) -> &[InterfaceImplementation<DeclaredType>] {
+        &self.implementations.entries
+    }
+
+    fn assignments(&self) -> &Assignments {
+        &self.implementations.assignments
+    }
+}
+
+impl InterfaceView for InterfaceDeclarations {
+    fn is_interface(&self, name: &TypeName) -> bool {
+        self.contains(name)
+    }
+
+    fn implementation_templates(&self) -> &[InterfaceImplementation<DeclaredType>] {
+        &self.implementations.entries
+    }
+
+    fn assignments(&self) -> &Assignments {
+        &self.implementations.assignments
     }
 }
 

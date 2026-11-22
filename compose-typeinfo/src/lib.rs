@@ -9,8 +9,9 @@ pub mod registry;
 /// Phase-independent type expressions and declaration schemas.
 pub mod semantic;
 pub use ids::{
-    EvidenceParameterSlot, FieldId, FieldSlot, FunctionId, FunctionParameterSlot, ImplementationId,
-    InterfaceMethodSlot, SymbolId, TypeArgumentSlot, TypeParameterId, TypeParameterSlot,
+    AssociatedTypeId, EvidenceParameterSlot, FieldId, FieldSlot, FunctionId, FunctionParameterSlot,
+    ImplementationId, InterfaceMethodSlot, SymbolId, TypeArgumentSlot, TypeParameterId,
+    TypeParameterSlot,
 };
 pub use intern::{InterfaceName, Name, TypeName};
 pub use registry::{

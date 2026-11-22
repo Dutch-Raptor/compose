@@ -1,6 +1,5 @@
 //! Leaf literals, identifiers, arrays, and block-expression views.
 
-use crate::SyntaxNode;
 use crate::ast::macros::node;
 use crate::ast::{Expr, FnItem, Statement};
 use ecow::EcoString;
@@ -63,30 +62,30 @@ node! {
 
 impl<'a> CodeBlock<'a> {
     pub fn imports(self) -> impl DoubleEndedIterator<Item = crate::ast::UseDecl<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
     pub fn items(self) -> impl DoubleEndedIterator<Item = FnItem<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn statements(self) -> impl DoubleEndedIterator<Item = Statement<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn classes(self) -> impl DoubleEndedIterator<Item = crate::ast::ClassDecl<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn interfaces(self) -> impl DoubleEndedIterator<Item = crate::ast::InterfaceDecl<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn implementations(self) -> impl DoubleEndedIterator<Item = crate::ast::ImplBlock<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 
     pub fn extensions(self) -> impl DoubleEndedIterator<Item = crate::ast::ExtensionDecl<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 }
 
@@ -145,7 +144,7 @@ node! {
 
 impl<'a> Array<'a> {
     pub fn elements(self) -> impl DoubleEndedIterator<Item = Expr<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 }
 

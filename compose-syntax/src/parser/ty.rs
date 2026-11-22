@@ -22,6 +22,7 @@ pub fn parse_type(p: &mut Parser) {
             parse_fn_type(p);
         }
         SyntaxKind::Ident => parse_named_type(p),
+        SyntaxKind::Lt => parse_projection_type(p),
         _ => {
             p.expect(SyntaxKind::Ident);
             if !p.current().is_terminator() {
@@ -71,14 +72,14 @@ fn parse_fn_type(p: &mut Parser) {
         }
     }
     p.expect_closing_delimiter(parameters, SyntaxKind::RightParen);
-    p.wrap(parameters, SyntaxKind::TypeArgs);
+    p.wrap(parameters, SyntaxKind::FunctionTypeParameters);
     if p.expect(SyntaxKind::ThinArrow) {
         parse_type(p);
     }
     p.wrap(m, SyntaxKind::FunctionType);
 }
 
-fn parse_named_type(p: &mut Parser<'_>) {
+pub fn parse_named_type(p: &mut Parser<'_>) {
     let m = p.marker();
     p.assert(SyntaxKind::Ident);
     while p.eat_if(SyntaxKind::ColonColon) {
@@ -94,15 +95,46 @@ fn parse_named_type(p: &mut Parser<'_>) {
     p.wrap(m, SyntaxKind::NamedType);
 }
 
-/// Parses comma-separated type arguments enclosed by angle brackets.
+/// Parses the `<Target as Interface>` qualifier of an expression or type path.
+pub fn parse_type_qualifier(p: &mut Parser) {
+    let m = p.marker();
+    p.assert(SyntaxKind::Lt);
+    parse_type(p);
+    p.expect(SyntaxKind::AsKW);
+    parse_type(p);
+    p.expect(SyntaxKind::Gt);
+    p.wrap(m, SyntaxKind::QualifiedType);
+}
+
+/// Parses an explicitly qualified projection such as `<T as Iterator>::Item`.
+fn parse_projection_type(p: &mut Parser) {
+    let m = p.marker();
+    parse_type_qualifier(p);
+    if p.expect(SyntaxKind::ColonColon) {
+        p.expect(SyntaxKind::Ident);
+    }
+    p.wrap(m, SyntaxKind::ProjectionType);
+}
+
+/// Parses comma-separated type arguments and associated type bindings enclosed by
+/// angle brackets. Positional arguments must precede bindings.
 pub fn parse_type_args(p: &mut Parser) {
     trace_fn!("parse_type_args");
     let m = p.marker();
 
     p.expect(SyntaxKind::Lt);
 
+    let mut seen_binding = false;
     while !p.current().is_terminator() {
-        parse_type(p);
+        if p.at(SyntaxKind::Ident) && p.peek_at(SyntaxKind::Eq) {
+            associated_type_binding(p);
+            seen_binding = true;
+        } else {
+            if seen_binding {
+                p.insert_error_here("type arguments must precede associated type bindings");
+            }
+            parse_type(p);
+        }
 
         if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
             p.insert_error_before("expected a comma between the type arguments")
@@ -115,6 +147,67 @@ pub fn parse_type_args(p: &mut Parser) {
     p.wrap(m, SyntaxKind::TypeArgs);
 }
 
+/// Parses one `Member = Type` binding; the caller establishes the `Ident` `=` lookahead.
+fn associated_type_binding(p: &mut Parser) {
+    let m = p.marker();
+    p.assert(SyntaxKind::Ident);
+    p.assert(SyntaxKind::Eq);
+    parse_type(p);
+    p.wrap(m, SyntaxKind::AssociatedTypeBinding);
+}
+
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum Bounds {
+    Required,
+    Optional,
+}
+
+impl Bounds {
+    fn is_required(self) -> bool {
+        self == Bounds::Required
+    }
+}
+
+// parses `<T>`, `<T: Bound + Bound2>` into `SyntaxKind::TypeParams`
+pub fn parse_type_params(p: &mut Parser, bounds: Bounds) {
+    trace_fn!("parse_type_params");
+    let m = p.marker();
+
+    p.expect(SyntaxKind::Lt);
+
+    while !p.current().is_terminator() {
+        type_param(p, bounds);
+
+        if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
+            p.insert_error_before("expected a comma between the type arguments")
+                .with_code(&E0009_ARGS_MISSING_COMMAS)
+                .with_label_message("help: insert a comma here");
+        }
+    }
+    p.expect_closing_delimiter(m, SyntaxKind::Gt);
+
+    p.wrap(m, SyntaxKind::TypeParams);
+}
+
+fn type_param(p: &mut Parser<'_>, bounds: Bounds) {
+    let m = p.marker();
+    // `expect` never consumes on failure, so skip the offending token; otherwise the caller's
+    // loop would see the same token forever and emit an error per iteration.
+    if !p.expect(SyntaxKind::Ident) && !p.current().is_terminator() {
+        p.eat();
+    }
+
+    if !p.at(SyntaxKind::Colon) && bounds.is_required() {
+        p.insert_error_here("expected a type bound");
+    }
+
+    if p.at(SyntaxKind::Colon) {
+        bound_requirements(p);
+    }
+
+    p.wrap(m, SyntaxKind::TypeParam);
+}
+
 /// Parses an optional `where` clause and its per-interface evidence modes.
 pub fn where_bounds(p: &mut Parser) {
     if !p.at(SyntaxKind::WhereKW) {
@@ -123,21 +216,27 @@ pub fn where_bounds(p: &mut Parser) {
     let start = p.marker();
     p.eat();
     while !p.at(SyntaxKind::LeftBrace) && !p.current().is_terminator() {
-        let bound = p.marker();
-        parse_type(p);
-        p.expect(SyntaxKind::Colon);
-        p.eat_if(SyntaxKind::ConcreteKW);
-        parse_type(p);
-        while p.eat_if(SyntaxKind::Plus) {
-            p.eat_if(SyntaxKind::ConcreteKW);
-            parse_type(p);
-        }
-        p.wrap(bound, SyntaxKind::Bound);
+        type_param(p, Bounds::Required);
         if !p.eat_if(SyntaxKind::Comma) {
             break;
         }
     }
     p.wrap(start, SyntaxKind::Bounds);
+}
+
+fn bound_requirements(p: &mut Parser<'_>) {
+    p.expect(SyntaxKind::Colon);
+    bound_requirement(p);
+    while p.eat_if(SyntaxKind::Plus) {
+        bound_requirement(p);
+    }
+}
+
+fn bound_requirement(p: &mut Parser) {
+    let m = p.marker();
+    p.eat_if(SyntaxKind::ConcreteKW);
+    parse_type(p);
+    p.wrap(m, SyntaxKind::BoundRequirement);
 }
 
 #[cfg(test)]
@@ -189,5 +288,58 @@ mod tests {
         collect_type_kinds(&missing, &mut kinds);
         assert_eq!(kinds, [SyntaxKind::MissingType]);
         assert!(!missing.errors().is_empty());
+    }
+
+    #[test]
+    fn parses_qualified_projection() {
+        crate::assert_parse_tree!("let item: <T as Iterator<U>>::Item = value",
+            LetBinding [
+                LetKW
+                Ident("item")
+                Colon
+                ProjectionType [
+                    QualifiedType [
+                        Lt
+                        NamedType(Ident "T")
+                        AsKW
+                        NamedType [
+                            Ident("Iterator")
+                            TypeArgs [ Lt NamedType(Ident "U") Gt ]
+                        ]
+                        Gt
+                    ]
+                    ColonColon
+                    Ident("Item")
+                ]
+                Eq
+                Ident("value")
+            ]
+        )
+    }
+
+    #[test]
+    fn parses_associated_type_bindings_after_arguments() {
+        let syntax = crate::test_utils::test_parse("let x: Add<Rhs, Output = Result> = value;");
+        assert!(syntax.errors().is_empty(), "{:#?}", syntax.errors());
+
+        let binding = syntax
+            .children()
+            .find_map(crate::SyntaxNode::cast::<crate::ast::LetBinding>)
+            .expect("binding");
+        let arguments = binding
+            .type_annotation()
+            .and_then(crate::ast::ty::Type::args)
+            .expect("arguments");
+        assert_eq!(arguments.items().count(), 1);
+        let bindings: Vec<_> = arguments.bindings().collect();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].name().get(), "Output");
+        assert_eq!(bindings[0].ty().ident().get(), "Result");
+    }
+
+    #[test]
+    fn rejects_type_arguments_after_associated_type_bindings() {
+        let syntax = crate::test_utils::test_parse("let x: Add<Output = Result, Rhs> = value;");
+        assert!(!syntax.errors().is_empty());
     }
 }

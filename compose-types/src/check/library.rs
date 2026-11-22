@@ -38,6 +38,14 @@ fn import_library_signature(signature: &compose_typeinfo::CallableSignature) -> 
                 )
             })
             .collect(),
+        bindings: signature
+            .bindings
+            .iter()
+            .map(|binding| compose_typeinfo::semantic::AssociatedBinding {
+                projection: binding.projection.map(import_library_type),
+                ty: import_library_type(&binding.ty),
+            })
+            .collect(),
     }
 }
 

@@ -4,7 +4,7 @@ use crate::kind::SyntaxKind;
 use crate::parser::Parser;
 use crate::parser::expressions::block;
 use crate::parser::statements::code;
-use crate::parser::ty::{parse_type, parse_type_args};
+use crate::parser::ty::{Bounds, parse_type, parse_type_params};
 use crate::parser::{expressions, pattern};
 use crate::scanner::Delimiter;
 use crate::set;
@@ -13,37 +13,51 @@ use compose_error_codes::E0009_ARGS_MISSING_COMMAS;
 use compose_utils::trace_fn;
 use std::collections::HashSet;
 
-pub fn fn_item(p: &mut Parser) {
-    fn_item_with_receiver(p, false);
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Receivers {
+    Allowed,
+    Disallowed,
 }
 
-pub fn fn_item_in_impl(p: &mut Parser) {
-    fn_item_with_receiver(p, true);
-}
-
-pub fn interface_decl(p: &mut Parser) {
-    let start = p.before_doc_comments();
-    p.eat_if(SyntaxKind::PubKW);
-    p.expect(SyntaxKind::InterfaceKW);
-    p.expect(SyntaxKind::Ident);
-    if p.at(SyntaxKind::Lt) {
-        parse_type_args(p);
+impl Receivers {
+    pub fn allows_receiver(self) -> bool {
+        self == Receivers::Allowed
     }
-    crate::parser::ty::where_bounds(p);
-    let body = p.marker();
-    p.expect(SyntaxKind::LeftBrace);
-    while !p.current().is_terminator() {
-        if p.at(SyntaxKind::FnKW) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
-            fn_item_in_impl(p);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TypeAnnotations {
+    Required,
+    Optional,
+}
+
+impl TypeAnnotations {
+    fn require_type_annotations(self) -> bool {
+        self == TypeAnnotations::Required
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ImplementedFn {
+    Required,
+    Optional,
+}
+
+impl ImplementedFn {
+    fn implementation_required(self) -> bool {
+        self == ImplementedFn::Required
+    }
+
+    pub fn from_is_interface(is_interface: bool) -> Self {
+        if is_interface {
+            ImplementedFn::Optional
         } else {
-            p.unexpected("expected an interface method", None);
+            ImplementedFn::Required
         }
     }
-    p.expect_closing_delimiter(body, SyntaxKind::RightBrace);
-    p.wrap(start, SyntaxKind::InterfaceDecl);
 }
 
-fn fn_item_with_receiver(p: &mut Parser, allow_receiver: bool) {
+pub fn fn_item(p: &mut Parser, receivers: Receivers, implementation: ImplementedFn) {
     trace_fn!("fn_item");
     let m = p.before_doc_comments();
 
@@ -54,7 +68,7 @@ fn fn_item_with_receiver(p: &mut Parser, allow_receiver: bool) {
     p.expect(SyntaxKind::Ident);
 
     if p.at(SyntaxKind::Lt) {
-        parse_type_args(p);
+        parse_type_params(p, Bounds::Optional);
     }
 
     let params_start_m = p.marker();
@@ -64,8 +78,27 @@ fn fn_item_with_receiver(p: &mut Parser, allow_receiver: bool) {
     }
 
     let mut seen = HashSet::new();
+
+    if receivers.allows_receiver() && p.current_ident() == Some("self") {
+        let self_m = p.marker();
+        p.expect(SyntaxKind::Ident);
+        p.wrap(self_m, SyntaxKind::Param);
+        if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
+            p.insert_error_before("expected a comma between the function arguments")
+                .with_code(&E0009_ARGS_MISSING_COMMAS)
+                .with_label_message("help: insert a comma here");
+        }
+    }
+
     while !p.current().is_terminator() {
-        param(p, &mut seen, false, allow_receiver);
+        let before = p.current_end();
+        param(p, &mut seen, TypeAnnotations::Required);
+        // `param` leaves a token that cannot start a pattern, such as `?`, in place.
+        // Consuming it as an error guarantees that each iteration advances.
+        if p.current_end() == before {
+            p.unexpected("expected a function parameter", None);
+            continue;
+        }
 
         if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
             p.insert_error_before("expected a comma between the function arguments")
@@ -83,6 +116,15 @@ fn fn_item_with_receiver(p: &mut Parser, allow_receiver: bool) {
     }
 
     crate::parser::ty::where_bounds(p);
+
+    if implementation.implementation_required() && !p.at(SyntaxKind::LeftBrace) {
+        p.insert_error_here("expected a fn implementation block");
+    }
+
+    if !implementation.implementation_required() && !p.at_set(syntax_set!(LeftBrace, Semicolon)) {
+        p.insert_error_here("expected a `;` or an implementation block");
+    }
+
     if !p.eat_if(SyntaxKind::Semicolon) {
         block(p);
     }
@@ -150,7 +192,7 @@ pub(crate) fn lambda(p: &mut Parser) {
 
     let param_marker = p.marker();
     while !p.at_set(syntax_set!(Arrow, End)) {
-        param(p, &mut seen, true, false);
+        param(p, &mut seen, TypeAnnotations::Optional);
 
         if !p.at(SyntaxKind::Arrow) && !p.eat_if(SyntaxKind::Comma) {
             p.insert_error_before("expected a comma between the function parameters")
@@ -225,13 +267,11 @@ fn arg(p: &mut Parser) {
 fn param<'s>(
     p: &mut Parser<'s>,
     seen: &mut HashSet<&'s str>,
-    optional_type_annotations: bool,
-    allow_receiver: bool,
+    type_annotation_ctx: TypeAnnotations,
 ) {
     trace_fn!("parse_param");
     let m = p.marker();
 
-    p.eat_if(SyntaxKind::RefKW);
     p.eat_if(SyntaxKind::MutKW);
 
     // Keep the ellipsis outside the pattern/default wrapper.
@@ -240,15 +280,12 @@ fn param<'s>(
 
     pattern::pattern(p, false, false, seen);
 
-    let at_type_annot = p.at(SyntaxKind::Colon);
-    let is_receiver = allow_receiver && p[pat_m].text() == "self";
-    if !at_type_annot && !optional_type_annotations && !is_receiver {
-        p.insert_error_here("type annotations are required here");
+    if type_annotation_ctx.require_type_annotations() && !p.at(SyntaxKind::Colon) {
+        p.insert_error_here("type annotations are required here")
+            .with_hint("insert one by adding `: <Ty>`");
     }
 
-    if at_type_annot {
-        p.assert(SyntaxKind::Colon);
-
+    if p.eat_if(SyntaxKind::Colon) {
         parse_type(p);
     }
 
@@ -430,36 +467,40 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_params_ref_mut_combinations() {
-        assert_parse_tree!(
-            "{ ref a => }",
-            Lambda [
+    fn receiver_is_separated_from_following_parameters() {
+        assert_parse_tree!("impl Foo { fn f(self, x: Int) {} }",
+            ImplBlock [
+                ImplKW
+                NamedType(Ident "Foo")
                 LeftBrace
-                Params [
-                    Param [ RefKW Ident("a") ]
+                FnItem [
+                    FnKW
+                    Ident("f")
+                    Params [
+                        LeftParen
+                        Param(Ident "self")
+                        Comma
+                        Param [ ... ]
+                        RightParen
+                    ]
+                    ...
                 ]
-                Arrow
-                ...
+                RightBrace
             ]
         );
 
+        let missing_comma = test_parse("impl Foo { fn f(self x: Int) {} }");
+        assert_eq!(missing_comma.errors().len(), 1, "{:#?}", missing_comma.errors());
+    }
+
+    #[test]
+    fn test_parse_mut_param() {
         assert_parse_tree!(
             "{ mut a => }",
             Lambda [
                 LeftBrace
                 Params [
                     Param [ MutKW Ident("a") ]
-                ]
-                ...
-            ]
-        );
-
-        assert_parse_tree!(
-            "{ ref mut a => }",
-            Lambda [
-                LeftBrace
-                Params [
-                    Param [ RefKW MutKW Ident("a") ]
                 ]
                 ...
             ]
@@ -565,18 +606,11 @@ mod tests {
 
     #[test]
     fn test_parse_fn_item() {
-        assert_parse_tree!("fn add<Foo<T>>(a: T, b: T) -> T { a + b }",
+        assert_parse_tree!("fn add<T>(a: T, b: T) -> T { a + b }",
             FnItem [
                 FnKW
                 Ident("add")
-                TypeArgs [
-                    Lt
-                    NamedType [
-                        Ident("Foo")
-                        TypeArgs [ Lt NamedType(Ident "T") Gt ]
-                    ]
-                    Gt
-                ]
+                TypeParams [ Lt TypeParam(Ident "T") Gt ]
                 Params [
                     LeftParen
                     Param [ Ident("a") Colon NamedType(Ident "T") ]

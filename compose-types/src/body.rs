@@ -82,7 +82,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 let captures = captures
                     .iter()
                     .filter_map(|binding| {
-                        let symbol = self.file.source.resolution.symbol_table().get(*binding)?;
+                        let symbol = self.file.symbols().get(*binding)?;
                         let compose_resolve::symbol::SymbolOrigin::Capture { source, .. } =
                             symbol.symbol_origin
                         else {
@@ -108,9 +108,13 @@ impl<'a, 'b> Body<'a, 'b> {
             .import_error(cause, self.file.origin(span, OriginKind::Definition))
     }
 
-    /// `settle_obligations` resolves accesses enabled by committed body inference.
+    /// `settle_obligations` resolves projections and accesses enabled by committed body
+    /// inference. A settled access can determine a projection's target, so projections
+    /// are retried after member settlement.
     fn settle_obligations(&mut self) {
+        self.solver.settle_projections();
         self.members.settle(&mut self.solver, self.file);
+        self.solver.settle_projections();
     }
 }
 

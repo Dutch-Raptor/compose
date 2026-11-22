@@ -2,7 +2,7 @@
 
 use crate::SyntaxNode;
 use crate::ast::macros::node;
-use crate::ast::ty::{Type, TypeArgs};
+use crate::ast::ty::{Type, TypeParams};
 use crate::ast::{Expr, Ident};
 use crate::kind::SyntaxKind;
 
@@ -11,6 +11,10 @@ node! {
 }
 
 impl<'a> ClassDecl<'a> {
+    pub fn documentation(self) -> Option<ecow::EcoString> {
+        crate::ast::documentation(self.0)
+    }
+    
     pub fn is_public(self) -> bool {
         self.0
             .children()
@@ -24,12 +28,12 @@ impl<'a> ClassDecl<'a> {
         self.0.try_cast_first()
     }
 
-    pub fn type_args(self) -> Option<TypeArgs<'a>> {
+    pub fn type_params(self) -> Option<TypeParams<'a>> {
         self.0.children().find_map(SyntaxNode::cast)
     }
 
     pub fn fields(self) -> impl DoubleEndedIterator<Item = ClassField<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 }
 
@@ -67,7 +71,7 @@ impl<'a> ClassLiteral<'a> {
     }
 
     pub fn fields(self) -> impl DoubleEndedIterator<Item = ClassLiteralField<'a>> {
-        self.0.children().filter_map(SyntaxNode::cast)
+        self.0.cast_children()
     }
 }
 
@@ -101,7 +105,7 @@ mod tests {
         );
         let class = source.module().classes().next().unwrap();
         assert_eq!(class.name().as_str(), "Pair");
-        assert_eq!(class.type_args().unwrap().items().count(), 1);
+        assert_eq!(class.type_params().unwrap().items().count(), 1);
         let fields: Vec<_> = class.fields().collect();
         assert_eq!(fields.len(), 2);
         assert!(fields[0].is_public());

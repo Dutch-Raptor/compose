@@ -117,6 +117,14 @@ impl Scope {
     pub const fn source(&self) -> &ScopeSource {
         &self.source
     }
+
+    /// Returns the module whose source contains this scope.
+    #[must_use]
+    pub const fn module(&self) -> ModuleId {
+        match self.source {
+            ScopeSource::ModuleRoot { module } | ScopeSource::Expr { module, .. } => module,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
