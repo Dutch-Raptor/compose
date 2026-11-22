@@ -735,6 +735,30 @@ mod tests {
     }
 
     #[test]
+    fn every_list_terminates_on_a_token_that_starts_no_element() {
+        let inputs = [
+            "class A { ? }",
+            "A { ? }",
+            "[?]",
+            "fn f(?) {}",
+            "f(?)",
+            "{ ? => a }",
+            "impl A { ? }",
+            "interface I { ? }",
+            "use a::{?};",
+            "match (x) { ? }",
+            "let { ? } = a;",
+            "let x: fn(?) -> A = a;",
+            "let x: A<?> = a;",
+            "fn f<?>() {}",
+            "fn f() where ? {}",
+        ];
+        for input in inputs {
+            crate::test_utils::assert_recovers(input);
+        }
+    }
+
+    #[test]
     fn errors_at_one_position_merge_into_the_first() {
         let mut p = Parser::new("a", 0, test_file_id());
         p.insert_error_here("first");

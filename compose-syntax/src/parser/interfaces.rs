@@ -1,13 +1,14 @@
 use crate::{
     SyntaxKind,
     parser::{
-        Parser,
+        Parser, Repeat,
         funcs::fn_item,
         ty::{Bounds, parse_type_params},
     },
 };
 
 use super::funcs::ImplementedFn;
+use crate::set::TERMINATOR;
 
 pub fn interface_decl(p: &mut Parser) {
     let start = p.before_doc_comments();
@@ -24,7 +25,8 @@ pub fn interface_decl(p: &mut Parser) {
 
     let body = p.marker();
     p.expect(SyntaxKind::LeftBrace);
-    while !p.current().is_terminator() {
+    let mut members = Repeat::new(TERMINATOR, "an interface member");
+    while members.next(p) {
         if p.at(SyntaxKind::TypeKW) {
             associated_type_decl(p);
             if !p.eat_if(SyntaxKind::Semicolon) && !p.current().is_terminator() {

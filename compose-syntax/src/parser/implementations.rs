@@ -1,9 +1,10 @@
 //! Inherent and interface implementation-block grammar.
 
 use crate::kind::SyntaxKind;
-use crate::parser::Parser;
 use crate::parser::funcs::{ImplementedFn, Receivers, fn_item};
 use crate::parser::ty::{Bounds, parse_named_type, parse_type, parse_type_params, where_bounds};
+use crate::parser::{Parser, Repeat};
+use crate::set::TERMINATOR;
 
 /// Parses an inherent or interface implementation and its methods.
 pub fn impl_block(p: &mut Parser) {
@@ -28,7 +29,8 @@ pub fn impl_block(p: &mut Parser) {
     } else {
         "expected a function"
     };
-    while !p.current().is_terminator() {
+    let mut members = Repeat::new(TERMINATOR, "an implementation member");
+    while members.next(p) {
         if p.at(SyntaxKind::FnKW) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
             fn_item(p, Receivers::Allowed, ImplementedFn::Required);
             continue;
@@ -67,7 +69,8 @@ pub(super) fn method_block(p: &mut Parser, implementation: ImplementedFn, expect
     if !p.expect(SyntaxKind::LeftBrace) {
         return;
     }
-    while !p.current().is_terminator() {
+    let mut methods = Repeat::new(TERMINATOR, "a method");
+    while methods.next(p) {
         if p.at(SyntaxKind::FnKW) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
             fn_item(p, Receivers::Allowed, implementation);
             continue;

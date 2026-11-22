@@ -7,7 +7,7 @@ use crate::parser::control_flow::{conditional, for_loop, while_loop};
 use crate::parser::funcs::lambda;
 use crate::parser::pattern::{match_expr, pattern};
 use crate::parser::{ExprContext, funcs, statements};
-use crate::parser::{Marker, Parser};
+use crate::parser::{Marker, Parser, Repeat};
 use crate::precedence::{Precedence, PrecedenceTrait};
 use crate::scanner::Delimiter;
 use crate::set::{SyntaxSet, UNARY_OP, syntax_set};
@@ -350,7 +350,8 @@ fn import(p: &mut Parser) {
     if p.at(SyntaxKind::LeftBrace) {
         let items_marker = p.marker();
         p.assert(SyntaxKind::LeftBrace);
-        while !p.current().is_terminator() {
+        let mut items = Repeat::new(set::TERMINATOR, "an import item");
+        while items.next(p) {
             import_item(p);
 
             if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
@@ -382,7 +383,8 @@ fn array(p: &mut Parser) {
 
     p.assert(SyntaxKind::LeftBracket);
 
-    while !p.current().is_terminator() {
+    let mut elements = Repeat::new(set::TERMINATOR, "an array element");
+    while elements.next(p) {
         if !p.at_set(set::EXPR) {
             p.unexpected("expected an expression in array list", None);
             continue;

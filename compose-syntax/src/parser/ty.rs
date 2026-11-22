@@ -1,7 +1,8 @@
 //! Type annotations, generic arguments, and where-bound grammar.
 
 use crate::SyntaxKind;
-use crate::parser::Parser;
+use crate::parser::{Parser, Repeat};
+use crate::set::TERMINATOR;
 use compose_error_codes::E0009_ARGS_MISSING_COMMAS;
 use compose_utils::trace_fn;
 
@@ -38,9 +39,7 @@ fn parse_type_with_parens(p: &mut Parser<'_>) {
     p.assert(SyntaxKind::LeftParen);
     if !p.at(SyntaxKind::RightParen) {
         p.insert_error_before("only the unit type () is supported in parentheses");
-        while !p.current().is_terminator() {
-            p.eat();
-        }
+        p.recover_until(TERMINATOR);
     }
     p.expect_closing_delimiter(m, SyntaxKind::RightParen);
     p.wrap(m, SyntaxKind::UnitType);
@@ -52,7 +51,8 @@ fn parse_fn_type(p: &mut Parser) {
 
     let parameters = p.marker();
     p.expect(SyntaxKind::LeftParen);
-    while !p.current().is_terminator() {
+    let mut parameter_types = Repeat::new(TERMINATOR, "a parameter type");
+    while parameter_types.next(p) {
         let parameter = p.marker();
         p.eat_if(SyntaxKind::MutKW);
         p.eat_if(SyntaxKind::Ellipsis);
@@ -125,7 +125,8 @@ pub fn parse_type_args(p: &mut Parser) {
     p.expect(SyntaxKind::Lt);
 
     let mut seen_binding = false;
-    while !p.current().is_terminator() {
+    let mut arguments = Repeat::new(TERMINATOR, "a type argument");
+    while arguments.next(p) {
         if p.at(SyntaxKind::Ident) && p.peek_at(SyntaxKind::Eq) {
             associated_type_binding(p);
             seen_binding = true;
@@ -175,7 +176,8 @@ pub fn parse_type_params(p: &mut Parser, bounds: Bounds) {
 
     p.expect(SyntaxKind::Lt);
 
-    while !p.current().is_terminator() {
+    let mut params = Repeat::new(TERMINATOR, "a type parameter");
+    while params.next(p) {
         type_param(p, bounds);
 
         if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
@@ -215,7 +217,8 @@ pub fn where_bounds(p: &mut Parser) {
     }
     let start = p.marker();
     p.eat();
-    while !p.at(SyntaxKind::LeftBrace) && !p.current().is_terminator() {
+    let mut bounds = Repeat::new(TERMINATOR.add(SyntaxKind::LeftBrace), "a where bound");
+    while bounds.next(p) {
         type_param(p, Bounds::Required);
         if !p.eat_if(SyntaxKind::Comma) {
             break;

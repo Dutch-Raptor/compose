@@ -6,11 +6,11 @@
 
 use crate::fix::FixBuilder;
 use crate::kind::SyntaxKind;
-use crate::parser::Parser;
 use crate::parser::expressions::{code_expr_prec, code_expression};
 use crate::parser::items;
 use crate::parser::ty::parse_type;
 use crate::parser::{ExprContext, pattern};
+use crate::parser::{Parser, Repeat};
 use crate::precedence::Precedence;
 use crate::set::{ASSIGN_OP, MODULE_ITEMS, SyntaxSet, syntax_set};
 use crate::{SyntaxNode, set};
@@ -162,13 +162,13 @@ pub fn let_binding(p: &mut Parser) {
 /// terminating statements must end with `;`; a missing terminator produces an
 /// insertion fix while retaining the following source for recovery.
 pub fn code(p: &mut Parser, end_set: SyntaxSet) {
-    let mut pos = p.current_end();
-    while !p.end() && !p.at_set(end_set) {
+    let mut statements = Repeat::new(end_set, "a statement");
+    while statements.next(p) {
         if p.eat_if(SyntaxKind::Semicolon) {
             continue;
         }
 
-        trace_fn!("code", "loop pos= {}", pos);
+        trace_fn!("code", "loop at {:?}", p.current());
         if p.at_set(MODULE_ITEMS) {
             items::item(p);
             continue;
@@ -201,11 +201,6 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
                 )
                 .with_label_message("help: insert a semicolon here");
         }
-
-        if pos == p.current_end() && !p.end() {
-            p.unexpected("Expected a statement", None);
-        }
-        pos = p.current_end();
     }
 }
 

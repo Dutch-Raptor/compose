@@ -1,9 +1,10 @@
 //! Class declarations, fields, and class-literal expressions.
 
 use crate::kind::SyntaxKind;
-use crate::parser::Parser;
 use crate::parser::expressions::code_expression;
 use crate::parser::ty::{Bounds, parse_type, parse_type_params};
+use crate::parser::{Parser, Repeat};
+use crate::set::TERMINATOR;
 
 /// Parses a class declaration and its ordered field definitions.
 pub fn class_decl(p: &mut Parser) {
@@ -22,7 +23,8 @@ pub fn class_decl(p: &mut Parser) {
         return;
     }
 
-    while !p.current().is_terminator() {
+    let mut fields = Repeat::new(TERMINATOR, "a class field");
+    while fields.next(p) {
         class_field(p);
         if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
             p.insert_error_before("expected a comma between class fields")
@@ -49,7 +51,8 @@ pub fn class_literal(p: &mut Parser) {
     let body = p.marker();
     p.assert(SyntaxKind::LeftBrace);
 
-    while !p.current().is_terminator() {
+    let mut fields = Repeat::new(TERMINATOR, "a class literal field");
+    while fields.next(p) {
         let field = p.marker();
         if !p.at(SyntaxKind::Ident) {
             p.unexpected("expected a class literal field name", None);

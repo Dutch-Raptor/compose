@@ -90,13 +90,11 @@ pub fn fn_item(p: &mut Parser, receivers: Receivers, implementation: Implemented
         }
     }
 
-    while !p.current().is_terminator() {
-        let before = p.current_end();
-        let _ = param(p, &mut seen, TypeAnnotations::Required);
-        // `param` leaves a token that cannot start a pattern, such as `?`, in place.
-        // Consuming it as an error guarantees that each iteration advances.
-        if p.current_end() == before {
-            p.unexpected("expected a function parameter", None);
+    let mut params = Repeat::new(set::TERMINATOR, "a function parameter");
+    while params.next(p) {
+        // `param` leaves a token that cannot start a pattern, such as `?`, in place;
+        // the loop consumes it.
+        if !param(p, &mut seen, TypeAnnotations::Required).progressed() {
             continue;
         }
 
@@ -143,7 +141,8 @@ pub fn args(p: &mut Parser) {
     let m = p.marker();
 
     if p.eat_if(SyntaxKind::LeftParen) {
-        while !p.current().is_terminator() {
+        let mut args = Repeat::new(set::TERMINATOR, "an argument");
+        while args.next(p) {
             arg(p);
 
             if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
@@ -182,9 +181,7 @@ pub(crate) fn lambda(p: &mut Parser) {
             "explicit lambda capture lists are no longer supported; captures are implicit",
         );
         p.assert(SyntaxKind::Pipe);
-        while !p.at_set(syntax_set!(Pipe, End)) {
-            p.eat();
-        }
+        p.recover_until(syntax_set!(Pipe));
         p.expect(SyntaxKind::Pipe);
     }
 

@@ -6,13 +6,13 @@
 //! `statements`.
 
 use crate::kind::SyntaxKind;
-use crate::parser::Parser;
 use crate::parser::classes::class_decl;
 use crate::parser::extensions::extension_decl;
 use crate::parser::funcs::{ImplementedFn, fn_item};
 use crate::parser::implementations::impl_block;
 use crate::parser::interfaces::interface_decl;
-use crate::set::{MODULE_ITEMS, SyntaxSet, syntax_set};
+use crate::parser::{Parser, Repeat};
+use crate::set::{MODULE_ITEMS, SyntaxSet, TERMINATOR, syntax_set};
 
 use super::funcs::Receivers;
 
@@ -21,7 +21,8 @@ use super::funcs::Receivers;
 /// Empty semicolons are accepted between items. Any other non-item token is
 /// retained as an error node so callers can continue using the lossless tree.
 pub(super) fn module_contents(p: &mut Parser, end_set: SyntaxSet) {
-    while !p.end() && !p.at_set(end_set) {
+    let mut items = Repeat::new(end_set, "an item");
+    while items.next(p) {
         if p.eat_if(SyntaxKind::Semicolon) {
             continue;
         }
@@ -141,26 +142,25 @@ fn use_tree(p: &mut Parser, depth: usize) {
 /// Skips a malformed import while leaving separators and delimiters to their
 /// owning parser. Item starters protect declarations after an unfinished group.
 fn recover_import(p: &mut Parser<'_>) {
-    while !import_group_end(p) && !p.at(SyntaxKind::Comma) {
-        p.eat();
-    }
+    p.recover_until(IMPORT_GROUP_END.add(SyntaxKind::Comma));
 }
+
+/// Tokens that belong to an import's caller rather than to the import.
+const IMPORT_GROUP_END: SyntaxSet = TERMINATOR.union(syntax_set![
+    FnKW,
+    ClassKW,
+    ExtensionKW,
+    ImplKW,
+    InterfaceKW,
+    ModKW,
+    UseKW,
+    PubKW,
+    LetKW,
+]);
 
 /// Returns whether the current token belongs to the import's caller.
 fn import_group_end(p: &Parser<'_>) -> bool {
-    p.current().is_terminator()
-        || matches!(
-            p.current(),
-            SyntaxKind::FnKW
-                | SyntaxKind::ClassKW
-                | SyntaxKind::ExtensionKW
-                | SyntaxKind::ImplKW
-                | SyntaxKind::InterfaceKW
-                | SyntaxKind::ModKW
-                | SyntaxKind::UseKW
-                | SyntaxKind::PubKW
-                | SyntaxKind::LetKW
-        )
+    p.at_set(IMPORT_GROUP_END)
 }
 
 /// Parses a grouped import at the supplied tree depth, including its braces.
@@ -168,13 +168,14 @@ fn use_tree_group(p: &mut Parser<'_>, depth: usize) {
     let m = p.marker();
     p.assert(SyntaxKind::LeftBrace);
 
-    while !import_group_end(p) {
-        let start = p.current_end();
-
+    let mut trees = Repeat::new(IMPORT_GROUP_END, "an explicit import path");
+    while trees.next(p) {
+        let tree = p.start();
         use_tree(p, depth);
 
-        if p.current_end() == start && !import_group_end(p) && !p.at(SyntaxKind::Comma) {
-            p.unexpected("expected an explicit import path", None);
+        // A token that starts no import path is left for the loop to consume.
+        if !p.finish(tree).progressed() && !p.at(SyntaxKind::Comma) {
+            continue;
         }
 
         if !import_group_end(p) && !p.eat_if(SyntaxKind::Comma) {
