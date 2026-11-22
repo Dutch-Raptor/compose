@@ -170,6 +170,13 @@ pub struct Parser<'s> {
     /// for malformed or incomplete input. Nesting is expressed using
     /// `SyntaxNode::Inner`, which groups a contiguous sequence of child nodes.
     pub(crate) nodes: Vec<SyntaxNode>,
+
+    /// Number of nodes created so far, including nodes later wrapped or replaced.
+    ///
+    /// Debug builds check it against [`Parser::node_budget`] so that a rule which repeats
+    /// without consuming input fails inside the test that triggered it instead of
+    /// exhausting memory.
+    nodes_created: usize,
 }
 
 // Error related methods
@@ -203,7 +210,7 @@ impl<'s> Parser<'s> {
         let error = SyntaxNode::error(SyntaxError::new(message.into(), span), text);
 
         trace_log!("inserting error: {:?}", error);
-        self.nodes.push(error);
+        self.push_node(error);
 
         self.last_err().unwrap()
     }
@@ -218,7 +225,7 @@ impl<'s> Parser<'s> {
             self.token.node.text(),
         );
         trace_log!("inserting error: {:?}", error);
-        self.nodes.push(error);
+        self.push_node(error);
 
         self.last_err().unwrap()
     }
@@ -240,7 +247,7 @@ impl<'s> Parser<'s> {
             text,
             span
         );
-        self.nodes.push(error);
+        self.push_node(error);
 
         self.last_err().unwrap()
     }
@@ -387,13 +394,16 @@ impl<'s> Parser<'s> {
         let mut nodes = vec![];
         let token = Self::lex(&mut lexer, &mut nodes);
 
-        Self {
+        let mut parser = Self {
             text,
             lexer,
             token,
             balanced: true,
             nodes,
-        }
+            nodes_created: 0,
+        };
+        parser.count_nodes(parser.token.n_trivia + 1);
+        parser
     }
 
     pub fn scanner(&self) -> Scanner<'s> {
@@ -514,6 +524,7 @@ impl<'s> Parser<'s> {
     pub(crate) fn eat(&mut self) {
         self.nodes.push(std::mem::take(&mut self.token.node));
         self.token = Self::lex(&mut self.lexer, &mut self.nodes);
+        self.count_nodes(self.token.n_trivia + 1);
     }
 
     pub(crate) fn eat_if(&mut self, kind: SyntaxKind) -> bool {
@@ -540,6 +551,32 @@ impl<'s> Parser<'s> {
 
         let children = self.nodes.drain(from..to).collect();
         self.nodes.insert(from, SyntaxNode::inner(kind, children));
+        self.count_nodes(1);
+    }
+
+    /// Appends a node created by the parser rather than lexed from the source.
+    fn push_node(&mut self, node: SyntaxNode) {
+        self.nodes.push(node);
+        self.count_nodes(1);
+    }
+
+    /// Records newly created nodes and, in debug builds, enforces the node budget.
+    fn count_nodes(&mut self, count: usize) {
+        self.nodes_created += count;
+        debug_assert!(
+            self.nodes_created <= self.node_budget(),
+            "parser created {} nodes for {} bytes; a rule repeats without consuming input",
+            self.nodes_created,
+            self.text.len(),
+        );
+    }
+
+    /// Returns the most nodes that parsing this parser's input may create.
+    ///
+    /// The budget grows linearly with the input, so it only fails when node creation
+    /// is unbounded relative to the source.
+    fn node_budget(&self) -> usize {
+        NODE_BUDGET_PER_BYTE * self.text.len() + NODE_BUDGET_BASE
     }
 
     fn lex(lexer: &mut Lexer, nodes: &mut Vec<SyntaxNode>) -> Token {
@@ -565,6 +602,12 @@ impl<'s> Parser<'s> {
         }
     }
 }
+
+/// Nodes the parser may create per byte of input before the node budget fails.
+const NODE_BUDGET_PER_BYTE: usize = 16;
+
+/// Nodes the parser may create regardless of input length.
+const NODE_BUDGET_BASE: usize = 256;
 
 // Represents a node's position in the parser.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
