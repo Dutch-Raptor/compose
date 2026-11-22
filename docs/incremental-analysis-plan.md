@@ -1,0 +1,300 @@
+# Incremental analysis plan
+
+This plan makes the syntax tree and the analysis built on it incremental: an edit
+reparses only the affected region, keeps the identity of everything it did not touch,
+and rechecks only the items whose inputs changed. It also moves context-dependent
+syntax checks out of the parser so the parser can accept every well-formed shape.
+Each milestone must compile independently and end with correctness, documentation,
+and legibility passes. Behavior-preserving refactors land in separate commits from
+behavioral changes.
+
+## Core principles
+
+- Validity is the absence of error diagnostics from every phase. `CheckedProgram`
+  stays the only gate to lowering; no single phase is the validator.
+- A syntax subtree is a function of its own text and the entry mode it was parsed
+  under. Facts that depend on ancestors are computed outside the tree.
+- Broken input (a required piece is missing or skipped) becomes an error node and
+  an `Unknown` downstream. Well-formed input that is invalid in context parses to
+  its ordinary node kind and is reported by validation without tainting analysis.
+- Identity, location, and order are separate. A `NodeId` identifies a node, the
+  tree supplies location, and source order comes from the tree, never from
+  comparing ids.
+- Dirtiness is derived. The edit is the only explicit mark; everything after it is
+  content hashes and recorded reads. There are no mutable dirty flags.
+- Incremental results equal from-scratch results. Every incremental path is tested
+  differentially against a fresh run.
+- Edge cases amend these principles. They must not introduce alternate paths.
+
+## Facts this plan relies on
+
+- The LSP applies each change to the document text, builds a new `Source` with
+  `Source::new`, and runs the whole-program check
+  (`compose-lsp/src/analysis.rs`, `compose-lsp/src/lib.rs`). Nothing is reused.
+- `compose-project` already tracks coarse revisions: `SourceStore` has a
+  monotonic `SourceRevision`, each `ModuleNode` records the revision it was loaded
+  at, and `ModuleGraph::is_affected_by(path)` reports whether a path (including a
+  missing alternative) can change a graph.
+- `resolve_program` links names across files first (`ProgramIndex::link`, with an
+  import frontier), then allocates a `SymbolId` for every declaration in index
+  order, allocates alias symbols keyed by `Span`, and only then resolves each
+  module's contents. `LinkedModule::bindings` is a module's complete name set.
+- `TypeResolver` is body-local. Bodies share only an immutable
+  `Arc<InterfaceEnvironment>` of interface contracts and implementation templates,
+  and a test asserts that new solvers share no inference or evidence state.
+- Body checking still writes into file-wide state: member and operator selections
+  (`ExpressionState`, twelve call sites) and diagnostics (a file-wide
+  `IdStore<DiagnosticId, _>` allocated in encounter order). `Unknown` causes are
+  those `DiagnosticId`s.
+- Two process-global allocators sit under semantic identity: `SymbolId::fresh()`
+  for native declarations and `TypeIdentity::fresh()` for nominal names.
+- `body_is_malformed` skips resolution and checking of a whole body when it
+  contains any error node.
+- `BTreeMap<ExprId, _>` iteration currently follows source order only because
+  `ExprIdTable` allocates in preorder.
+
+## Milestone 0: parser termination guarantee
+
+The parser returns on every input, and this follows from its types and one loop
+primitive rather than from each loop being written carefully. The termination
+guarantee and its alternatives are recorded in ADR 0033.
+
+- Rules that loops call return `Parsed`, a `#[must_use]` outcome: `Complete` and
+  `Recovered` consumed input (without and with an inserted error), `Absent`
+  consumed and reported nothing, and `Missing` consumed nothing but reported a
+  zero-width error because the current token belongs to an enclosing rule.
+- `p.start()` returns a non-`Copy` `Start`; `wrap(&start, kind)` borrows it and may
+  run repeatedly; `p.finish(start)` consumes it and derives the outcome from
+  whether the position advanced and whether the parser's error sequence number
+  moved. Every error insertion bumps that number.
+- One loop primitive drives every repeating rule. It takes its stop set
+  explicitly and measures each element's progress itself, so a rule's report never
+  decides termination; in debug builds it asserts that the report matches. On
+  `Complete` or `Recovered` it handles the separator and continues; on `Absent` it
+  stops at a stop token and otherwise reports one "expected" error and consumes the
+  token; on `Missing` it stops.
+- An error at the position of the previous error merges into it instead of adding a
+  node. `insert_error_here` produces a zero-width error with no copied text, and
+  `wrap` keeps a just-inserted error inside the node being wrapped.
+- In debug builds the parser asserts a node budget proportional to the input
+  length, so a runaway loop panics inside the test that triggered it.
+
+Commits: the node budget; failing tests for the three loops that can stall today
+(lambda parameters, match arms, destructuring); the outcome, sequence number,
+merge, zero-width error, and `wrap` fix; the loop primitive fixing the three loops;
+then a behavior-preserving migration of every remaining loop and ad hoc guard.
+
+Gate: the three stall inputs parse with one error each; no grammar rule contains a
+hand-written token loop; the node budget holds on every existing test.
+
+## Milestone 1: baseline and harness
+
+Make the working tree build and record the passing test count. Add a harness that
+runs invariants over a corpus: no panic (any panic, including a failed
+precondition assertion, is a parser bug), losslessness (concatenated leaf text equals the source), and locality (top-level
+items unchanged by a break elsewhere). The corpus is the broken-program probes,
+every file in `examples/`, and token-level mutations of them (delete, insert, or
+swap a token, delete a line, truncate). Known violations are listed explicitly so
+later milestones remove entries rather than add them.
+
+Gate: the harness runs under `cargo test`, and the baseline numbers (test count,
+known violations, error count per probe) are recorded in the repository.
+
+## Milestone 2: text-faithful error nodes
+
+`insert_error_here` copies the current token's text without consuming it, and
+`insert_error_at` copies the opener's text into the unclosed-delimiter error, so
+the tree no longer reads back as the source. Zero-width diagnostics carry no text;
+skipped tokens appear exactly once. Content hashing and reparse both need this.
+
+Gate: losslessness holds on the whole corpus with an empty known-violations list.
+
+## Milestone 3: recovery foundation
+
+- A recovery set carried by the parser and scoped with a drop guard, so rules
+  stop at tokens an enclosing rule can use and only list loops skip tokens.
+  Statement keywords (`let`, `fn`, `pub`) and `;` are anchors at the root.
+- Similar-token repair in the loop primitive (`;` or `.` for `,`).
+- Cascade suppression: no "expected a semicolon" after a
+  statement that already contains an error, and the missing-`;` rule that only
+  claims a missing semicolon when the next token starts a statement on a new line
+  or is `}`.
+
+The first design question is how a rule knows that a token belongs to an
+enclosing rule: the recovery-scope guard here, then delimited groups from a
+token-tree lexer later, replacing the explicit stop sets of Milestone 0.
+
+Trial parsing a missing separator needs rewinding, which the parser no longer has.
+Either reintroduce a checkpoint that also discards errors, or accept the simpler
+report-and-stop form. Rewinding revisits positions legitimately, so it also needs
+its own progress measure, such as a step counter.
+
+Gate: each probe reports one error, the following `let` or `fn` parses as its own
+item, and the locality metric improves on the Milestone 1 baseline.
+
+## Milestone 4: total typed layer
+
+Add `Expr::Error` and `Pattern::Error`. Defaults stop being `Unit`. Accessors find
+children by slot relative to their delimiter or operator rather than `cast_first`
+and `cast_last`, which currently alias siblings (`Binary::rhs`, `Unary::expr`,
+`IndexAccess::index`). `LetBinding::initial_value` distinguishes absent from
+erroneous. Syntax errors are registered with file-wide diagnostic ids so
+`Expr::Error` maps to `Unknown` with that cause. `Recovered` and `Missing` gain a
+proof value that only error insertion can construct, carried by `Expr::Error`.
+
+Replace whole-body skipping with localized recovery: independent statements in a
+body that contains an error are still resolved and checked, and the broken part
+contributes `Unknown`. This is the largest behavioral change before Milestone 9.
+
+Gate: a broken expression yields its syntax error only, with no follow-on type
+error; `1 +` is no longer analysed as `1 + 1`; independent statements around an
+error keep their types.
+
+## Milestone 5: liberal shapes and validation
+
+- One diagnostic collection per snapshot joins tree errors, validation
+  diagnostics, and semantic diagnostics. `is_valid()` is the absence of errors, and
+  the CLI and LSP both read from it.
+- A validation walk over the tree, with parent context, reports well-formed but
+  invalid shapes. It never mutates the tree, and its diagnostics do not taint
+  analysis. Rules needing scope or semantics live in resolve or types instead.
+- Shapes to accept, in order: `pub` on a block-local item (the language rules make
+  it an error; a search found no existing diagnostic for it, so confirm where it
+  is enforced today), a receiver on a free function, then the placement of
+  assignment, `break`, `continue`, and `return`. Statements at module level wait
+  until resolve and types define a reading for them.
+- The formatter keeps declining files with tree errors only, so liberally parsed
+  code still formats. Decide whether `tree-sitter-compose` widens too.
+
+Gate: for each shape, it parses to the ordinary node kind, produces exactly one
+validation diagnostic, leaves `body_is_malformed` false, is analysed under its
+obvious reading, and formats.
+
+## Milestone 6: stable node identity
+
+Every node gets a `NodeId` from a document-owned allocator when it is created, and
+reused nodes keep theirs. Ids are never reused. Steps, each independently
+buildable:
+
+1. Add `NodeId` beside `Span` in `SyntaxNode`; the parser takes the allocator.
+   `convert_to_error` keeps the replaced node's id and the detached placeholder
+   gets a reserved id.
+2. Add a cached content hash per inner node that ignores ids, and make structural
+   equality ignore ids. The `assert_parse_tree!` tests move to it.
+3. Add `Source` APIs that resolve a node or (id, relative range) to a byte range,
+   and migrate every `.range()` consumer to them: `compose-syntax` (25 sites),
+   `compose-types` (15), `compose-lsp` (11), `compose-format` (6), `compose-library`
+   (6), `compose-ir` (2), `compose-cli` (1). `Fix` and `PatchEngine` anchor to
+   (id, relative range) and become absolute only when applied.
+4. Replace `Span`-keyed maps with `NodeId`: `ProgramIndex::imports`,
+   `alias_symbols`, `ImportBinding::span` and `target_binding`, and the maps in
+   `compose-types`, `compose-library`, and `compose-ir`. `ExprIdTable` becomes a
+   dense projection of `NodeId`s.
+5. Remove stored absolute ranges from nodes. Replace every ordering that relied on
+   `Span` or `ExprId` comparison with explicit source order, including diagnostic
+   sorting and the `BTreeMap<ExprId, _>` iteration noted above.
+
+Gate: existing tests pass at every step; parsing the same text twice gives equal
+trees under structural equality and distinct ids; no consumer reads a byte range
+off a node.
+
+## Milestone 7: incremental reparse
+
+`Source::edit(range, text)` applies an edit and returns a change record: the
+reparsed byte range, the ids it replaced, and the nearest surviving ancestor.
+Full-text updates derive one minimal edit from the common prefix and suffix.
+Reparse boundaries start with function bodies and blocks; anything else falls back
+to a full parse, which assigns fresh ids. Unchanged siblings keep their ids and
+cached hashes.
+
+Gate: a differential test applies random edit sequences to the corpus and requires
+the incremental tree to equal a fresh parse structurally, while ids of untouched
+siblings are unchanged. An edit that reproduces the previous content reports no
+changed hash.
+
+## Milestone 8: item-pure analysis
+
+Behavior-preserving refactors so that an item's result depends only on its own
+input and recorded reads:
+
+1. Item-scoped diagnostics: each body or declaration owns its diagnostic ids, and
+   `Unknown` causes referring to declaration diagnostics use stable ids. Evaluate
+   the scoped-id helpers in `compose-utils` for this.
+2. Member and operator selections are returned in the body's result instead of
+   written into shared maps.
+3. `SymbolId` derives from the declaring node's `NodeId` instead of encounter
+   order in `resolver/state.rs` and `declare_program_symbols`.
+4. Source type identities derive from the declaration instead of
+   `TypeIdentity::fresh()`. Confirm native `SymbolId::fresh()` and library
+   identities stay deterministic.
+5. Separate cross-file linking and symbol declaration from per-body resolution, so
+   a body resolves against its module's linked bindings and returns its own
+   result.
+6. Item header and body hashes: the header covers signature, generics, and bounds,
+   and the body covers the block.
+
+Gate: whole-program output (diagnostics and inferred types) for `examples/` and
+`examples/type_inference/` is identical before and after each step.
+
+## Milestone 9: recorded reads and verification
+
+Each cached result carries the inputs it read, as keyed hashes:
+
+- `SourceFile` (revision from `SourceStore`) and `ModuleGraph` (`is_affected_by`).
+- `ItemHeader(id)` and `ItemBody(id)`.
+- `ModuleBindings(module)`: a hash of the module's `LinkedModule` bindings and
+  ambiguous names.
+- `ImplIndex(package)`: a hash of the `InterfaceEnvironment`.
+- `ExtensionActivation(module)` and the library declarations.
+
+Linking stays whole-program and name-only: any change to a module's surface (item
+names, visibility, `use`, `mod`) reruns `ProgramIndex::link`, and only modules whose
+binding hash changed dirty their bodies. Reads are recorded inside private
+accessors on the checker and resolver, so a body cannot read an input without
+recording it. Verification walks recorded reads and compares hashes, with a
+revision counter as a fast path and early cutoff when a recomputed value is equal.
+Reverse edges are not stored.
+
+Gate: the differential test extends to checking: after random edit sequences,
+incremental diagnostics, types, and selections equal a from-scratch run. Counters
+confirm a body-only edit rechecks one body, a comment edit rechecks none, a header
+edit rechecks only dependents, and a `use` change rechecks only the bodies whose
+lookups used the changed binding.
+
+## Milestone 10: tooling
+
+The LSP applies each `didChange` through `Source::edit` instead of rebuilding the
+`Source`, feeds `SourceStore` revisions into verification, and republishes only
+diagnostics that changed. Add id retirement and cache eviction. Add a reverse
+dependents index only if measurement shows it is needed. Compare latency with the
+Milestone 1 baseline.
+
+## Dependencies between milestones
+
+Milestones 0 through 5 run in order. Milestone 6 needs Milestone 2. Milestone 7
+needs Milestone 6. Steps 1, 2, and 5 of Milestone 8 can start after Milestone 4;
+steps 3 and 4 need Milestone 6. Milestone 9 needs Milestones 7 and 8. Milestone 10
+is last. The parser edits currently in the working tree should land before any
+milestone that changes the parser.
+
+## Decisions to settle
+
+- Which nodes are reparse boundaries beyond function bodies and blocks, and whether
+  balanced groups from a token-tree lexer become the boundary later.
+- The list of liberal shapes, and the reading of statements at module level.
+- Whether the shared diagnostic type lives in `compose-syntax` or a new crate.
+- Granularity of `ImplIndex` and `ExtensionActivation`: package-wide hash first, a
+  (type, name) index only if measurements justify it.
+- Whether to build the read-recording layer in-house or adopt an existing
+  framework. The LSP plan notes that compiler data may be thread-confined.
+- Whether item identity needs matching against the old tree after a full reparse.
+
+## Risks
+
+- Milestone 6 touches every crate that reads a span; it should be split by crate.
+- A missed read in Milestone 9 silently serves a stale result. The differential test
+  and read-recording through private accessors are the mitigations.
+- Package-wide implementation hashing invalidates many bodies on any implementation
+  change until it is narrowed.
+- Parser changes from Milestones 3 and 6 overlap; keep them in separate commits.
+- `tree-sitter-compose` and the formatter must follow any liberal shape.
