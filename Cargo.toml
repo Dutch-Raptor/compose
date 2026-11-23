@@ -21,6 +21,7 @@ members = [
     "compose-project",
     "compose-test-support",
     "compose-ir",
+    "compose-wasm",
 ]
 
 exclude = ["editors/zed"]
@@ -97,3 +98,12 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Browser builds of compose-wasm. wasm-bindgen needs the target-features
+# section that `strip` removes, and download size matters more than speed.
+[profile.wasm]
+inherits = "release"
+strip = "debuginfo"
+opt-level = "s"
+lto = true
+codegen-units = 1
