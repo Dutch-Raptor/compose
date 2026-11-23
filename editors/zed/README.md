@@ -1,6 +1,6 @@
 # Compose for Zed (local development extension)
 
-This extension recognizes `.cmps` files and starts `compose-lsp`. It provides
+This extension recognizes `.cmps` files and starts the language server with `compose lsp`. It provides
 diagnostics, quick fixes, hover types, go to definition, and find references through
 the language server. The companion Tree-sitter grammar adds syntax highlighting,
 bracket matching, and indentation.
@@ -18,15 +18,15 @@ analysis.
 ## Setup
 
 1. From the Compose repository root, run
-   `cargo install --path compose-lsp --debug --locked`, then
-   `node editors/zed/prepare.mjs`. Installing puts the server in Cargo's executable
+   `cargo install --path compose-cli --debug --locked`, then
+   `node editors/zed/prepare.mjs`. Installing puts the `compose` CLI in Cargo's executable
    directory so Zed can discover it on PATH. `cargo build` alone does not do this.
    The Node script snapshots the generated grammar
    into a local Git repository and generates `extension.toml` with its local URL.
    This manifest and snapshot are intentionally ignored by Git; repeat preparation
    after moving the checkout or updating the grammar.
 2. If Cargo's executable directory is on Zed's PATH, no binary setting is needed.
-   Otherwise, or if you prefer `cargo build -p compose-lsp` instead of installing,
+   Otherwise, or if you prefer `cargo build -p compose-cli` instead of installing,
    merge the following into Zed's settings, replacing the path with the absolute
    path to your built executable:
 
@@ -35,14 +35,15 @@ analysis.
      "lsp": {
        "compose-lsp": {
          "binary": {
-           "path": "C:/path/to/compose/target/debug/compose-lsp.exe"
+           "path": "C:/path/to/compose/target/debug/compose.exe"
          }
        }
      }
    }
    ```
 
-   On macOS/Linux, use `/path/to/compose/target/debug/compose-lsp`.
+   On macOS/Linux, use `/path/to/compose/target/debug/compose`. Zed passes the
+   `lsp` argument unless you set `binary.arguments` yourself.
 3. In Zed's Extensions view, select **Install Dev Extension** and choose this
    `editors/zed` directory. Rust must be installed through rustup. Current Zed
    builds the extension for `wasm32-wasip2`; if necessary run

@@ -18,6 +18,7 @@ mod error;
 mod explain;
 mod format;
 mod inspect;
+mod lsp;
 mod world;
 
 use crate::world::SystemWorld;
@@ -46,6 +47,8 @@ enum Command {
     Infer(FileArgs),
     /// Check an executable and its complete declared module tree without running it.
     Check(FileArgs),
+    /// Serve the language server over stdin and stdout.
+    Lsp,
 }
 
 #[derive(Debug, clap::Parser)]
@@ -107,6 +110,7 @@ fn run() -> Result<(), CliError> {
             let resolution = name_resolver.resolve();
             inspect::print_resolution(&world, &expr_ids, &resolution)?;
         }
+        Command::Lsp => lsp::serve()?,
         Command::Infer(args) => check::check(args, true)?,
         Command::Check(args) => check::check(args, false)?,
     }

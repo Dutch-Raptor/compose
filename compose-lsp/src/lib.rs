@@ -5,7 +5,8 @@ mod workspace;
 
 use analysis::Document;
 use compose_library::Library;
-use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
+pub use lsp_server::Message;
+use lsp_server::{ErrorCode, Notification, Request, Response};
 use lsp_types::{
     CodeActionKind, CodeActionOptions, CodeActionParams, CodeActionProviderCapability,
     CompletionOptions, CompletionParams, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
@@ -24,15 +25,9 @@ use std::collections::HashMap;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// Serve one LSP session. Compiler state stays on this thread; transport I/O is
-/// handled by `lsp-server`. Documents are checked independently and never run.
-///
-/// # Errors
-/// Returns an error on transport failure or an invalid session lifecycle.
-pub fn run(connection: &Connection) -> Result<()> {
-    let (id, params) = connection.initialize_start()?;
-    let params: InitializeParams = serde_json::from_value(params)?;
-    let capabilities = ServerCapabilities {
+/// Builds the capabilities this server advertises in its `initialize` response.
+fn capabilities() -> ServerCapabilities {
+    ServerCapabilities {
         position_encoding: Some(PositionEncodingKind::UTF16),
         text_document_sync: Some(TextDocumentSyncCapability::Options(
             TextDocumentSyncOptions {
@@ -74,63 +69,181 @@ pub fn run(connection: &Connection) -> Result<()> {
             ..CodeActionOptions::default()
         })),
         ..ServerCapabilities::default()
-    };
-    connection.initialize_finish(
-        id,
-        json!({
-            "capabilities": capabilities,
-            "serverInfo": { "name": "compose-lsp", "version": env!("CARGO_PKG_VERSION") }
-        }),
-    )?;
-    let mut server = Server {
-        documents: HashMap::new(),
-        workspace: workspace::Workspace::default(),
-        library: Library::default(),
-        client: ClientSupport::from_initialize(&params),
-    };
-    let mut shutdown = false;
-    for message in &connection.receiver {
+    }
+}
+
+/// Lifecycle position of a [`Session`] within the LSP protocol.
+enum Phase {
+    /// Waiting for the client's `initialize` request.
+    Uninitialized,
+    /// Serving requests and notifications.
+    Running(Box<Server>),
+    /// `shutdown` was acknowledged; only `exit` remains meaningful.
+    ShutDown,
+    /// `exit` was received; the host should close its transport.
+    Exited(std::result::Result<(), String>),
+}
+
+/// One language-server session with no transport of its own.
+///
+/// The host reads protocol messages from wherever its client lives, passes each
+/// to [`Session::handle`], and delivers the returned messages in order. Stdio
+/// servers, browser workers, and tests drive the same session, so the language
+/// server performs no I/O beyond what the host does with the messages.
+pub struct Session {
+    /// Current protocol phase, owning the server state once initialized.
+    phase: Phase,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Session {
+    /// Creates a session awaiting the client's `initialize` request.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            phase: Phase::Uninitialized,
+        }
+    }
+
+    /// Reports how the session ended once the client sent `exit`.
+    ///
+    /// Returns `None` while the session is live. An error means `exit` arrived
+    /// before `shutdown`.
+    #[must_use]
+    pub fn exit_status(&self) -> Option<std::result::Result<(), &str>> {
+        match &self.phase {
+            Phase::Exited(status) => Some(status.as_ref().map(|()| ()).map_err(String::as_str)),
+            _ => None,
+        }
+    }
+
+    /// Applies one incoming message and returns the messages to send in reply.
+    ///
+    /// Responses to the client's requests and server-initiated notifications such
+    /// as diagnostics are returned together, in the order they must be sent.
+    pub fn handle(&mut self, message: Message) -> Vec<Message> {
+        let mut outbox = Outbox::default();
         match message {
             Message::Request(request) => {
-                let response = if shutdown {
-                    Response::new_err(
-                        request.id,
-                        ErrorCode::InvalidRequest as i32,
-                        "server has shut down".into(),
-                    )
-                } else if request.method == "shutdown" {
-                    shutdown = true;
-                    Response::new_ok(request.id, Value::Null)
-                } else {
-                    server.request(request)
-                };
-                connection.sender.send(Message::Response(response))?;
+                let response = self.request(request);
+                outbox.messages.push(Message::Response(response));
             }
             Message::Notification(notification) if notification.method == "exit" => {
-                return if shutdown {
+                self.phase = Phase::Exited(if matches!(self.phase, Phase::ShutDown) {
                     Ok(())
                 } else {
                     Err("exit received before shutdown".into())
-                };
+                });
             }
-            Message::Notification(notification) if !shutdown => {
-                if let Err(error) = server.notification(connection, notification) {
-                    connection
-                        .sender
-                        .send(Message::Notification(Notification::new(
+            Message::Notification(notification) => {
+                if let Phase::Running(server) = &mut self.phase
+                    && let Err(error) = server.notification(&mut outbox, notification)
+                {
+                    outbox
+                        .messages
+                        .push(Message::Notification(Notification::new(
                             "window/logMessage".into(),
                             json!({ "type": 1, "message": error.to_string() }),
-                        )))?;
+                        )));
                 }
             }
-            Message::Notification(_) | Message::Response(_) => {}
+            Message::Response(_) => {}
+        }
+        outbox.messages
+    }
+
+    /// Answers one request according to the session's protocol phase.
+    fn request(&mut self, request: Request) -> Response {
+        match &self.phase {
+            Phase::Uninitialized if request.method == "initialize" => {
+                match parse::<InitializeParams>(request.params) {
+                    Ok(params) => {
+                        self.phase = Phase::Running(Box::new(Server {
+                            documents: HashMap::new(),
+                            workspace: workspace::Workspace::default(),
+                            library: Library::default(),
+                            client: ClientSupport::from_initialize(&params),
+                        }));
+                        Response::new_ok(
+                            request.id,
+                            json!({
+                                "capabilities": capabilities(),
+                                "serverInfo": {
+                                    "name": "compose-lsp",
+                                    "version": env!("CARGO_PKG_VERSION")
+                                }
+                            }),
+                        )
+                    }
+                    Err(error) => Response::new_err(
+                        request.id,
+                        ErrorCode::InvalidParams as i32,
+                        error.to_string(),
+                    ),
+                }
+            }
+            Phase::Uninitialized => Response::new_err(
+                request.id,
+                ErrorCode::ServerNotInitialized as i32,
+                "server is not initialized".into(),
+            ),
+            Phase::Running(_) if request.method == "shutdown" => {
+                self.phase = Phase::ShutDown;
+                Response::new_ok(request.id, Value::Null)
+            }
+            Phase::Running(_) if request.method == "initialize" => Response::new_err(
+                request.id,
+                ErrorCode::InvalidRequest as i32,
+                "server is already initialized".into(),
+            ),
+            Phase::Running(server) => server.request(request),
+            Phase::ShutDown | Phase::Exited(_) => Response::new_err(
+                request.id,
+                ErrorCode::InvalidRequest as i32,
+                "server has shut down".into(),
+            ),
         }
     }
-    if shutdown {
-        Ok(())
-    } else {
-        Err("client disconnected without shutdown".into())
+}
+
+/// Serves a session over a blocking message transport until the client exits.
+///
+/// `incoming` yields client messages and `send` delivers server messages. Hosts
+/// with their own event loop, such as a browser worker, call [`Session::handle`]
+/// directly instead.
+///
+/// # Errors
+/// Returns an error when sending fails, when `exit` arrives before `shutdown`,
+/// or when the client disconnects without `exit`.
+pub fn serve<E>(
+    incoming: impl IntoIterator<Item = Message>,
+    mut send: impl FnMut(Message) -> std::result::Result<(), E>,
+) -> Result<()>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let mut session = Session::new();
+    for message in incoming {
+        for reply in session.handle(message) {
+            send(reply)?;
+        }
+        if let Some(status) = session.exit_status() {
+            return status.map_err(Into::into);
+        }
     }
+    Err("client disconnected without exit".into())
+}
+
+/// Server messages produced while handling one client message.
+#[derive(Default)]
+struct Outbox {
+    /// Messages in the order they must be sent.
+    messages: Vec<Message>,
 }
 
 /// Client features that affect the shape of server responses.
@@ -188,7 +301,7 @@ struct Server {
 
 impl Server {
     /// Rechecks other open file-backed documents after one overlay changes.
-    fn refresh_program_documents(&mut self, connection: &Connection, changed: &Uri) -> Result<()> {
+    fn refresh_program_documents(&mut self, outbox: &mut Outbox, changed: &Uri) -> Result<()> {
         let mut documents: Vec<_> = self
             .documents
             .values()
@@ -206,7 +319,7 @@ impl Server {
             let document = self
                 .workspace
                 .document(uri.clone(), version, text, &self.library)?;
-            self.publish(connection, &document)?;
+            self.publish(outbox, &document)?;
             self.documents.insert(uri, document);
         }
         Ok(())
@@ -415,7 +528,7 @@ impl Server {
     }
 
     /// Rebinds open buffers and project graphs after client-applied file moves.
-    fn rename_files(&mut self, connection: &Connection, params: &RenameFilesParams) -> Result<()> {
+    fn rename_files(&mut self, outbox: &mut Outbox, params: &RenameFilesParams) -> Result<()> {
         let mut buffers = Vec::new();
         for document in self.documents.values() {
             let mut uri = document.uri.clone();
@@ -430,7 +543,7 @@ impl Server {
             }
             if uri != document.uri {
                 Self::send_diagnostics(
-                    connection,
+                    outbox,
                     PublishDiagnosticsParams::new(document.uri.clone(), vec![], None),
                 )?;
             }
@@ -448,18 +561,18 @@ impl Server {
             let document = self
                 .workspace
                 .document(uri.clone(), version, text, &self.library)?;
-            self.publish(connection, &document)?;
+            self.publish(outbox, &document)?;
             self.documents.insert(uri, document);
         }
         Ok(())
     }
 
     /// Applies one document/workspace lifecycle notification.
-    fn notification(&mut self, connection: &Connection, notification: Notification) -> Result<()> {
+    fn notification(&mut self, outbox: &mut Outbox, notification: Notification) -> Result<()> {
         match notification.method.as_str() {
             "workspace/didRenameFiles" => {
                 let params = parse(notification.params)?;
-                self.rename_files(connection, &params)?;
+                self.rename_files(outbox, &params)?;
             }
             "textDocument/didOpen" => {
                 let params: DidOpenTextDocumentParams = parse(notification.params)?;
@@ -470,9 +583,9 @@ impl Server {
                     text.text,
                     &self.library,
                 )?;
-                self.publish(connection, &document)?;
+                self.publish(outbox, &document)?;
                 self.documents.insert(text.uri.clone(), document);
-                self.refresh_program_documents(connection, &text.uri)?;
+                self.refresh_program_documents(outbox, &text.uri)?;
             }
             "textDocument/didChange" => {
                 let params: DidChangeTextDocumentParams = parse(notification.params)?;
@@ -502,20 +615,20 @@ impl Server {
                     text,
                     &self.library,
                 )?;
-                self.publish(connection, &document)?;
+                self.publish(outbox, &document)?;
                 self.documents
                     .insert(params.text_document.uri.clone(), document);
-                self.refresh_program_documents(connection, &params.text_document.uri)?;
+                self.refresh_program_documents(outbox, &params.text_document.uri)?;
             }
             "textDocument/didClose" => {
                 let params: DidCloseTextDocumentParams = parse(notification.params)?;
                 self.documents.remove(&params.text_document.uri);
                 self.workspace.close(&params.text_document.uri)?;
                 Self::send_diagnostics(
-                    connection,
+                    outbox,
                     PublishDiagnosticsParams::new(params.text_document.uri.clone(), vec![], None),
                 )?;
-                self.refresh_program_documents(connection, &params.text_document.uri)?;
+                self.refresh_program_documents(outbox, &params.text_document.uri)?;
             }
             // No work is queued: cancellation and optional client notifications
             // require no state changes in this synchronous implementation.
@@ -525,9 +638,9 @@ impl Server {
     }
 
     /// Publishes the current diagnostics for one checked document.
-    fn publish(&self, connection: &Connection, document: &Document) -> Result<()> {
+    fn publish(&self, outbox: &mut Outbox, document: &Document) -> Result<()> {
         Self::send_diagnostics(
-            connection,
+            outbox,
             PublishDiagnosticsParams::new(
                 document.uri.clone(),
                 document.diagnostics(self.client.related_information),
@@ -536,14 +649,14 @@ impl Server {
         )
     }
 
-    /// Sends a diagnostics notification over the session transport.
-    fn send_diagnostics(connection: &Connection, params: PublishDiagnosticsParams) -> Result<()> {
-        connection
-            .sender
-            .send(Message::Notification(Notification::new(
+    /// Queues a diagnostics notification for the host to send.
+    fn send_diagnostics(outbox: &mut Outbox, params: PublishDiagnosticsParams) -> Result<()> {
+        outbox
+            .messages
+            .push(Message::Notification(Notification::new(
                 "textDocument/publishDiagnostics".into(),
                 params,
-            )))?;
+            )));
         Ok(())
     }
 }

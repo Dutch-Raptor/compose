@@ -1,0 +1,80 @@
+//! A `Session` answers protocol messages directly, with no transport or threads.
+#![allow(
+    clippy::panic,
+    reason = "unexpected message shapes fail the test immediately"
+)]
+
+use compose_lsp::{Message, Session};
+use lsp_server::{Notification, Request, RequestId};
+use serde_json::{Value, json};
+
+fn request(id: i32, method: &str, params: Value) -> Message {
+    Message::Request(Request::new(RequestId::from(id), method.into(), params))
+}
+
+fn notification(method: &str, params: Value) -> Message {
+    Message::Notification(Notification::new(method.into(), params))
+}
+
+fn initialize(session: &mut Session) {
+    let replies = session.handle(request(1, "initialize", json!({"capabilities": {}})));
+    let [Message::Response(response)] = replies.as_slice() else {
+        panic!("expected one initialize response, got {replies:?}");
+    };
+    assert!(response.error.is_none());
+    assert!(
+        session
+            .handle(notification("initialized", json!({})))
+            .is_empty()
+    );
+}
+
+#[test]
+fn requests_before_initialize_are_rejected() {
+    let mut session = Session::new();
+    let replies = session.handle(request(1, "textDocument/hover", json!({})));
+    let [Message::Response(response)] = replies.as_slice() else {
+        panic!("expected one response, got {replies:?}");
+    };
+    assert_eq!(
+        response.error.as_ref().map(|error| error.code),
+        Some(lsp_server::ErrorCode::ServerNotInitialized as i32)
+    );
+}
+
+#[test]
+fn opening_a_document_returns_its_diagnostics() {
+    let mut session = Session::new();
+    initialize(&mut session);
+    let replies = session.handle(notification(
+        "textDocument/didOpen",
+        json!({"textDocument": {
+            "uri": "untitled:main.cmps", "languageId": "compose", "version": 1,
+            "text": "fn main() { missing; }"
+        }}),
+    ));
+    let [Message::Notification(diagnostics)] = replies.as_slice() else {
+        panic!("expected one diagnostics notification, got {replies:?}");
+    };
+    assert_eq!(diagnostics.method, "textDocument/publishDiagnostics");
+    assert!(
+        diagnostics.params["diagnostics"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+    );
+}
+
+#[test]
+fn exit_reports_whether_shutdown_came_first() {
+    let mut orderly = Session::new();
+    initialize(&mut orderly);
+    assert!(orderly.exit_status().is_none());
+    orderly.handle(request(2, "shutdown", Value::Null));
+    orderly.handle(notification("exit", Value::Null));
+    assert_eq!(orderly.exit_status(), Some(Ok(())));
+
+    let mut abrupt = Session::new();
+    initialize(&mut abrupt);
+    abrupt.handle(notification("exit", Value::Null));
+    assert!(matches!(abrupt.exit_status(), Some(Err(_))));
+}

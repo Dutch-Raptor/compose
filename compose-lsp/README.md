@@ -1,18 +1,23 @@
 # Compose language server
 
-`compose-lsp` provides live editor support over LSP on stdin/stdout. It runs the
-same static checker as `compose check`; it never executes your program.
+`compose-lsp` provides live editor support over LSP. It runs the same static
+checker as `compose check`; it never executes your program.
+
+The crate is a library with no transport of its own: a `Session` takes one
+protocol message and returns the messages to send. The `compose lsp` command
+serves it over stdin/stdout, and other hosts, such as a browser worker, drive the
+same session over their own channel.
 
 From the repository root:
 
 ```sh
-cargo build -p compose-lsp
+cargo build -p compose-cli
 cargo test -p compose-lsp
 ```
 
-The executable is `target/debug/compose-lsp` (`compose-lsp.exe` on Windows).
-Alternatively, install it on PATH with `cargo install --path compose-lsp --locked`.
-The server takes no arguments. Standard output is reserved for LSP messages.
+Run the server with `target/debug/compose lsp` (`compose.exe lsp` on Windows), or
+install the CLI on PATH with `cargo install --path compose-cli --locked`.
+Standard output is reserved for LSP messages.
 
 For an editor setup, see the [local Zed extension](../editors/zed/README.md).
 

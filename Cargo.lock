@@ -280,11 +280,14 @@ dependencies = [
  "compose-error-codes",
  "compose-format",
  "compose-library",
+ "compose-lsp",
  "compose-project",
  "compose-resolve",
  "compose-syntax",
  "compose-types",
  "compose-utils",
+ "lsp-server",
+ "serde_json",
  "tap",
 ]
 
