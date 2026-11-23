@@ -3,9 +3,13 @@ name = "compose-resolve"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# Source fixtures for staged tests and documentation snippets.
+fixture = ["dep:compose-test-support"]
+
 [dependencies]
 compose-error-codes.workspace = true
-compose-test-support.workspace = true
+compose-test-support = { workspace = true, optional = true }
 indexmap = {workspace = true}
 compose-syntax = {workspace = true}
 compose-project = {workspace = true}
@@ -14,6 +18,9 @@ compose-typeinfo = {workspace = true}
 compose-utils = {workspace = true}
 fxhash = {workspace = true}
 ecow = {workspace = true}
+
+[dev-dependencies]
+compose-test-support.workspace = true
 
 [lints]
 workspace = true

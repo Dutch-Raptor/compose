@@ -21,5 +21,4 @@ compose-types = { workspace = true }
 compose-codespan-reporting = { workspace = true }
 clap = { version = "4.5.37", features = ["derive"] }
 tap = "1.0.1"
-parking_lot = "0.12.3"
 

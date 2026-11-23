@@ -12,7 +12,9 @@ compose-library = {workspace = true}
 compose-project = {workspace = true}
 compose-resolve = {workspace = true}
 compose-types = {workspace = true}
-compose-test-support = {workspace = true}
+
+[dev-dependencies]
+compose-test-support = { workspace = true }
 
 [lints]
 workspace = true

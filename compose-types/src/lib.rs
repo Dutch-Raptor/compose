@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 mod diagnostics;
 mod facts;
+#[cfg(feature = "fixture")]
 pub mod fixture;
 mod model;
 mod solver;

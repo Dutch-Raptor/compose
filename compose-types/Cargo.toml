@@ -3,15 +3,23 @@ name = "compose-types"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# Source fixtures for staged tests and documentation snippets.
+fixture = ["dep:compose-test-support", "compose-resolve/fixture"]
+
 [dependencies]
 compose-utils.workspace = true
-compose-test-support.workspace = true
+compose-test-support = { workspace = true, optional = true }
 compose-typeinfo = {workspace = true}
 compose-error-codes = {workspace = true}
 compose-syntax = {workspace = true}
 compose-project = {workspace = true}
 compose-library = {workspace = true}
 compose-resolve = {workspace = true}
+
+[dev-dependencies]
+compose-types = { path = ".", features = ["fixture"] }
+compose-test-support.workspace = true
 
 [lints]
 workspace = true

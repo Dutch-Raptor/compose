@@ -13,6 +13,7 @@
 /// Stable expression identities shared with downstream analysis.
 pub mod expr_id;
 /// Source-fixture adapter for staged resolution tests and documentation.
+#[cfg(feature = "fixture")]
 pub mod fixture;
 /// Resolver-local module namespaces.
 pub mod module;
