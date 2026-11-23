@@ -12,7 +12,7 @@ use crate::parser::ty::parse_type;
 use crate::parser::{ExprContext, pattern};
 use crate::parser::{Parser, Repeat};
 use crate::precedence::Precedence;
-use crate::set::{ASSIGN_OP, MODULE_ITEMS, SyntaxSet, syntax_set};
+use crate::set::{ASSIGN_OP, MODULE_ITEMS, STATEMENT_ANCHORS, SyntaxSet, syntax_set};
 use crate::{SyntaxNode, set};
 use compose_error_codes::{
     E0003_EXPECTED_BINDING_AFTER_LET, E0006_UNTERMINATED_STATEMENT,
@@ -162,8 +162,8 @@ pub fn let_binding(p: &mut Parser) {
 /// terminating statements must end with `;`; a missing terminator produces an
 /// insertion fix while retaining the following source for recovery.
 pub fn code(p: &mut Parser, end_set: SyntaxSet) {
-    let mut statements = Repeat::new(end_set, "a statement");
-    while statements.next(p) {
+    let mut statements = Repeat::new(end_set, "a statement").anchored(STATEMENT_ANCHORS);
+    while let Some(p) = &mut statements.next(p) {
         if p.eat_if(SyntaxKind::Semicolon) {
             continue;
         }

@@ -4,10 +4,8 @@ use crate::kind::SyntaxKind;
 use crate::parser::expressions::block;
 use crate::parser::statements::code;
 use crate::parser::ty::{Bounds, parse_type, parse_type_params};
-use crate::parser::{Parsed, Parser, Repeat};
+use crate::parser::{Parsed, Parser, Repeat, Separator};
 use crate::parser::{expressions, pattern};
-use crate::scanner::Delimiter;
-use crate::set;
 use crate::set::syntax_set;
 use compose_error_codes::E0009_ARGS_MISSING_COMMAS;
 use compose_utils::trace_fn;
@@ -91,19 +89,16 @@ pub fn fn_item(p: &mut Parser, receivers: Receivers, implementation: Implemented
         }
     }
 
-    let mut params = Repeat::new(set::TERMINATOR, "a function parameter");
-    while params.next(p) {
+    let mut params = Repeat::separated(
+        syntax_set!(RightParen),
+        "a function parameter",
+        Separator::comma("expected a comma between the function arguments")
+            .with_code(&E0009_ARGS_MISSING_COMMAS),
+    );
+    while let Some(p) = &mut params.next(p) {
         // `param` leaves a token that cannot start a pattern, such as `?`, in place;
-        // the loop consumes it.
-        if !param(p, &mut seen, TypeAnnotations::Required).progressed() {
-            continue;
-        }
-
-        if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
-            p.insert_error_before("expected a comma between the function arguments")
-                .with_code(&E0009_ARGS_MISSING_COMMAS)
-                .with_label_message("help: insert a comma here");
-        }
+        // the list consumes it.
+        let _ = param(p, &mut seen, TypeAnnotations::Required);
     }
 
     p.expect_closing_delimiter(params_start_m, SyntaxKind::RightParen);
@@ -142,15 +137,14 @@ pub fn args(p: &mut Parser) {
     let m = p.marker();
 
     if p.eat_if(SyntaxKind::LeftParen) {
-        let mut args = Repeat::new(set::TERMINATOR, "an argument");
-        while args.next(p) {
+        let mut args = Repeat::separated(
+            syntax_set!(RightParen),
+            "an argument",
+            Separator::comma("expected a comma between the function arguments")
+                .with_code(&E0009_ARGS_MISSING_COMMAS),
+        );
+        while let Some(p) = &mut args.next(p) {
             arg(p);
-
-            if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
-                p.insert_error_before("expected a comma between the function arguments")
-                    .with_code(&E0009_ARGS_MISSING_COMMAS)
-                    .with_label_message("help: insert a comma here");
-            }
         }
 
         p.expect_closing_delimiter(m, SyntaxKind::RightParen);
@@ -189,40 +183,13 @@ pub(crate) fn lambda(p: &mut Parser) {
     let mut seen = HashSet::new();
 
     let param_marker = p.marker();
-    let mut params = Repeat::new(syntax_set!(Arrow), "a lambda parameter");
-    while params.next(p) {
-        if !param(p, &mut seen, TypeAnnotations::Optional).progressed() {
-            continue;
-        }
-
-        if !p.at(SyntaxKind::Arrow) && !p.eat_if(SyntaxKind::Comma) {
-            p.insert_error_before("expected a comma between the function parameters")
-                .with_label_message("help: insert a comma here");
-
-            if p.at_set(set::PARAM) {
-                // assume missing comma, continue
-                continue;
-            }
-
-            // Skip over broken params and recover to the `=>` arrow or closing brace
-            if let Ok(Some(arrow)) = p.scanner().find_in_matching_delims(SyntaxKind::Arrow) {
-                // Fast path: skip directly to the arrow
-                p.recover_until_node(&arrow);
-            } else if let Ok(Some(closing)) = p
-                .scanner()
-                .with_entered_delim(Delimiter::LeftBrace)
-                .matching_closing_delim()
-            {
-                // Fallback: skip to the end of the lambda block
-                p.recover_until_node(&closing);
-                p.wrap(param_marker, SyntaxKind::Params);
-                p.wrap(m, SyntaxKind::Lambda);
-                return;
-            } else {
-                // Give up: consume one token to make progress and accept lower quality diagnostics
-                p.eat();
-            }
-        }
+    let mut params = Repeat::separated(
+        syntax_set!(Arrow, RightBrace),
+        "a lambda parameter",
+        Separator::comma("expected a comma between the function parameters"),
+    );
+    while let Some(p) = &mut params.next(p) {
+        let _ = param(p, &mut seen, TypeAnnotations::Optional);
     }
 
     p.wrap(param_marker, SyntaxKind::Params);
@@ -498,7 +465,12 @@ mod tests {
         );
 
         let missing_comma = test_parse("impl Foo { fn f(self x: Int) {} }");
-        assert_eq!(missing_comma.errors().len(), 1, "{:#?}", missing_comma.errors());
+        assert_eq!(
+            missing_comma.errors().len(),
+            1,
+            "{:#?}",
+            missing_comma.errors()
+        );
     }
 
     #[test]

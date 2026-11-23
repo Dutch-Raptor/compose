@@ -11,8 +11,8 @@ use crate::parser::extensions::extension_decl;
 use crate::parser::funcs::{ImplementedFn, fn_item};
 use crate::parser::implementations::impl_block;
 use crate::parser::interfaces::interface_decl;
-use crate::parser::{Parser, Repeat};
-use crate::set::{MODULE_ITEMS, SyntaxSet, TERMINATOR, syntax_set};
+use crate::parser::{Parser, Repeat, Separator};
+use crate::set::{MODULE_ITEMS, STATEMENT_ANCHORS, SyntaxSet, TERMINATOR, syntax_set};
 
 use super::funcs::Receivers;
 
@@ -21,8 +21,8 @@ use super::funcs::Receivers;
 /// Empty semicolons are accepted between items. Any other non-item token is
 /// retained as an error node so callers can continue using the lossless tree.
 pub(super) fn module_contents(p: &mut Parser, end_set: SyntaxSet) {
-    let mut items = Repeat::new(end_set, "an item");
-    while items.next(p) {
+    let mut items = Repeat::new(end_set, "an item").anchored(STATEMENT_ANCHORS);
+    while let Some(p) = &mut items.next(p) {
         if p.eat_if(SyntaxKind::Semicolon) {
             continue;
         }
@@ -168,20 +168,14 @@ fn use_tree_group(p: &mut Parser<'_>, depth: usize) {
     let m = p.marker();
     p.assert(SyntaxKind::LeftBrace);
 
-    let mut trees = Repeat::new(IMPORT_GROUP_END, "an explicit import path");
-    while trees.next(p) {
-        let tree = p.start();
+    let mut trees = Repeat::separated(
+        IMPORT_GROUP_END,
+        "an explicit import path",
+        Separator::comma("expected a comma between the imported items"),
+    );
+    while let Some(p) = &mut trees.next(p) {
+        // A token that starts no import path is left for the list to consume.
         use_tree(p, depth);
-
-        // A token that starts no import path is left for the loop to consume.
-        if !p.finish(tree).progressed() && !p.at(SyntaxKind::Comma) {
-            continue;
-        }
-
-        if !import_group_end(p) && !p.eat_if(SyntaxKind::Comma) {
-            p.insert_error_before("expected a comma between the imported items")
-                .with_label_message("help: insert a comma here");
-        }
     }
 
     p.expect_closing_delimiter(m, SyntaxKind::RightBrace);

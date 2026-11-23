@@ -2,7 +2,7 @@
 
 use crate::kind::SyntaxKind;
 
-#[derive(Default, Copy, Clone)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 /// Compact, const-constructible set of [`SyntaxKind`] values.
 pub struct SyntaxSet([u64; BANKS]);
 
@@ -37,6 +37,26 @@ impl SyntaxSet {
         let mut i = 0;
         while i < BANKS {
             self.0[i] |= other.0[i];
+            i += 1;
+        }
+        self
+    }
+
+    /// Returns the kinds of this set that do not belong to `other`.
+    pub const fn without(mut self, other: Self) -> Self {
+        let mut i = 0;
+        while i < BANKS {
+            self.0[i] &= !other.0[i];
+            i += 1;
+        }
+        self
+    }
+
+    /// Returns the kinds that belong to both this set and `other`.
+    pub const fn intersect(mut self, other: Self) -> Self {
+        let mut i = 0;
+        while i < BANKS {
+            self.0[i] &= other.0[i];
             i += 1;
         }
         self
@@ -113,6 +133,20 @@ pub const EXPR: SyntaxSet = ATOMIC_EXPR.union(UNARY_OP);
 pub const TERMINATOR: SyntaxSet =
     syntax_set![End, Semicolon, RightBrace, RightParen, RightBracket, Gt];
 
+/// Tokens that start or end a statement and never occur inside an expression.
+///
+/// Every statement list adds them to the recovery set of its statements, so a broken
+/// expression stops at them instead of consuming the next statement.
+pub const STATEMENT_ANCHORS: SyntaxSet = syntax_set![Semicolon, LetKW, FnKW, PubKW];
+
+/// What a list keeps from the recovery set of the rule around it.
+///
+/// Anchors and closers stay, because an element cannot run past them. The enclosing
+/// list's separators are dropped: inside a group, an outer `,` cannot be reached without
+/// first passing this group's closer.
+pub const GROUP_KEEP: SyntaxSet =
+    STATEMENT_ANCHORS.union(syntax_set![End, RightParen, RightBracket, RightBrace]);
+
 pub const PATTERN_LEAF: SyntaxSet = syntax_set![Underscore, Ident, Int, Float, Str, Bool,];
 
 pub const LITERAL: SyntaxSet = syntax_set![Int, Float, Str, Bool];
@@ -121,8 +155,6 @@ pub const PATTERN: SyntaxSet =
     syntax_set![LeftBrace, LeftParen, LeftBracket, Underscore, Ident,].union(LITERAL);
 
 pub const DESTRUCTURING_ITEM: SyntaxSet = PATTERN.add(SyntaxKind::Dots);
-
-pub const PARAM: SyntaxSet = PATTERN.union(syntax_set![RefKW, MutKW, Ellipsis]);
 
 #[cfg(test)]
 mod tests {

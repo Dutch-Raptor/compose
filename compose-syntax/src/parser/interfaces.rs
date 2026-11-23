@@ -26,7 +26,7 @@ pub fn interface_decl(p: &mut Parser) {
     let body = p.marker();
     p.expect(SyntaxKind::LeftBrace);
     let mut members = Repeat::new(TERMINATOR, "an interface member");
-    while members.next(p) {
+    while let Some(p) = &mut members.next(p) {
         if p.at(SyntaxKind::TypeKW) {
             associated_type_decl(p);
             if !p.eat_if(SyntaxKind::Semicolon) && !p.current().is_terminator() {

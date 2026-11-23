@@ -103,13 +103,6 @@ impl<'a> Scanner<'a> {
         self
     }
 
-    /// Seeds the scanner with an already consumed opening delimiter.
-    pub fn with_entered_delim(mut self, delim: Delimiter) -> Self {
-        debug_assert!(delim.is_opening(), "can only enter an opening delim");
-        self.enter(delim);
-        self
-    }
-
     /// Records a consumed opening delimiter.
     pub fn enter(&mut self, delimiter: Delimiter) {
         self.delimiters.push(delimiter);

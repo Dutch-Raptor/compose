@@ -1,8 +1,8 @@
 //! Type annotations, generic arguments, and where-bound grammar.
 
 use crate::SyntaxKind;
-use crate::parser::{Parser, Repeat};
-use crate::set::TERMINATOR;
+use crate::parser::{Parser, Repeat, Separator};
+use crate::set::{TERMINATOR, syntax_set};
 use compose_error_codes::E0009_ARGS_MISSING_COMMAS;
 use compose_utils::trace_fn;
 
@@ -51,8 +51,12 @@ fn parse_fn_type(p: &mut Parser) {
 
     let parameters = p.marker();
     p.expect(SyntaxKind::LeftParen);
-    let mut parameter_types = Repeat::new(TERMINATOR, "a parameter type");
-    while parameter_types.next(p) {
+    let mut parameter_types = Repeat::separated(
+        syntax_set!(RightParen),
+        "a parameter type",
+        Separator::comma("expected a comma between function parameter types"),
+    );
+    while let Some(p) = &mut parameter_types.next(p) {
         let parameter = p.marker();
         p.eat_if(SyntaxKind::MutKW);
         p.eat_if(SyntaxKind::Ellipsis);
@@ -67,9 +71,6 @@ fn parse_fn_type(p: &mut Parser) {
         }
         parse_type(p);
         p.wrap(parameter, SyntaxKind::FunctionTypeParameter);
-        if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
-            p.insert_error_before("expected a comma between function parameter types");
-        }
     }
     p.expect_closing_delimiter(parameters, SyntaxKind::RightParen);
     p.wrap(parameters, SyntaxKind::FunctionTypeParameters);
@@ -125,8 +126,13 @@ pub fn parse_type_args(p: &mut Parser) {
     p.expect(SyntaxKind::Lt);
 
     let mut seen_binding = false;
-    let mut arguments = Repeat::new(TERMINATOR, "a type argument");
-    while arguments.next(p) {
+    let mut arguments = Repeat::separated(
+        syntax_set!(Gt),
+        "a type argument",
+        Separator::comma("expected a comma between the type arguments")
+            .with_code(&E0009_ARGS_MISSING_COMMAS),
+    );
+    while let Some(p) = &mut arguments.next(p) {
         if p.at(SyntaxKind::Ident) && p.peek_at(SyntaxKind::Eq) {
             associated_type_binding(p);
             seen_binding = true;
@@ -135,12 +141,6 @@ pub fn parse_type_args(p: &mut Parser) {
                 p.insert_error_here("type arguments must precede associated type bindings");
             }
             parse_type(p);
-        }
-
-        if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
-            p.insert_error_before("expected a comma between the type arguments")
-                .with_code(&E0009_ARGS_MISSING_COMMAS)
-                .with_label_message("help: insert a comma here");
         }
     }
     p.expect_closing_delimiter(m, SyntaxKind::Gt);
@@ -176,15 +176,14 @@ pub fn parse_type_params(p: &mut Parser, bounds: Bounds) {
 
     p.expect(SyntaxKind::Lt);
 
-    let mut params = Repeat::new(TERMINATOR, "a type parameter");
-    while params.next(p) {
+    let mut params = Repeat::separated(
+        syntax_set!(Gt),
+        "a type parameter",
+        Separator::comma("expected a comma between the type arguments")
+            .with_code(&E0009_ARGS_MISSING_COMMAS),
+    );
+    while let Some(p) = &mut params.next(p) {
         type_param(p, bounds);
-
-        if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
-            p.insert_error_before("expected a comma between the type arguments")
-                .with_code(&E0009_ARGS_MISSING_COMMAS)
-                .with_label_message("help: insert a comma here");
-        }
     }
     p.expect_closing_delimiter(m, SyntaxKind::Gt);
 
@@ -218,7 +217,7 @@ pub fn where_bounds(p: &mut Parser) {
     let start = p.marker();
     p.eat();
     let mut bounds = Repeat::new(TERMINATOR.add(SyntaxKind::LeftBrace), "a where bound");
-    while bounds.next(p) {
+    while let Some(p) = &mut bounds.next(p) {
         type_param(p, Bounds::Required);
         if !p.eat_if(SyntaxKind::Comma) {
             break;

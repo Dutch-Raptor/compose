@@ -3,7 +3,7 @@
 use crate::kind::SyntaxKind;
 use crate::parser::expressions::code_expression;
 use crate::parser::{ExprContext, expressions};
-use crate::parser::{Parsed, Parser, Repeat};
+use crate::parser::{Parsed, Parser, Repeat, Separator};
 use crate::precedence::Precedence;
 use crate::set;
 use crate::set::syntax_set;
@@ -37,8 +37,12 @@ pub fn match_expr(p: &mut Parser) {
     let open_marker = p.marker();
     p.expect(SyntaxKind::LeftBrace);
 
-    let mut arms = Repeat::new(set::TERMINATOR, "a match arm");
-    while arms.next(p) {
+    let mut arms = Repeat::separated(
+        syntax_set!(RightBrace),
+        "a match arm",
+        Separator::comma("expected a comma between match arms"),
+    );
+    while let Some(p) = &mut arms.next(p) {
         let arm_m = p.marker();
 
         let mut first_bindings = HashSet::new();
@@ -74,10 +78,6 @@ pub fn match_expr(p: &mut Parser) {
         code_expression(p);
 
         p.wrap(arm_m, SyntaxKind::MatchArm);
-
-        if !p.current().is_terminator() {
-            p.expect_or_recover(SyntaxKind::Comma, syntax_set!(RightBrace));
-        }
     }
 
     p.expect_closing_delimiter(open_marker, SyntaxKind::RightBrace);
@@ -120,7 +120,7 @@ fn insert_pattern_bindings_mismatch_error(
 /// Parses a binding or reassignment pattern.
 ///
 /// A token that starts no pattern is reported and left in place, so the outcome is
-/// [`Parsed::Missing`].
+/// [`Parsed::Missing`]. A parenthesized group is reported and consumed as a whole.
 pub(crate) fn pattern<'s>(
     p: &mut Parser<'s>,
     reassignment: bool,
@@ -154,19 +154,15 @@ fn destructure_map<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
     p.assert(SyntaxKind::LeftBrace);
 
     let mut sink = false;
-    let mut items = Repeat::new(set::TERMINATOR, "a destructuring item");
-    while items.next(p) {
-        if !p.at_set(set::DESTRUCTURING_ITEM) {
-            p.unexpected("expected a destructuring item", None);
-            continue;
-        }
-
-        if !destructuring_item(p, seen, &mut sink).progressed() {
-            continue;
-        }
-
-        if !p.current().is_terminator() {
-            p.expect_or_recover(SyntaxKind::Comma, syntax_set!(RightBrace));
+    let mut items = Repeat::separated(
+        syntax_set!(RightBrace),
+        "a destructuring item",
+        Separator::comma("expected a comma between destructuring items"),
+    );
+    while let Some(p) = &mut items.next(p) {
+        // The list reports or leaves a token that starts no item.
+        if p.at_set(set::DESTRUCTURING_ITEM) {
+            let _ = destructuring_item(p, seen, &mut sink);
         }
     }
 
@@ -183,19 +179,15 @@ fn destructure_array<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
     p.assert(SyntaxKind::LeftBracket);
 
     let mut sink = false;
-    let mut items = Repeat::new(set::TERMINATOR, "a destructuring item");
-    while items.next(p) {
-        if !p.at_set(set::DESTRUCTURING_ITEM) {
-            p.unexpected("expected a destructuring item", None);
-            continue;
-        }
-
-        if !destructuring_item(p, seen, &mut sink).progressed() {
-            continue;
-        }
-
-        if !p.current().is_terminator() {
-            p.expect_or_recover(SyntaxKind::Comma, syntax_set!(RightBracket));
+    let mut items = Repeat::separated(
+        syntax_set!(RightBracket),
+        "a destructuring item",
+        Separator::comma("expected a comma between destructuring items"),
+    );
+    while let Some(p) = &mut items.next(p) {
+        // The list reports or leaves a token that starts no item.
+        if p.at_set(set::DESTRUCTURING_ITEM) {
+            let _ = destructuring_item(p, seen, &mut sink);
         }
     }
 
@@ -252,6 +244,11 @@ fn pattern_leaf<'s>(
     if p.current().is_keyword() {
         p.current_expected("pattern");
         p.eat();
+        return;
+    } else if p.at(SyntaxKind::LeftParen) {
+        // Parenthesized patterns do not exist; consume the group so the rule around the
+        // pattern continues after it.
+        p.unexpected_group("expected a pattern");
         return;
     } else if !p.at_set(set::PATTERN_LEAF) {
         p.insert_error_here("expected a pattern");

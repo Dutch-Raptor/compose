@@ -3,8 +3,8 @@
 use crate::kind::SyntaxKind;
 use crate::parser::expressions::code_expression;
 use crate::parser::ty::{Bounds, parse_type, parse_type_params};
-use crate::parser::{Parser, Repeat};
-use crate::set::TERMINATOR;
+use crate::parser::{Parser, Repeat, Separator};
+use crate::set::syntax_set;
 
 /// Parses a class declaration and its ordered field definitions.
 pub fn class_decl(p: &mut Parser) {
@@ -23,13 +23,14 @@ pub fn class_decl(p: &mut Parser) {
         return;
     }
 
-    let mut fields = Repeat::new(TERMINATOR, "a class field");
-    while fields.next(p) {
+    let mut fields = Repeat::separated(
+        syntax_set!(RightBrace),
+        "a class field",
+        Separator::comma("expected a comma between class fields"),
+    )
+    .anchored(syntax_set!(PubKW));
+    while let Some(p) = &mut fields.next(p) {
         class_field(p);
-        if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
-            p.insert_error_before("expected a comma between class fields")
-                .with_label_message("help: insert a comma here");
-        }
     }
 
     p.expect_closing_delimiter(body, SyntaxKind::RightBrace);
@@ -51,8 +52,12 @@ pub fn class_literal(p: &mut Parser) {
     let body = p.marker();
     p.assert(SyntaxKind::LeftBrace);
 
-    let mut fields = Repeat::new(TERMINATOR, "a class literal field");
-    while fields.next(p) {
+    let mut fields = Repeat::separated(
+        syntax_set!(RightBrace),
+        "a class literal field",
+        Separator::comma("expected a comma between class literal fields"),
+    );
+    while let Some(p) = &mut fields.next(p) {
         let field = p.marker();
         if !p.at(SyntaxKind::Ident) {
             p.unexpected("expected a class literal field name", None);
@@ -64,11 +69,6 @@ pub fn class_literal(p: &mut Parser) {
             code_expression(p);
         }
         p.wrap(field, SyntaxKind::ClassLiteralField);
-
-        if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
-            p.insert_error_before("expected a comma between class literal fields")
-                .with_label_message("help: insert a comma here");
-        }
     }
 
     p.expect_closing_delimiter(body, SyntaxKind::RightBrace);

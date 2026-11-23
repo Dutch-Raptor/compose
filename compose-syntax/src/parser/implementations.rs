@@ -39,7 +39,7 @@ pub fn impl_block(p: &mut Parser) {
         "expected a function"
     };
     let mut members = Repeat::new(TERMINATOR, "an implementation member");
-    while members.next(p) {
+    while let Some(p) = &mut members.next(p) {
         if p.at(SyntaxKind::FnKW) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
             fn_item(p, Receivers::Allowed, ImplementedFn::Required);
             continue;
@@ -79,7 +79,7 @@ pub(super) fn method_block(p: &mut Parser, implementation: ImplementedFn, expect
         return;
     }
     let mut methods = Repeat::new(TERMINATOR, "a method");
-    while methods.next(p) {
+    while let Some(p) = &mut methods.next(p) {
         if p.at(SyntaxKind::FnKW) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
             fn_item(p, Receivers::Allowed, implementation);
             continue;

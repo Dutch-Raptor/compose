@@ -18,7 +18,7 @@ mod statements;
 mod ty;
 
 pub(crate) use outcome::Parsed;
-pub(crate) use repeat::Repeat;
+pub(crate) use repeat::{Repeat, Separator};
 
 use crate::file::FileId;
 use crate::kind::SyntaxKind;
@@ -30,7 +30,7 @@ use crate::{Lexer, Span, SyntaxError};
 use compose_utils::trace_log;
 use ecow::{EcoString, eco_format};
 use expressions::err_unclosed_delim;
-use std::ops::{Index, Range};
+use std::ops::{DerefMut, Index, Range};
 
 /// Represents the context in which an expression is being parsed.
 ///
@@ -194,6 +194,13 @@ pub struct Parser<'s> {
     /// [`Parser::finish`] compares it with a rule's start to tell whether the rule reported
     /// an error. Lexer errors are not counted.
     errors_reported: usize,
+
+    /// Tokens that a rule enclosing the current one can use.
+    ///
+    /// A rule that cannot continue stops at such a token instead of consuming it, and a
+    /// list stops instead of skipping it. [`Repeat`] scopes it per element; see
+    /// [`Parser::recovering`].
+    recovery: SyntaxSet,
 }
 
 // Error related methods
@@ -369,6 +376,54 @@ impl<'s> Parser<'s> {
         self.err_at(err_marker).expect("An error was just inserted")
     }
 
+    /// Replaces the recovery set with `set` until the returned guard is dropped.
+    ///
+    /// Bind the guard as `let p = &mut p.recovering(set);`; deref coercion lets it stand in
+    /// for the parser.
+    #[must_use = "the scope ends when the guard is dropped; bind it with `let p = &mut ...`"]
+    pub(crate) fn recovering(&mut self, set: SyntaxSet) -> impl DerefMut<Target = Self> {
+        let outer = std::mem::replace(&mut self.recovery, set);
+        compose_utils::defer(self, move |p| p.recovery = outer)
+    }
+
+    /// Scopes the recovery set to a delimited group that ends at `closer`.
+    ///
+    /// The group keeps the anchors and closers of the rules around it and drops their
+    /// separators, which cannot be reached from inside the group.
+    #[must_use = "the scope ends when the guard is dropped; bind it with `let p = &mut ...`"]
+    pub(crate) fn in_group(&mut self, closer: SyntaxKind) -> impl DerefMut<Target = Self> {
+        let set = self.recovery.intersect(crate::set::GROUP_KEEP).add(closer);
+        self.recovering(set)
+    }
+
+    /// Returns the tokens that a rule enclosing the current one can use.
+    pub(crate) fn recovery(&self) -> SyntaxSet {
+        self.recovery
+    }
+
+    /// Returns whether a rule enclosing the current one can use the current token.
+    pub(crate) fn at_recovery(&self) -> bool {
+        self.at_set(self.recovery)
+    }
+
+    /// Reports the current opening delimiter as unexpected and consumes its whole group.
+    ///
+    /// Without a matching closer only the opener is consumed.
+    pub(crate) fn unexpected_group(&mut self, message: impl Into<EcoString>) {
+        let closer = {
+            let mut scanner = self.scanner();
+            match scanner.next() {
+                Ok(Some(_)) => scanner.matching_closing_delim().ok().flatten(),
+                _ => None,
+            }
+        };
+        self.unexpected(message, None);
+        if let Some(closer) = closer {
+            self.recover_until_node(&closer);
+            self.eat_if(closer.kind());
+        }
+    }
+
     /// Consumes the current token, which no element of a repeating rule can start with.
     ///
     /// The token becomes an `expected …` error unless an error is already reported at
@@ -396,25 +451,6 @@ impl<'s> Parser<'s> {
             self.expected(&format!("{kind:?}"));
         }
         at
-    }
-
-    /// Like `expect`, but attempts to recover by consuming the current token if it matches
-    /// a recovery set. Returns `true` if the expected token or a recovery token was consumed.
-    pub(crate) fn expect_or_recover(
-        &mut self,
-        expected: SyntaxKind,
-        recover_set: SyntaxSet,
-    ) -> bool {
-        if self.at(expected) {
-            self.eat();
-            return true;
-        }
-
-        self.expected(&format!("{expected:?}"));
-        if self.can_recover_with(recover_set) {
-            self.eat()
-        }
-        false
     }
 
     /// Returns true if the current token is in the recovery set or if a newline
@@ -495,6 +531,7 @@ impl<'s> Parser<'s> {
             last_error_at: None,
             merged_error: SyntaxError::new("", Span::detached()),
             errors_reported: 0,
+            recovery: syntax_set!(End),
         };
         parser.count_nodes(parser.token.n_trivia + 1);
         parser
@@ -575,6 +612,23 @@ impl<'s> Parser<'s> {
 
     pub(crate) fn peek_at(&self, kind: SyntaxKind) -> bool {
         self.peek() == kind
+    }
+
+    /// Returns whether the token after the current one is on the same line and not in
+    /// `set`.
+    ///
+    /// The end of input counts as on another line.
+    pub(crate) fn followed_on_line_by_none_of(&self, set: SyntaxSet) -> bool {
+        let mut lexer = self.lexer.clone();
+        loop {
+            let (kind, _) = lexer.next();
+            if lexer.newline() || kind == SyntaxKind::End {
+                return false;
+            }
+            if !kind.is_trivia() {
+                return !set.contains(kind);
+            }
+        }
     }
 
     pub(crate) fn at(&self, kind: SyntaxKind) -> bool {

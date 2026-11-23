@@ -28,13 +28,6 @@ pub(crate) enum Parsed {
     Missing,
 }
 
-impl Parsed {
-    /// Returns whether the rule consumed input.
-    pub(crate) fn progressed(self) -> bool {
-        matches!(self, Self::Complete(_) | Self::Recovered(_))
-    }
-}
-
 /// Where a grammar rule began.
 ///
 /// [`Parser::finish`] consumes it to derive the rule's [`Parsed`] outcome. It is neither

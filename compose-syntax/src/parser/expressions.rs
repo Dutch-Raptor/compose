@@ -7,7 +7,7 @@ use crate::parser::control_flow::{conditional, for_loop, while_loop};
 use crate::parser::funcs::lambda;
 use crate::parser::pattern::{match_expr, pattern};
 use crate::parser::{ExprContext, funcs, statements};
-use crate::parser::{Marker, Parser, Repeat};
+use crate::parser::{Marker, Parser, Repeat, Separator};
 use crate::precedence::{Precedence, PrecedenceTrait};
 use crate::scanner::Delimiter;
 use crate::set::{SyntaxSet, UNARY_OP, syntax_set};
@@ -119,8 +119,11 @@ pub fn code_expr_prec(p: &mut Parser, ctx: ExprContext, min_prec: Precedence) {
             if Precedence::Index < min_prec {
                 break;
             }
-            code_expression(p);
-            p.expect(SyntaxKind::RightBracket);
+            {
+                let p = &mut p.in_group(SyntaxKind::RightBracket);
+                code_expression(p);
+                p.expect(SyntaxKind::RightBracket);
+            }
             p.wrap(m, SyntaxKind::IndexAccess);
             continue;
         }
@@ -252,16 +255,23 @@ fn primary_expr(p: &mut Parser, ctx: ExprContext) {
         | SyntaxKind::Bool
         | SyntaxKind::Str
         | SyntaxKind::Ident => p.eat(),
-        _ => err_expected_expression(
-            p,
-            Some(syntax_set!(
+        // A rule around the expression can use this token, so leave it in place.
+        _ if p.at_recovery() => {
+            p.insert_error_before("expected the start of an expression")
+                .with_code(&E0008_EXPECTED_EXPRESSION)
+                .with_label_message("expected an expression here")
+                .with_hint("expressions can be values, operations, function calls, blocks, etc.");
+        }
+        _ => {
+            let recover = p.recovery().union(syntax_set!(
                 LineBreak,
                 Semicolon,
                 RightBrace,
                 RightParen,
                 RightBracket
-            )),
-        ),
+            ));
+            err_expected_expression(p, Some(recover));
+        }
     }
 }
 
@@ -350,14 +360,13 @@ fn import(p: &mut Parser) {
     if p.at(SyntaxKind::LeftBrace) {
         let items_marker = p.marker();
         p.assert(SyntaxKind::LeftBrace);
-        let mut items = Repeat::new(set::TERMINATOR, "an import item");
-        while items.next(p) {
+        let mut items = Repeat::separated(
+            syntax_set!(RightBrace),
+            "an import item",
+            Separator::comma("expected a comma between import items"),
+        );
+        while let Some(p) = &mut items.next(p) {
             import_item(p);
-
-            if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
-                p.insert_error_before("expected a comma between import items")
-                    .with_label_message("help: insert a comma here");
-            }
         }
 
         p.expect_closing_delimiter(items_marker, SyntaxKind::RightBrace);
@@ -383,17 +392,15 @@ fn array(p: &mut Parser) {
 
     p.assert(SyntaxKind::LeftBracket);
 
-    let mut elements = Repeat::new(set::TERMINATOR, "an array element");
-    while elements.next(p) {
-        if !p.at_set(set::EXPR) {
-            p.unexpected("expected an expression in array list", None);
-            continue;
-        }
-
-        code_expression(p);
-
-        if !p.current().is_terminator() {
-            p.expect_or_recover(SyntaxKind::Comma, syntax_set!(RightBracket));
+    let mut elements = Repeat::separated(
+        syntax_set!(RightBracket),
+        "an array element",
+        Separator::comma("expected a comma between array elements"),
+    );
+    while let Some(p) = &mut elements.next(p) {
+        // The list reports or leaves a token that starts no expression.
+        if p.at_set(set::EXPR) {
+            code_expression(p);
         }
     }
 
@@ -412,7 +419,8 @@ pub fn block(p: &mut Parser) {
 
     statements::code(p, syntax_set!(End, RightBrace, RightParen, RightBracket));
 
-    if !p.expect_closing_delimiter(m, SyntaxKind::RightBrace) {
+    // A wrong closer belongs to this block unless a rule around it is waiting for it.
+    if !p.expect_closing_delimiter(m, SyntaxKind::RightBrace) && !p.at_recovery() {
         p.eat();
     }
 
@@ -431,6 +439,7 @@ fn parenthesized(p: &mut Parser) -> bool {
     let mut okay = true;
     let m = p.marker();
     p.assert(SyntaxKind::LeftParen);
+    let p = &mut p.in_group(SyntaxKind::RightParen);
     if p.at_set(set::EXPR) {
         code_expr_prec(p, ExprContext::Expr, Precedence::Lowest);
     } else if !p.at(SyntaxKind::RightParen) {
@@ -439,8 +448,9 @@ fn parenthesized(p: &mut Parser) -> bool {
     }
 
     if !p.expect_closing_delimiter(m, SyntaxKind::RightParen) {
-        // If the closing parenthesis is missing or incorrect, try to recover
-        p.recover_until(syntax_set!(RightParen, LineBreak, Semicolon));
+        // Skip to the closer or to a token a rule around the group can use.
+        let recover = p.recovery().add(SyntaxKind::LineBreak);
+        p.recover_until(recover);
         p.eat_if(SyntaxKind::RightParen);
         okay = false;
     }
