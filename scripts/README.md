@@ -10,9 +10,12 @@ pwsh -NoProfile -File scripts/check.ps1
 pwsh -NoProfile -File scripts/test.ps1
 ```
 
-`check.ps1` runs formatting, strict Clippy, and workspace tests sequentially. It stops
-on the first nonzero native exit code and reports the failed command. `test.ps1` runs
-the tooling contract tests without Pester or another test-module dependency.
+`check.ps1` first checks crate dependencies against the layer map in the root
+`Cargo.toml` and checks that every tracked Rust `TODO` outside vendored crates names an open
+ticket in `docs/tickets/`; each check lists every violation it finds. It then runs
+formatting, strict Clippy, and workspace tests sequentially. It stops on the first failed
+check or nonzero native exit code and reports it. `test.ps1` runs the tooling contract tests
+without Pester or another test-module dependency.
 
 ## Bounded inspection
 

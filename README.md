@@ -116,7 +116,8 @@ Run the same fail-fast workspace checks used by CI with PowerShell 7:
 pwsh -NoProfile -File scripts/check.ps1
 ```
 
-The command checks formatting, strict Clippy, and workspace tests in that order.
+The command checks crate layering, TODO tickets, formatting, strict Clippy, and workspace
+tests in that order.
 When changing repository tooling, also run `pwsh -NoProfile -File scripts/test.ps1`.
 CI runs both commands on Linux and Windows.
 

@@ -4,6 +4,35 @@ Working on one part of Compose requires knowing only that part and the contracts
 uses. Layers, contracts, and depth keep that true: a reader never needs another module's
 internals, and a change stays inside the module it concerns.
 
+## Layer map
+
+Workspace crates are grouped into layers. A crate depends only on lower layers and on crates
+listed before it in its own layer. The `[workspace.metadata.layering]` table in the root
+`Cargo.toml` assigns every crate to a layer, and `scripts/check.ps1` enforces the rules below.
+
+| Layer | Responsibility |
+|---|---|
+| `foundation` | Shared mechanics and cross-phase identities: typed IDs, the error-code registry, procedural macros, type identities. |
+| `source` | Parsing, and source and project structure. |
+| `language-core` | Core definitions, the native library, the VM, and `World` host services. |
+| `semantics` | Name resolution, then type checking. |
+| `ir` | Typed IR emission and verification. |
+| `tools` | Developer tooling over the pipeline: formatting, documentation, the language server. |
+| `hosts` | Entry points and embedders: the CLI, WebAssembly, the site server, the documentation book. |
+
+Two side layers sit outside the order:
+
+- **Test tooling** supplies fixtures and staged-test harnesses. A crate takes it as a
+  dev-dependency or as an optional dependency behind a `fixture` feature. Crates listed as
+  documentation testers, whose job includes staged testing of documentation, may also take it
+  as a normal dependency.
+- **Vendored** crates are forks of third-party code. Any crate may depend on them. The
+  standards do not apply inside them; keep changes to them minimal and mark each as a fork
+  patch. Their types count as third-party types at seams.
+
+A new crate is placed in the table in the change that adds it. Module dependencies inside a
+crate follow the same downward direction; review checks them.
+
 ## Contracts
 
 A consumer relies on an abstraction's contract and nothing else. When correct use requires

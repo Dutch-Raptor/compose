@@ -25,4 +25,5 @@ and references stay valid. Remove every `TODO` naming the ticket in the same cha
 ## TODOs
 
 A `TODO` in source names an open ticket: `TODO(T-0001): <what is left here>`. Each ticket may be
-named by several TODOs; each TODO names exactly one ticket.
+named by several TODOs; each TODO names exactly one ticket. `scripts/check.ps1` rejects tracked
+Rust TODOs outside vendored crates that name no ticket, a missing ticket, or a done ticket.

@@ -63,6 +63,43 @@ itertools = "0.14.0"
 fxhash = "0.2.1"
 serde = { version = "1.0", features = ["derive"] }
 
+# Crate layer map, enforced by scripts/check.ps1. docs/standards/layers-and-contracts.md
+# describes each layer's responsibility and the dependency rules.
+[workspace.metadata.layering]
+test-tooling = ["compose-test-support", "compose-error-codes-doc-tests"]
+vendored = ["compose-codespan-reporting", "compose-editor"]
+# Crates whose job includes staged testing of documentation.
+documentation-testers = ["compose-doc", "compose-error-codes-doc-tests", "compose"]
+
+# Lowest layer first. Within a layer, a crate may depend only on crates listed before it.
+[[workspace.metadata.layering.layers]]
+name = "foundation"
+crates = ["compose-utils", "compose-typeinfo", "compose-error-codes", "compose-macros"]
+
+[[workspace.metadata.layering.layers]]
+name = "source"
+crates = ["compose-syntax", "compose-project"]
+
+[[workspace.metadata.layering.layers]]
+name = "language-core"
+crates = ["compose-library"]
+
+[[workspace.metadata.layering.layers]]
+name = "semantics"
+crates = ["compose-resolve", "compose-types"]
+
+[[workspace.metadata.layering.layers]]
+name = "ir"
+crates = ["compose-ir"]
+
+[[workspace.metadata.layering.layers]]
+name = "tools"
+crates = ["compose-format", "compose-doc", "compose-doc-macros", "compose-lsp"]
+
+[[workspace.metadata.layering.layers]]
+name = "hosts"
+crates = ["compose-cli", "compose-wasm", "compose-site-server", "compose"]
+
 [workspace.lints.rust]
 unused_must_use = "deny"
 unreachable_pub = "deny"
