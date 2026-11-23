@@ -1,43 +1,51 @@
 /*
- * Design tokens for the Compose site.
+ * Design tokens for the Compose site: the Workbench direction.
  *
- * PROVISIONAL: this neutral set lets the playground ship while a visual
- * direction is chosen from the prototypes in web/prototypes. The layering is
- * meant to stay: primitives hold raw values, semantic tokens name their role,
- * and components use only semantic tokens. Changing direction should replace
- * primitives and the semantic mapping, not component styles.
+ * Cool slate surfaces, a teal accent, and an always-dark terminal for compiler
+ * output. Primitives hold raw values, semantic tokens name their role, and
+ * components use only semantic tokens, so a palette change touches this file
+ * alone. The prototypes this was chosen from are on the
+ * `prototype/playground-design` branch.
  *
  * Every foreground/background pairing below meets WCAG 2.2 AA (4.5:1 for text,
  * 3:1 for UI boundaries) in both themes.
  */
 
 :root {
-  /* Primitives: neutral ramp */
-  --gray-0: #ffffff;
-  --gray-50: #f6f7f9;
-  --gray-100: #eceef2;
-  --gray-200: #d9dde4;
-  --gray-400: #8a93a3;
-  --gray-500: #646d7c;
-  --gray-600: #4a5260;
-  --gray-800: #23272f;
-  --gray-850: #1b1e24;
-  --gray-900: #14161b;
-  --gray-950: #0d0e12;
+  /* Primitives: slate ramp, light to dark */
+  --slate-0: #ffffff;
+  --slate-50: #f4f6f8;
+  --slate-100: #e8ecf0;
+  --slate-150: #e6edf3;
+  --slate-200: #d5dbe2;
+  --slate-300: #9aa6b4;
+  --slate-400: #8b97a7;
+  --slate-500: #5f6b7a;
+  --slate-600: #4b5767;
+  --slate-800: #252c36;
+  --slate-850: #151a21;
+  --slate-875: #0f1720;
+  --slate-900: #0e1116;
+  --slate-925: #0b0e13;
+  --slate-950: #0a0d11;
 
   /* Primitives: hues */
-  --blue-400: #79a8ff;
-  --blue-600: #2156c9;
-  --violet-400: #c3a2ff;
-  --violet-600: #6d3fc0;
-  --green-400: #7fd18b;
-  --green-700: #2c6e36;
-  --amber-400: #f0b65e;
-  --amber-700: #8a5300;
-  --red-400: #ff8a80;
-  --red-600: #b3261e;
-  --teal-400: #5fd0c6;
-  --teal-700: #0f6c64;
+  --teal-300: #56d4dd;
+  --teal-400: #3fd0dd;
+  --teal-700: #006d7a;
+  --teal-950: #061014;
+  --blue-300: #79c0ff;
+  --blue-700: #1d4ed8;
+  --violet-300: #d2a8ff;
+  --violet-700: #8a2be2;
+  --green-300: #7ee787;
+  --green-700: #1f7a3a;
+  --amber-300: #ffa657;
+  --gold-300: #e3b341;
+  --amber-700: #9a5b00;
+  --red-300: #ff7b72;
+  --red-700: #b42318;
+  --ink-750: #16202b;
 
   /* Primitives: type, space, shape */
   --font-sans: "Inter Variable", system-ui, sans-serif;
@@ -52,72 +60,85 @@
   --space-4: 1rem;
   --space-6: 1.5rem;
   --space-8: 2rem;
-  --radius-sm: 4px;
-  --radius-md: 8px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+
+  /* The terminal is dark in both themes. */
+  --terminal-background: var(--slate-925);
+  --terminal-text: #d6dde6;
+  --terminal-muted: var(--slate-400);
+  --terminal-current: var(--ink-750);
+  --terminal-error: var(--red-300);
+  --terminal-warning: var(--gold-300);
+  --terminal-note: var(--green-300);
+  --terminal-help: var(--teal-300);
+  --terminal-secondary: var(--blue-300);
+  --terminal-gutter: var(--teal-300);
+  --terminal-link-hover: var(--teal-300);
 }
 
 /* Semantic tokens, light theme */
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  --surface-page: var(--gray-0);
-  --surface-raised: var(--gray-50);
-  --surface-sunken: var(--gray-100);
-  --border-subtle: var(--gray-200);
-  --border-strong: var(--gray-500);
-  --text-primary: var(--gray-900);
-  --text-secondary: var(--gray-600);
-  --accent: var(--blue-600);
-  --accent-contrast: var(--gray-0);
-  --focus-ring: var(--blue-600);
-  --danger: var(--red-600);
+  --surface-page: var(--slate-50);
+  --surface-raised: var(--slate-0);
+  --surface-sunken: var(--slate-100);
+  --border-subtle: var(--slate-200);
+  --border-strong: var(--slate-500);
+  --text-primary: var(--slate-875);
+  --text-secondary: var(--slate-600);
+  --accent: var(--teal-700);
+  --accent-contrast: var(--slate-0);
+  --focus-ring: var(--teal-700);
+  --danger: var(--red-700);
 
   /* Code */
-  --code-background: var(--gray-50);
-  --code-text: var(--gray-900);
-  --code-gutter: var(--gray-500);
-  --code-active-line: color-mix(in srgb, var(--blue-600) 6%, transparent);
-  --code-selection: color-mix(in srgb, var(--blue-600) 22%, transparent);
-  --code-keyword: var(--violet-600);
+  --code-background: var(--slate-0);
+  --code-text: var(--slate-875);
+  --code-gutter: var(--slate-500);
+  --code-active-line: color-mix(in srgb, var(--teal-700) 6%, transparent);
+  --code-selection: color-mix(in srgb, var(--teal-700) 22%, transparent);
+  --code-keyword: var(--violet-700);
   --code-string: var(--green-700);
   --code-number: var(--amber-700);
-  --code-comment: var(--gray-500);
+  --code-comment: var(--slate-500);
   --code-type: var(--teal-700);
-  --code-function: var(--blue-600);
-  --code-namespace: var(--gray-600);
-  --code-property: var(--gray-800);
-  --code-operator: var(--gray-600);
+  --code-function: var(--blue-700);
+  --code-namespace: var(--slate-600);
+  --code-property: var(--slate-875);
+  --code-operator: var(--slate-600);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --surface-page: var(--gray-900);
-    --surface-raised: var(--gray-850);
-    --surface-sunken: var(--gray-950);
-    --border-subtle: var(--gray-800);
-    --border-strong: var(--gray-400);
-    --text-primary: var(--gray-50);
-    --text-secondary: var(--gray-400);
-    --accent: var(--blue-400);
-    --accent-contrast: var(--gray-950);
-    --focus-ring: var(--blue-400);
-    --danger: var(--red-400);
+    --surface-page: var(--slate-900);
+    --surface-raised: var(--slate-850);
+    --surface-sunken: var(--slate-950);
+    --border-subtle: var(--slate-800);
+    --border-strong: var(--slate-400);
+    --text-primary: var(--slate-150);
+    --text-secondary: var(--slate-300);
+    --accent: var(--teal-400);
+    --accent-contrast: var(--teal-950);
+    --focus-ring: var(--teal-400);
+    --danger: var(--red-300);
 
-    --code-background: var(--gray-950);
-    --code-text: var(--gray-100);
-    --code-gutter: var(--gray-400);
-    --code-active-line: color-mix(in srgb, var(--blue-400) 7%, transparent);
-    --code-selection: color-mix(in srgb, var(--blue-400) 28%, transparent);
-    --code-keyword: var(--violet-400);
-    --code-string: var(--green-400);
-    --code-number: var(--amber-400);
-    --code-comment: var(--gray-400);
+    --code-background: var(--slate-900);
+    --code-text: var(--slate-150);
+    --code-gutter: var(--slate-400);
+    --code-active-line: color-mix(in srgb, var(--teal-400) 7%, transparent);
+    --code-selection: color-mix(in srgb, var(--teal-400) 28%, transparent);
+    --code-keyword: var(--violet-300);
+    --code-string: var(--green-300);
+    --code-number: var(--amber-300);
+    --code-comment: var(--slate-400);
     --code-type: var(--teal-400);
-    --code-function: var(--blue-400);
-    --code-namespace: var(--gray-200);
-    --code-property: var(--gray-100);
-    --code-operator: var(--gray-200);
+    --code-function: var(--blue-300);
+    --code-namespace: var(--slate-200);
+    --code-property: var(--slate-150);
+    --code-operator: var(--slate-200);
   }
 }
 
