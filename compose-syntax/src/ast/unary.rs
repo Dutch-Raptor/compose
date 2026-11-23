@@ -2,6 +2,7 @@
 
 use crate::ast::expr::Expr;
 use crate::ast::macros::node;
+use crate::ast::{after, expr_in};
 use crate::kind::SyntaxKind;
 use crate::precedence::{Precedence, PrecedenceTrait};
 
@@ -17,8 +18,12 @@ impl<'a> Unary<'a> {
             .unwrap_or(UnOp::Plus)
     }
 
+    /// The operand after the operator.
     pub fn expr(self) -> Expr<'a> {
-        self.0.cast_last()
+        expr_in(
+            self.0,
+            after(self.0, |kind| UnOp::from_kind(kind).is_some()),
+        )
     }
 }
 

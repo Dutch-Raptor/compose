@@ -1,7 +1,9 @@
 //! Binding, destructuring, and match-pattern views.
 
 use crate::ast::macros::node;
-use crate::ast::{AstNode, Expr, Ident, Named, Underscore, Unit};
+use crate::ast::{
+    AstNode, ErrorNode, Expr, Ident, Named, Underscore, Unit, after, expr_in, pattern_in,
+};
 use crate::{Span, SyntaxKind, SyntaxNode};
 
 #[derive(Debug, Clone, Copy)]
@@ -11,6 +13,10 @@ pub enum Pattern<'a> {
     Destructuring(Destructuring<'a>),
     LiteralPattern(LiteralPattern<'a>),
     TypedPattern(TypedPattern<'a>),
+    /// A required pattern that is missing or could not be parsed.
+    ///
+    /// Only slot accessors produce it; casting an error node to `Pattern` yields `None`.
+    Error(ErrorNode<'a>),
 }
 
 impl<'a> Pattern<'a> {
@@ -22,6 +28,7 @@ impl<'a> Pattern<'a> {
             Pattern::PlaceHolder(_) => vec![],
             Pattern::LiteralPattern(_) => vec![],
             Pattern::Single(_) => vec![],
+            Pattern::Error(_) => vec![],
         }
     }
 }
@@ -48,13 +55,8 @@ impl<'a> AstNode<'a> for Pattern<'a> {
             Self::Destructuring(d) => d.to_untyped(),
             Self::LiteralPattern(lit) => lit.to_untyped(),
             Self::TypedPattern(typed_binding) => typed_binding.to_untyped(),
+            Self::Error(error) => error.to_untyped(),
         }
-    }
-}
-
-impl Default for Pattern<'_> {
-    fn default() -> Self {
-        Self::Single(Expr::default())
     }
 }
 
@@ -123,8 +125,13 @@ impl<'a> TypedPattern<'a> {
         self.0.cast_first()
     }
 
+    /// The pattern after the type name.
     pub fn pattern(self) -> Pattern<'a> {
-        self.0.cast_last()
+        let children = self.0.children().as_slice();
+        let ty = children
+            .iter()
+            .position(|node| node.kind() == SyntaxKind::Ident);
+        pattern_in(self.0, ty.map_or(&[], |at| &children[at + 1..]))
     }
 }
 
@@ -175,12 +182,17 @@ node! {
 }
 
 impl<'a> IsExpression<'a> {
+    /// The expression before `is`.
     pub fn expr(self) -> Expr<'a> {
-        self.0.cast_first()
+        expr_in(
+            self.0,
+            crate::ast::before(self.0, |kind| kind == SyntaxKind::IsKW),
+        )
     }
 
+    /// The pattern after `is`.
     pub fn pattern(self) -> Pattern<'a> {
-        self.0.cast_last()
+        pattern_in(self.0, after(self.0, |kind| kind == SyntaxKind::IsKW))
     }
 
     pub fn is_span(self) -> Span {

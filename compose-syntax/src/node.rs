@@ -215,6 +215,14 @@ impl SyntaxNode {
         }
     }
 
+    /// Returns the diagnostic data when this is an error node.
+    pub(crate) fn as_error(&self) -> Option<&SyntaxError> {
+        match &self.0 {
+            Repr::Error(e) => Some(&e.error),
+            _ => None,
+        }
+    }
+
     /// Returns mutable diagnostic data when this is an error node.
     ///
     /// Copy-on-write cloning preserves other shared tree snapshots.

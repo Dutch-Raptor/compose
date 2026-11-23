@@ -276,10 +276,10 @@ impl Body<'_, '_> {
             )),
         };
         let Pattern::Single(Expr::Ident(name)) = binding.pattern() else {
-            let unavailable = self.error(
-                binding.pattern().span(),
-                "only simple local bindings are supported",
-            );
+            let unavailable = match binding.pattern() {
+                Pattern::Error(error) => self.syntax_error(error),
+                pattern => self.error(pattern.span(), "only simple local bindings are supported"),
+            };
             for name in binding.pattern().bindings() {
                 self.bind_local(
                     name,

@@ -14,7 +14,7 @@ impl<'a> ClassDecl<'a> {
     pub fn documentation(self) -> Option<ecow::EcoString> {
         crate::ast::documentation(self.0)
     }
-    
+
     pub fn is_public(self) -> bool {
         self.0
             .children()
@@ -66,8 +66,12 @@ node! {
 }
 
 impl<'a> ClassLiteral<'a> {
+    /// The class named before `{`.
     pub fn target(self) -> Expr<'a> {
-        self.0.cast_first()
+        crate::ast::expr_in(
+            self.0,
+            crate::ast::before(self.0, |kind| kind == SyntaxKind::LeftBrace),
+        )
     }
 
     pub fn fields(self) -> impl DoubleEndedIterator<Item = ClassLiteralField<'a>> {
@@ -84,8 +88,18 @@ impl<'a> ClassLiteralField<'a> {
         self.0.cast_first()
     }
 
+    /// The value after `:`, or the field name itself in shorthand such as `Point { x }`.
     pub fn value(self) -> Expr<'a> {
-        self.0.cast_last()
+        let has_colon = self
+            .0
+            .children()
+            .any(|node| node.kind() == SyntaxKind::Colon);
+        let slot = if has_colon {
+            crate::ast::after(self.0, |kind| kind == SyntaxKind::Colon)
+        } else {
+            self.0.children().as_slice()
+        };
+        crate::ast::expr_in(self.0, slot)
     }
 }
 

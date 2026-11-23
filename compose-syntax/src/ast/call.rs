@@ -2,7 +2,7 @@
 
 use crate::SyntaxNode;
 use crate::ast::macros::node;
-use crate::ast::{AstNode, Expr, Named};
+use crate::ast::{AstNode, Expr, Named, before, expr_in};
 use crate::kind::SyntaxKind;
 
 node! {
@@ -10,8 +10,9 @@ node! {
 }
 
 impl<'a> FuncCall<'a> {
+    /// The called expression before the arguments.
     pub fn callee(self) -> Expr<'a> {
-        self.0.cast_first()
+        expr_in(self.0, before(self.0, |kind| kind == SyntaxKind::Args))
     }
     pub fn args(self) -> Args<'a> {
         self.0.cast_last()

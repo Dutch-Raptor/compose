@@ -452,7 +452,9 @@ impl Body<'_, '_> {
             None => Ty::Unit,
         };
 
-        if let Pattern::Single(Expr::Ident(name)) = node.binding() {
+        if let Pattern::Error(_) = node.binding() {
+            // A broken binding pattern is already reported and binds nothing.
+        } else if let Pattern::Single(Expr::Ident(name)) = node.binding() {
             self.bind(
                 name,
                 if completes {

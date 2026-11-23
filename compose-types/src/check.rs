@@ -1003,17 +1003,23 @@ impl<Interfaces> Checker<'_, Interfaces> {
         node: &Node,
         message: &str,
     ) -> DeclaredType {
-        let node = node.to_untyped();
-        // A parser-owned hole keeps its original cause rather than being diagnosed again.
+        DeclaredType::Unknown(self.syntax_cause(node.to_untyped(), message))
+    }
+
+    /// Returns the cause of the first syntax error inside `node`.
+    ///
+    /// A parser-owned hole keeps its original cause rather than being diagnosed again;
+    /// `message` is reported at `node` only if the parser reported nothing there.
+    pub(crate) fn syntax_cause(&mut self, node: &SyntaxNode, message: &str) -> DiagnosticId {
         if let Some(cause) = node
             .errors()
             .first()
             .and_then(|e| self.source.ids.get_expr_id(e.span))
             .and_then(|id| self.diagnostics.root(id))
         {
-            return DeclaredType::Unknown(*cause);
+            return *cause;
         }
-        DeclaredType::Unknown(self.error(node.span(), message))
+        self.error(node.span(), message)
     }
 }
 

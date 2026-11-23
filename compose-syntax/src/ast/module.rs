@@ -253,7 +253,7 @@ node! {
 
 impl<'a> ImportItem<'a> {
     pub fn path(self) -> Expr<'a> {
-        self.0.cast_first()
+        crate::ast::expr_in(self.0, self.0.children().as_slice())
     }
 
     pub fn alias(self) -> Option<Ident<'a>> {

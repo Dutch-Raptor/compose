@@ -6,7 +6,7 @@
 use super::Body;
 use crate::declared::{InstantiateDeclaration, LowerDeclared};
 use crate::{CallArgumentSlot, Completion, OriginKind, Ty};
-use compose_syntax::ast::{AstNode, BinOp, Binary, Expr, UnOp, Unary};
+use compose_syntax::ast::{AstNode, BinOp, Binary, ErrorNode, Expr, UnOp, Unary};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Body<'_, '_> {
@@ -249,9 +249,22 @@ impl Body<'_, '_> {
             }
             Expr::PathAccess(path) => return self.associated(path, span),
             Expr::FuncCall(call) => return self.call(call),
+            Expr::Error(error) => self.syntax_error(error),
             _ => self.error(span, "unsupported expression in static checking"),
         };
         Completion::Value(ty)
+    }
+
+    /// `syntax_error` gives a missing or unparsable piece an unknown type caused by its
+    /// syntax error, so nothing that uses it is reported again.
+    pub(super) fn syntax_error(&mut self, error: ErrorNode<'_>) -> Ty {
+        let cause = self
+            .file
+            .syntax_cause(error.to_untyped(), "expected an expression");
+        self.solver.import_error(
+            cause,
+            self.file.origin(error.span(), OriginKind::Definition),
+        )
     }
 
     /// `unary_expression` checks the operand against the operator's required type.

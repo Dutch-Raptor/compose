@@ -1,6 +1,5 @@
 //! Conditional and loop views shared by resolution and type checking.
 
-use crate::SyntaxNode;
 use crate::ast::macros::node;
 use crate::ast::pattern::Pattern;
 use crate::ast::{CodeBlock, Expr};
@@ -55,16 +54,26 @@ impl<'a> ForLoop<'a> {
         self.0.cast_last()
     }
 
+    /// The binding pattern before `in`.
     pub fn binding(self) -> Pattern<'a> {
-        self.0.cast_first()
+        crate::ast::pattern_in(
+            self.0,
+            crate::ast::before(self.0, |kind| kind == SyntaxKind::InKW),
+        )
     }
 
+    /// The iterated expression after `in`, up to the `)` or, without one, the body.
     pub fn iterable(self) -> Expr<'a> {
-        self.0
-            .children()
-            .skip_while(|n| n.kind() != SyntaxKind::InKW)
-            .find_map(SyntaxNode::cast)
-            .unwrap_or_default()
+        let rest = crate::ast::after(self.0, |kind| kind == SyntaxKind::InKW);
+        let end = rest
+            .iter()
+            .position(|node| node.kind() == SyntaxKind::RightParen)
+            .or_else(|| {
+                rest.iter()
+                    .rposition(|node| node.kind() == SyntaxKind::CodeBlock)
+            })
+            .unwrap_or(rest.len());
+        crate::ast::expr_in(self.0, &rest[..end])
     }
 }
 
@@ -97,7 +106,7 @@ node! {
 
 impl<'a> Condition<'a> {
     pub fn expr(self) -> Expr<'a> {
-        self.0.cast_first()
+        crate::ast::expr_in(self.0, self.0.children().as_slice())
     }
 }
 

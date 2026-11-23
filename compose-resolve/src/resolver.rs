@@ -517,7 +517,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                     bind(self, ident);
                 }
             }
-            Pattern::PlaceHolder(_) | Pattern::LiteralPattern(_) => {}
+            // A broken pattern binds nothing; its error is already reported.
+            Pattern::PlaceHolder(_) | Pattern::LiteralPattern(_) | Pattern::Error(_) => {}
             Pattern::Destructuring(destruct) => {
                 for item in destruct.items() {
                     match item {
@@ -549,7 +550,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         trace_fn!("resolve expression", "expression: {}", expression.to_text());
         match expression {
             Expr::Unary(un) => self.resolve_expression(un.expr()),
-            Expr::Unit(_) | Expr::Int(_) | Expr::Str(_) | Expr::Bool(_) => {}
+            // A broken expression names nothing; its error is already reported.
+            Expr::Unit(_) | Expr::Int(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Error(_) => {}
             Expr::Ident(ident) => {
                 let _ = self.record_usage(ident);
             }

@@ -69,7 +69,6 @@ node! {
 }
 
 impl<'a> FnItem<'a> {
-    
     /// Whether this member requires type-directed interface evidence.
     pub fn is_concrete(self) -> bool {
         self.0
@@ -154,8 +153,13 @@ impl<'a> Param<'a> {
             _ => None,
         }
     }
+    /// The parameter's pattern or default pair.
     pub fn kind(self) -> ParamKind<'a> {
-        self.0.cast_first()
+        let children = self.0.children().as_slice();
+        children
+            .iter()
+            .find_map(SyntaxNode::cast)
+            .unwrap_or_else(|| ParamKind::Pos(crate::ast::pattern_in(self.0, children)))
     }
 
     pub fn type_annotation(self) -> Option<Type<'a>> {
@@ -184,12 +188,6 @@ pub enum ParamKind<'a> {
     Pos(Pattern<'a>),
     /// A parameter with a default expression, such as `help = "try it like this"`.
     Defaulted(Named<'a>),
-}
-
-impl<'a> Default for ParamKind<'a> {
-    fn default() -> Self {
-        Self::Pos(Pattern::default())
-    }
 }
 
 impl<'a> AstNode<'a> for ParamKind<'a> {
@@ -221,16 +219,25 @@ impl<'a> Named<'a> {
         self.0.cast_first()
     }
 
+    /// The value after the last `:` or `=`.
     pub fn expr(self) -> Expr<'a> {
-        self.0.cast_last()
+        crate::ast::expr_in(self.0, crate::ast::after_last(self.0, is_named_separator))
     }
 
     /// The right hand of the pair as a pattern.
     ///
     /// This should only be used in `destructuring`
     pub fn pattern(self) -> Pattern<'a> {
-        self.0.cast_last()
+        crate::ast::pattern_in(self.0, crate::ast::after_last(self.0, is_named_separator))
     }
+}
+
+/// Returns whether `kind` separates a name from its value in a [`Named`] pair.
+///
+/// An argument and a destructuring item use `:`; a parameter default uses `=` after an
+/// optional `: Type`.
+fn is_named_separator(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::Colon | SyntaxKind::Eq)
 }
 
 #[cfg(test)]

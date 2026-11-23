@@ -1,8 +1,8 @@
 //! Match-expression and arm views.
 
-use crate::ast::Expr;
 use crate::ast::Pattern;
 use crate::ast::macros::node;
+use crate::ast::{Expr, after, before, expr_in};
 use crate::{SyntaxKind, SyntaxNode};
 
 node! {
@@ -10,8 +10,9 @@ node! {
 }
 
 impl<'a> MatchExpression<'a> {
+    /// The scrutinee before the arms.
     pub fn expr(self) -> Expr<'a> {
-        self.0.cast_first()
+        expr_in(self.0, before(self.0, |kind| kind == SyntaxKind::LeftBrace))
     }
 
     pub fn match_arms(self) -> impl DoubleEndedIterator<Item = MatchArm<'a>> {
@@ -31,18 +32,21 @@ impl<'a> MatchArm<'a> {
             .filter_map(SyntaxNode::cast)
     }
 
+    /// The guard between `if` and `=>`, present whenever the arm has an `if`.
     pub fn guard(self) -> Option<Expr<'a>> {
         self.0
             .children()
-            // Dont look past the arrow
-            .take_while(|node| !matches!(node.kind(), SyntaxKind::Arrow))
-            // Get the expression after the `if` keyword
-            .skip_while(|node| !matches!(node.kind(), SyntaxKind::IfKW))
-            .skip(1) // skip the `if` keyword
-            .find_map(SyntaxNode::cast)
+            .any(|node| node.kind() == SyntaxKind::IfKW)
+            .then(|| {
+                expr_in(
+                    self.0,
+                    crate::ast::between(self.0, SyntaxKind::IfKW, SyntaxKind::Arrow),
+                )
+            })
     }
 
+    /// The arm's value after `=>`.
     pub fn expr(self) -> Expr<'a> {
-        self.0.cast_last()
+        expr_in(self.0, after(self.0, |kind| kind == SyntaxKind::Arrow))
     }
 }

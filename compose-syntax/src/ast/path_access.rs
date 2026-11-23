@@ -1,7 +1,8 @@
 //! Namespace path-access expression views.
 
+use crate::SyntaxKind;
 use crate::ast::macros::node;
-use crate::ast::{Expr, Ident};
+use crate::ast::{Expr, Ident, before, expr_in};
 
 node! { struct QualifiedType }
 impl<'a> QualifiedType<'a> {
@@ -18,8 +19,12 @@ node! {
 }
 
 impl<'a> PathAccess<'a> {
+    /// The expression before `::`.
     pub fn target(self) -> Expr<'a> {
-        self.0.cast_first()
+        expr_in(
+            self.0,
+            before(self.0, |kind| kind == SyntaxKind::ColonColon),
+        )
     }
 
     pub fn member(self) -> Ident<'a> {

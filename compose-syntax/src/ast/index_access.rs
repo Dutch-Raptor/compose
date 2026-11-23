@@ -1,7 +1,8 @@
 //! Indexed-access expression views.
 
-use crate::ast::Expr;
+use crate::SyntaxKind;
 use crate::ast::macros::node;
+use crate::ast::{Expr, before, between, expr_in};
 
 node! {
     /// A `target[index]` index access.
@@ -9,13 +10,19 @@ node! {
 }
 
 impl<'a> IndexAccess<'a> {
-    /// The target of the index expression
+    /// The indexed expression before `[`.
     pub fn target(self) -> Expr<'a> {
-        self.0.cast_first()
+        expr_in(
+            self.0,
+            before(self.0, |kind| kind == SyntaxKind::LeftBracket),
+        )
     }
 
-    /// The index of the index expression
+    /// The index between the brackets.
     pub fn index(self) -> Expr<'a> {
-        self.0.cast_last()
+        expr_in(
+            self.0,
+            between(self.0, SyntaxKind::LeftBracket, SyntaxKind::RightBracket),
+        )
     }
 }

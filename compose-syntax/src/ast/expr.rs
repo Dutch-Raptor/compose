@@ -11,7 +11,9 @@ use crate::ast::{
     Array, AstNode, Binary, ForLoop, Ident, IndexAccess, Int, IsExpression, Lambda, Parenthesized,
     WhileLoop,
 };
-use crate::ast::{Bool, CodeBlock, FieldAccess, FuncCall, PathAccess, QualifiedType, Str};
+use crate::ast::{
+    Bool, CodeBlock, ErrorNode, FieldAccess, FuncCall, PathAccess, QualifiedType, Str,
+};
 use crate::kind::SyntaxKind;
 
 /// An expression. The base of Compose. Any "statement" is an expression.
@@ -49,6 +51,10 @@ pub enum Expr<'a> {
     MatchExpression(MatchExpression<'a>),
     IsExpression(IsExpression<'a>),
     ClassLiteral(ClassLiteral<'a>),
+    /// A required expression that is missing or could not be parsed.
+    ///
+    /// Only slot accessors produce it; casting an error node to `Expr` yields `None`.
+    Error(ErrorNode<'a>),
 }
 
 impl<'a> AstNode<'a> for Expr<'a> {
@@ -112,12 +118,7 @@ impl<'a> AstNode<'a> for Expr<'a> {
             Self::MatchExpression(match_expression) => match_expression.to_untyped(),
             Self::IsExpression(is_expression) => is_expression.to_untyped(),
             Self::ClassLiteral(literal) => literal.to_untyped(),
+            Self::Error(error) => error.to_untyped(),
         }
-    }
-}
-
-impl Default for Expr<'_> {
-    fn default() -> Self {
-        Self::Unit(Unit::default())
     }
 }

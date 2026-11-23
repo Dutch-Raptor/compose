@@ -1,6 +1,7 @@
 //! Binary-expression views and operator semantics exposed to consumers.
 
 use crate::ast::{Expr, node};
+use crate::ast::{after, before, expr_in};
 use crate::kind::SyntaxKind;
 use crate::precedence::{Precedence, PrecedenceTrait};
 
@@ -94,12 +95,20 @@ node! {
 }
 
 impl<'a> Binary<'a> {
+    /// The operand before the operator.
     pub fn lhs(self) -> Expr<'a> {
-        self.0.cast_first()
+        expr_in(
+            self.0,
+            before(self.0, |kind| BinOp::from_kind(kind).is_some()),
+        )
     }
 
+    /// The operand after the operator.
     pub fn rhs(self) -> Expr<'a> {
-        self.0.cast_last()
+        expr_in(
+            self.0,
+            after(self.0, |kind| BinOp::from_kind(kind).is_some()),
+        )
     }
 
     pub fn op(self) -> BinOp {

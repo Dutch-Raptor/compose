@@ -2,7 +2,7 @@
 
 use crate::ast::pattern::Pattern;
 use crate::ast::ty::Type;
-use crate::ast::{AstNode, Expr, node};
+use crate::ast::{AstNode, Expr, after, before, expr_in, node, pattern_in};
 use crate::kind::SyntaxKind;
 use crate::{Span, SyntaxNode};
 
@@ -19,15 +19,21 @@ impl<'a> LetBinding<'a> {
         self.0.children().any(|n| n.kind() == SyntaxKind::Eq)
     }
 
+    /// The value after `=`, or `None` when the binding has no `=`.
+    ///
+    /// A binding with `=` always has a value, which is [`Expr::Error`] when it is missing
+    /// or could not be parsed.
     pub fn initial_value(self) -> Option<Expr<'a>> {
-        self.0
-            .children()
-            .skip_while(|n| n.kind() != SyntaxKind::Eq)
-            .find_map(SyntaxNode::cast)
+        self.has_initial_value()
+            .then(|| expr_in(self.0, after(self.0, |kind| kind == SyntaxKind::Eq)))
     }
 
+    /// The bound pattern before any `:` or `=`.
     pub fn pattern(self) -> Pattern<'a> {
-        self.0.cast_first()
+        let head = before(self.0, |kind| {
+            matches!(kind, SyntaxKind::Colon | SyntaxKind::Eq)
+        });
+        pattern_in(self.0, head)
     }
 
     pub fn is_mut(self) -> bool {

@@ -1,15 +1,17 @@
 //! Field-access expression views.
 
+use crate::SyntaxKind;
 use crate::ast::macros::node;
-use crate::ast::{Expr, Ident};
+use crate::ast::{Expr, Ident, before, expr_in};
 
 node! {
     struct FieldAccess
 }
 
 impl<'a> FieldAccess<'a> {
+    /// The expression before `.`.
     pub fn target(self) -> Expr<'a> {
-        self.0.cast_first()
+        expr_in(self.0, before(self.0, |kind| kind == SyntaxKind::Dot))
     }
     pub fn field(self) -> Ident<'a> {
         self.0.cast_last()

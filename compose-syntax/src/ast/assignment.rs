@@ -1,7 +1,7 @@
 //! Assignment-expression views and assignment operator classification.
 
-use crate::ast::Expr;
 use crate::ast::macros::node;
+use crate::ast::{Expr, after, before, expr_in};
 use crate::kind::SyntaxKind;
 
 node! {
@@ -9,8 +9,12 @@ node! {
 }
 
 impl<'a> Assignment<'a> {
+    /// The assigned place before the operator.
     pub fn lhs(self) -> Expr<'a> {
-        self.0.cast_first()
+        expr_in(
+            self.0,
+            before(self.0, |kind| AssignOp::from_kind(kind).is_some()),
+        )
     }
 
     pub fn op(self) -> AssignOp {
@@ -20,8 +24,12 @@ impl<'a> Assignment<'a> {
             .unwrap_or(AssignOp::Assign)
     }
 
+    /// The assigned value after the operator.
     pub fn rhs(self) -> Expr<'a> {
-        self.0.cast_last()
+        expr_in(
+            self.0,
+            after(self.0, |kind| AssignOp::from_kind(kind).is_some()),
+        )
     }
 }
 
