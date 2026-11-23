@@ -1,11 +1,10 @@
 //! Owned source text paired with its stable file identity and parsed tree.
 
 use crate::ast::ModuleContents;
-use crate::file::FileId;
+use crate::file::{FileId, FileTable, Lease};
 use crate::node::LinkedNode;
 use crate::{Span, SyntaxError, SyntaxNode, parse};
 use std::iter;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Immutable parsed Compose module source.
@@ -14,9 +13,11 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub struct Source(Arc<Repr>);
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Repr {
     id: FileId,
+    /// Keeps the identity's path resolvable while this source lives.
+    _lease: Lease,
     text: String,
     root_node: SyntaxNode,
     /// The byte indexes of the start of each line
@@ -24,23 +25,30 @@ struct Repr {
 }
 
 impl Source {
-    /// Parses module source loaded from `path`.
-    pub fn from_file(path: impl Into<PathBuf>, text: String) -> Self {
-        Self::new(FileId::new(path), text)
-    }
-
-    /// Parses module source under a synthetic display `name`.
+    /// Parses a standalone source under a synthetic display `name`.
+    ///
+    /// The source has a distinct identity, released when its last clone drops.
+    /// Sources that refer to each other, such as a program's modules, take their
+    /// identities from one shared [`FileTable`] instead.
     pub fn from_string(name: &str, text: impl Into<String>) -> Self {
-        Self::new(FileId::fake(name), text.into())
+        // The table lives until the source has taken its own lease.
+        let mut files = FileTable::new();
+        let id = files.fresh(name);
+        Self::new(id, text.into())
     }
 
-    /// Parses module source with an existing file identity.
+    /// Parses module source with a live identity from a [`FileTable`].
+    ///
+    /// The source keeps the identity live for as long as any clone exists, even
+    /// after the table is dropped.
     pub fn new(file_id: FileId, text: String) -> Self {
+        let lease = Lease::new(file_id);
         let line_starts = line_starts(&text, 0).collect();
         let root_node = parse(&text, file_id);
         Self(Arc::new(Repr {
             line_starts,
             id: file_id,
+            _lease: lease,
             text,
             root_node,
         }))

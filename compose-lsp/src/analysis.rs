@@ -226,10 +226,19 @@ impl Document {
         items.into_values().collect()
     }
     /// Checks an isolated document identified only by its URI.
-    pub(crate) fn new(uri: Uri, version: i32, text: String, library: &Library) -> FileResult<Self> {
+    ///
+    /// `id` names the document for diagnostics and must stay live while the
+    /// document is in use.
+    pub(crate) fn new(
+        id: FileId,
+        uri: Uri,
+        version: i32,
+        text: String,
+        library: &Library,
+    ) -> FileResult<Self> {
         // URIs are opaque identities. This also supports unsaved/untitled documents,
         // avoids platform-specific URI-to-path conversion, and never reads disk.
-        let source = Source::new(FileId::new(uri.as_str()), text.clone());
+        let source = Source::new(id, text.clone());
         let world = EditorWorld {
             source: source.clone(),
             library,
@@ -1166,6 +1175,7 @@ mod tests {
 
     fn document(text: &str) -> Document {
         Document::new(
+            FileId::new("file:///analysis.cmps"),
             "file:///analysis.cmps".parse().expect("uri"),
             3,
             text.into(),
@@ -1253,6 +1263,7 @@ mod tests {
         );
         // Expanded shorthand remains valid production source.
         let checked = super::Document::new(
+            FileId::new("untitled:renamed"),
             "untitled:renamed".parse().expect("uri"),
             1,
             renamed,

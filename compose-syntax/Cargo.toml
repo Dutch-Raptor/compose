@@ -3,6 +3,10 @@ name = "compose-syntax"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Process-lifetime file identities for tests: `FileId::new` and `FileId::fake`.
+testing = []
+
 [dependencies]
 ecow = { workspace = true }
 compose-utils = { path = "../compose-utils" }
@@ -12,3 +16,4 @@ extension-traits = { workspace = true }
 itertools = { workspace = true }
 
 [dev-dependencies]
+compose-syntax = { path = ".", features = ["testing"] }

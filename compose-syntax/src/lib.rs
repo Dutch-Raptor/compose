@@ -30,10 +30,11 @@ mod set;
 mod source;
 mod span;
 /// Assertion and inspection helpers for syntax-focused tests.
+#[cfg(any(test, feature = "testing"))]
 pub mod test_utils;
 mod vfs;
 
-pub use file::FileId;
+pub use file::{FileId, FileTable, VirtualPath};
 pub use fix::{
     Fix, FixBuilder, FixDisplay, FixPatchIndex, FixSnippet, Snippet, SnippetFixError,
     SnippetPlaceholder, SnippetTabStop,

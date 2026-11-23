@@ -84,7 +84,8 @@ impl SystemWorld {
             return Ok(source.clone());
         }
 
-        let path = file_id.path().as_path();
+        let path = file_id.path();
+        let path = path.as_path();
         let checked = self
             .project
             .checked_path(&DiskFiles, path)
@@ -134,10 +135,10 @@ impl World for SystemWorld {
     }
 
     fn name(&self, id: FileId) -> String {
-        id.path()
-            .0
+        let path = id.path();
+        path.0
             .strip_prefix(&self.project.boundary)
-            .unwrap_or(&id.path().0)
+            .unwrap_or(&path.0)
             .display()
             .to_string()
     }

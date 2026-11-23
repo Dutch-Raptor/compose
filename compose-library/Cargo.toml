@@ -16,3 +16,5 @@ strsim = "0.11.1"
 tap = { workspace = true }
 slotmap = "1.0.7"
 
+[dev-dependencies]
+compose-syntax = { workspace = true, features = ["testing"] }

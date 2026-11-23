@@ -1,6 +1,6 @@
 //! Revisioned file sources with optional in-memory editor overlays.
 
-use compose_syntax::{FileId, Source, Vfs};
+use compose_syntax::{FileId, FileTable, Source, Vfs};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,6 +39,8 @@ pub struct SourceSnapshot {
 pub struct SourceStore {
     /// The host file system every snapshot is read from.
     files: Arc<dyn Vfs>,
+    /// Identities of every source this store has named, released with it.
+    identities: FileTable,
     /// Snapshots of saved files, keyed by identity.
     disk: HashMap<PathBuf, SourceSnapshot>,
     /// Unsaved editor text, which wins over saved files.
@@ -63,6 +65,7 @@ impl SourceStore {
     pub fn new(files: Arc<dyn Vfs>) -> Self {
         Self {
             files,
+            identities: FileTable::new(),
             disk: HashMap::new(),
             overlays: HashMap::new(),
             revision: RevisionClock::default(),
@@ -73,6 +76,14 @@ impl SourceStore {
     #[must_use]
     pub fn files(&self) -> &dyn Vfs {
         &*self.files
+    }
+
+    /// Returns the identity of `path` for as long as this store lives.
+    ///
+    /// Hosts use it for sources they name themselves, such as untitled editor
+    /// buffers, so those identities share the store's lifetime.
+    pub fn intern(&mut self, path: impl Into<compose_syntax::VirtualPath>) -> FileId {
+        self.identities.intern(path)
     }
 
     /// Returns a shared handle to the host file system, for building another
@@ -90,7 +101,7 @@ impl SourceStore {
 
     fn snapshot(&mut self, path: &Path, text: String) -> SourceSnapshot {
         SourceSnapshot {
-            source: Source::new(FileId::new(path), text),
+            source: Source::new(self.identities.intern(path), text),
             revision: self.revision.advance(),
         }
     }

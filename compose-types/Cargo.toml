@@ -18,6 +18,7 @@ compose-library = {workspace = true}
 compose-resolve = {workspace = true}
 
 [dev-dependencies]
+compose-syntax = { workspace = true, features = ["testing"] }
 compose-types = { path = ".", features = ["fixture"] }
 compose-test-support.workspace = true
 

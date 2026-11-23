@@ -62,7 +62,10 @@ impl Workspace {
                 }
             }
         }
-        Ok(crate::analysis::Document::new(uri, version, text, library)?)
+        let id = self.sources.intern(uri.as_str());
+        Ok(crate::analysis::Document::new(
+            id, uri, version, text, library,
+        )?)
     }
 
     /// Reports whether a URI has a file path or enclosing package marker.

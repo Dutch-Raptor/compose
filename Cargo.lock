@@ -456,6 +456,7 @@ name = "compose-syntax"
 version = "0.1.0"
 dependencies = [
  "compose-error-codes",
+ "compose-syntax",
  "compose-utils",
  "ecow",
  "extension-traits",

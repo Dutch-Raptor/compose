@@ -398,7 +398,7 @@ impl FixtureFiles {
         marked: bool,
     ) -> std::io::Result<()> {
         let path = fixture_path(project, name)?;
-        let id = FileId::new(&path);
+        let id = self.store.intern(&path);
         if self.maps.contains_key(&id) {
             return Err(std::io::Error::other("duplicate normalized fixture file"));
         }
@@ -815,7 +815,7 @@ impl TestWorld {
             return Err(std::io::Error::other("invalid fixture path"));
         }
         let absolute = project.checked_path(self.store.files(), &self.boundary.join(relative))?;
-        let id = FileId::new(&absolute);
+        let id = self.store.intern(&absolute);
         let (text, markers) = if self.marked {
             strip_markers(text)?
         } else {
@@ -880,7 +880,7 @@ impl World for TestWorld {
         self.policy.clone()
     }
     fn entry_point(&self) -> FileId {
-        FileId::new(&self.entry)
+        self.graph.root().source.id()
     }
     fn source(&self, id: FileId) -> FileResult<Source> {
         self.maps
