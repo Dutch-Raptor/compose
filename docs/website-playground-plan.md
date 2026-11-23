@@ -108,8 +108,12 @@ differs from the plan above:
   `PlaygroundWorld` exists yet. It arrives with the Run milestone, when the
   interpreter needs a clock.
 - **Explaining error codes** in the editor is not built yet.
-- **Design system.** The site ships with provisional tokens. Three directions
-  are prototyped on `/playground?variant=A|B|C` in dev builds, awaiting a choice.
+- **Design system.** The Workbench direction was chosen: cool slate surfaces, a
+  teal accent, and an always-dark terminal beside the editor that shows the
+  compiler's report exactly as `compose check` prints it, served by the
+  `compose/diagnosticReport` request. Every header, location, and gutter line
+  number in it links back to the source. The prototypes are on the
+  `prototype/playground-design` branch.
 - **Deployment** is configured but has not run: it needs the Fly app created,
   the `FLY_API_TOKEN` secret, and a push to `main`. The GitHub Pages docs deploy
   stays until then.

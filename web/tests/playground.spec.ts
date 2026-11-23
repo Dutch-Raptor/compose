@@ -23,6 +23,35 @@ test("the language server colors and checks the program", async ({ page }) => {
   await expect(page.locator(".cm-lint-marker-error")).toHaveCount(1, { timeout: 5_000 });
 });
 
+test("the compiler output links back to the source", async ({ page }) => {
+  await openPlayground(page);
+  await replaceText(page, "fn main() {\n    missing;\n}\n");
+  const output = page.locator("#output-report");
+  await expect(output).toContainText("unresolved symbol `missing`", { timeout: 5_000 });
+  await expect(page.locator("#output-summary")).toHaveText(
+    "error: could not check main.cmps due to 1 previous error",
+  );
+  await expect(page.locator("#counts")).toHaveText("1 error, 0 warnings");
+
+  await output.getByRole("link", { name: "main.cmps:2:5" }).click();
+  await expect(page.locator("#cursor")).toHaveText("Ln 2, Col 5");
+  await expect(page.locator(".out-current")).toHaveCount(1);
+
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+Home");
+  await output.getByRole("link", { name: /unresolved symbol/ }).click();
+  await expect(page.locator("#cursor")).toHaveText("Ln 2, Col 12");
+});
+
+test("the divider resizes the output from the keyboard", async ({ page }) => {
+  await openPlayground(page);
+  const divider = page.getByRole("separator", { name: "Resize the compiler output" });
+  const before = Number(await divider.getAttribute("aria-valuenow"));
+  await divider.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(divider).toHaveAttribute("aria-valuenow", String(before + 5));
+});
+
 test("every example checks without errors", async ({ page }) => {
   await openPlayground(page);
   const ids = await page

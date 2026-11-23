@@ -29,8 +29,8 @@ the repository's `Dockerfile` and `fly.toml`.
 
 ## Layout
 
-- `src/playground/`: the editor, the worker, and the language-server
-  extensions for semantic tokens, quick fixes, and checked renames.
-- `src/styles/tokens.css`: design tokens. The current set is provisional until
-  a visual direction is chosen.
+- `src/playground/`: the editor, the worker, the language-server extensions
+  for semantic tokens, quick fixes, and checked renames, and the terminal pane
+  that shows the compiler's own report.
+- `src/styles/tokens.css`: design tokens for the Workbench direction.
 - `tests/`: browser tests, including axe checks of both color schemes.

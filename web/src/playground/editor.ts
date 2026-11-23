@@ -31,8 +31,11 @@ import {
 } from "@codemirror/view";
 import { Vim, vim } from "@replit/codemirror-vim";
 import { quickFix } from "./code-actions";
+import { type OutputElements, compilerOutput } from "./output";
 import { rename } from "./rename";
+import { diagnosticReports } from "./report";
 import { semanticTokens } from "./semantic-tokens";
+import { type StatusElements, statusBar } from "./status-bar";
 import { connectWorker } from "./transport";
 
 /** The URI the single playground document is opened under. */
@@ -72,6 +75,10 @@ export function createPlayground(options: {
   source: string;
   vim: boolean;
   onStatus: (status: string) => void;
+  /** Where to show the compiler's rendered report. */
+  output: OutputElements;
+  /** Where to show problem counts and the cursor position. */
+  status: StatusElements;
 }): Playground {
   defineExCommands();
   const client = new LSPClient({
@@ -82,6 +89,7 @@ export function createPlayground(options: {
       signatureHelp(),
       serverDiagnostics(),
       semanticTokens(),
+      diagnosticReports(),
     ],
   });
   options.onStatus("Loading the language server…");
@@ -126,6 +134,8 @@ export function createPlayground(options: {
     ]),
     EditorView.contentAttributes.of({ "aria-label": "Compose program" }),
     client.plugin(DOCUMENT_URI, "compose"),
+    compilerOutput(options.output),
+    statusBar(options.status),
   ];
 
   const view = new EditorView({

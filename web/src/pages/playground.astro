@@ -36,9 +36,30 @@ import { examples } from "../playground/examples";
           <dt>Vim</dt><dd><code>:fmt</code>, <code>:rename</code>, <code>:fix</code></dd>
         </dl>
       </details>
-      <p class="status" id="status" role="status" aria-live="polite"></p>
     </header>
-    <main id="main" class="editor" aria-label="Editor"></main>
+    <main id="main" class="workspace">
+      <div class="editor" id="editor"></div>
+      <div
+        class="divider"
+        id="divider"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-controls="output"
+        aria-label="Resize the compiler output"
+      ></div>
+      <section class="terminal" id="output" aria-labelledby="output-title">
+        <h2 class="visually-hidden" id="output-title">Compiler output</h2>
+        <p class="terminal-prompt" id="output-prompt">$ compose check main.cmps</p>
+        <div class="terminal-report" id="output-report"></div>
+        <p class="terminal-summary" id="output-summary"></p>
+      </section>
+    </main>
+    <footer class="statusbar">
+      <p id="status" role="status" aria-live="polite"></p>
+      <p id="counts"></p>
+      <p id="cursor"></p>
+    </footer>
   </div>
 </Base>
 
@@ -46,6 +67,7 @@ import { examples } from "../playground/examples";
   import { createPlayground } from "../playground/editor";
   import { examples } from "../playground/examples";
   import { readShared, shareUrl } from "../playground/share";
+  import { makeSplitter } from "../playground/splitter";
 
   const VIM_KEY = "compose.playground.vim";
   const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -57,11 +79,19 @@ import { examples } from "../playground/examples";
   vimToggle.checked = localStorage.getItem(VIM_KEY) === "on";
 
   const playground = createPlayground({
-    parent: byId("main"),
+    parent: byId("editor"),
     source: initial,
     vim: vimToggle.checked,
     onStatus: (text) => (status.textContent = text),
+    output: {
+      prompt: byId("output-prompt"),
+      report: byId("output-report"),
+      summary: byId("output-summary"),
+    },
+    status: { counts: byId("counts"), cursor: byId("cursor") },
   });
+
+  makeSplitter(byId("divider"), byId("main"), () => playground.view.requestMeasure());
 
   vimToggle.addEventListener("change", () => {
     localStorage.setItem(VIM_KEY, vimToggle.checked ? "on" : "off");
@@ -106,7 +136,7 @@ import { examples } from "../playground/examples";
 <style is:global>
   .playground {
     display: grid;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: auto minmax(0, 1fr) auto;
     height: 100dvh;
   }
 
@@ -115,9 +145,9 @@ import { examples } from "../playground/examples";
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2) var(--space-3);
-    padding: var(--space-2) var(--space-4);
+    padding: var(--space-1) var(--space-3);
     border-block-end: 1px solid var(--border-subtle);
-    background: var(--surface-raised);
+    background: var(--surface-sunken);
   }
 
   .brand {
@@ -163,14 +193,139 @@ import { examples } from "../playground/examples";
     color: var(--text-secondary);
   }
 
-  .status {
-    margin: 0 0 0 auto;
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
+  /* Editor and compiler output side by side; the divider sets the output's share. */
+  .workspace {
+    --output-share: 42%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 5px var(--output-share);
+    min-height: 0;
   }
 
   .editor {
     min-height: 0;
+    min-width: 0;
+  }
+
+  .divider {
+    background: var(--border-subtle);
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .divider:hover,
+  .divider:focus-visible {
+    background: var(--accent);
+    outline-offset: 0;
+  }
+
+  /* The compiler output: an always-dark terminal in either theme. */
+  .terminal {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    background: var(--terminal-background);
+    color: var(--terminal-text);
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    line-height: 1.45;
+  }
+
+  .terminal-prompt {
+    margin: 0;
+    padding: var(--space-2) var(--space-3) 0;
+    color: var(--terminal-muted);
+  }
+
+  .terminal-report {
+    flex: 1;
+    overflow: auto;
+    padding-block: var(--space-1);
+  }
+
+  .terminal-summary {
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    font-weight: 700;
+  }
+
+  .terminal-summary[data-state="error"] { color: var(--terminal-error); }
+  .terminal-summary[data-state="warning"] { color: var(--terminal-warning); }
+  .terminal-summary[data-state="ok"] { color: var(--terminal-note); }
+
+  .out-diagnostic {
+    padding: 0 var(--space-3) var(--space-3);
+  }
+
+  .out-current {
+    background: var(--terminal-current);
+  }
+
+  .out-head {
+    display: block;
+    color: inherit;
+    text-decoration: none;
+    white-space: pre-wrap;
+  }
+
+  .out-head:hover .out-message,
+  .out-head:focus-visible .out-message {
+    text-decoration: underline;
+  }
+
+  .out-body {
+    margin: 0;
+    font: inherit;
+    white-space: pre;
+  }
+
+  .out-link {
+    color: inherit;
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+  }
+
+  .out-link:hover {
+    color: var(--terminal-link-hover);
+    text-decoration-style: solid;
+  }
+
+  /* Roles from the CLI renderer, mapped to the terminal palette. */
+  .out-error, .out-label-error, .out-remove { color: var(--terminal-error); }
+  .out-warning, .out-label-warning, .out-replace { color: var(--terminal-warning); }
+  .out-note, .out-label-note, .out-add { color: var(--terminal-note); }
+  .out-help, .out-label-help { color: var(--terminal-help); }
+  .out-label-secondary { color: var(--terminal-secondary); }
+  .out-line-number, .out-border, .out-bullet { color: var(--terminal-gutter); }
+  .out-error, .out-warning, .out-note, .out-help, .out-message { font-weight: 700; }
+
+  .statusbar {
+    display: flex;
+    gap: var(--space-4);
+    padding: 2px var(--space-3);
+    background: var(--accent);
+    color: var(--accent-contrast);
+    font-size: 0.75rem;
+  }
+
+  .statusbar p {
+    margin: 0;
+  }
+
+  .statusbar #cursor {
+    margin-inline-start: auto;
+  }
+
+  /* Narrow screens: the output stacks under the editor. */
+  @media (max-width: 800px) {
+    .workspace {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr) 40%;
+    }
+
+    .divider {
+      display: none;
+    }
   }
 
   .editor .cm-editor {
