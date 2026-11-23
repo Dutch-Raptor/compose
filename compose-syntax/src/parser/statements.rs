@@ -10,7 +10,7 @@ use crate::parser::expressions::{code_expr_prec, code_expression};
 use crate::parser::items;
 use crate::parser::ty::parse_type;
 use crate::parser::{ExprContext, pattern};
-use crate::parser::{Parser, Repeat};
+use crate::parser::{Parsed, Parser, Repeat};
 use crate::precedence::Precedence;
 use crate::set::{ASSIGN_OP, MODULE_ITEMS, STATEMENT_ANCHORS, SyntaxSet, syntax_set};
 use crate::{SyntaxNode, set};
@@ -174,7 +174,9 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
             continue;
         }
 
+        let start = p.start();
         statement(p);
+        let outcome = p.finish(start);
 
         let last_node = p.last_node();
         let is_self_terminating = last_node.is_some_and(|node| {
@@ -182,11 +184,16 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
                 .contains(node.kind())
         });
 
-        if !is_self_terminating
-            && !p.end()
-            && !p.at_set(end_set)
-            && !p.eat_if(SyntaxKind::Semicolon)
-        {
+        if is_self_terminating || p.end() || p.at_set(end_set) || p.eat_if(SyntaxKind::Semicolon) {
+            continue;
+        }
+
+        // A statement that already reported an error is not also missing its `;`.
+        if matches!(outcome, Parsed::Recovered(_) | Parsed::Missing) {
+            continue;
+        }
+
+        if p.had_leading_newline() || p.at(SyntaxKind::RightBrace) || p.at_set(STATEMENT_ANCHORS) {
             let stmt_span = p
                 .last_node()
                 .map(SyntaxNode::span)
@@ -200,6 +207,13 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
                         .build(),
                 )
                 .with_label_message("help: insert a semicolon here");
+        } else {
+            // A token on the same line that cannot start a statement is more likely stray
+            // than the next statement, so it is reported instead of a missing `;`.
+            let found = p.current().descriptive_name();
+            p.insert_error_here("expected a semicolon after a statement")
+                .with_code(&E0006_UNTERMINATED_STATEMENT)
+                .with_label_message(eco_format!("expected `;`, found `{found}`"));
         }
     }
 }

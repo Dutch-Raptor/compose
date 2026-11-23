@@ -245,9 +245,7 @@ fn primary_expr(p: &mut Parser, ctx: ExprContext) {
             p.assert(SyntaxKind::RightParen);
             p.wrap(m, SyntaxKind::Unit)
         }
-        SyntaxKind::LeftParen => {
-            parenthesized(p);
-        }
+        SyntaxKind::LeftParen => parenthesized(p),
         SyntaxKind::ImportKW => import(p),
         // Already fully handled in the lexer
         SyntaxKind::Int
@@ -434,29 +432,22 @@ fn err_expected_expression(p: &mut Parser, recover_set: Option<SyntaxSet>) {
         .with_hint("expressions can be values, operations, function calls, blocks, etc.");
 }
 
-fn parenthesized(p: &mut Parser) -> bool {
+/// Parses a parenthesized expression; `()` is the unit literal and handled by the caller.
+fn parenthesized(p: &mut Parser) {
     trace_fn!("parse_parenthesized");
-    let mut okay = true;
     let m = p.marker();
     p.assert(SyntaxKind::LeftParen);
     let p = &mut p.in_group(SyntaxKind::RightParen);
-    if p.at_set(set::EXPR) {
-        code_expr_prec(p, ExprContext::Expr, Precedence::Lowest);
-    } else if !p.at(SyntaxKind::RightParen) {
-        err_expected_expression(p, None);
-        okay = false;
-    }
+    // A token that starts no expression is reported by the expression rule.
+    code_expr_prec(p, ExprContext::Expr, Precedence::Lowest);
 
     if !p.expect_closing_delimiter(m, SyntaxKind::RightParen) {
         // Skip to the closer or to a token a rule around the group can use.
         let recover = p.recovery().add(SyntaxKind::LineBreak);
         p.recover_until(recover);
         p.eat_if(SyntaxKind::RightParen);
-        okay = false;
     }
     p.wrap(m, SyntaxKind::Parenthesized);
-
-    okay
 }
 
 pub(in crate::parser) fn err_unclosed_delim(

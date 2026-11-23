@@ -133,7 +133,7 @@ impl Repeat {
             }
 
             if self.previous == Some(position) {
-                if p.at_set(outer) {
+                if p.at_recovery_in(outer) {
                     return None;
                 }
                 p.skip_unexpected(self.expected);
@@ -151,7 +151,7 @@ impl Repeat {
                     self.pending = false;
                     continue;
                 }
-                if p.at_set(outer) {
+                if p.at_recovery_in(outer) {
                     return None;
                 }
                 let error = p

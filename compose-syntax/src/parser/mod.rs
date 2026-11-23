@@ -357,13 +357,30 @@ impl<'s> Parser<'s> {
         recover_set: Option<SyntaxSet>,
     ) -> &mut SyntaxError {
         self.balanced &= !self.token.kind.is_grouping();
-        let message = message.into();
+        let message = match message.into() {
+            message if message.is_empty() => eco_format!("unexpected token {:?}", self.token.kind),
+            message => message,
+        };
         trace_log!("error_unexpected: {}", message);
         self.errors_reported += 1;
-        self.token.node.convert_to_error(match message.as_str() {
-            "" => eco_format!("unexpected token {:?}", self.token.kind),
-            _ => message,
-        });
+
+        // An error already reported at this position stands for this one too; the token is
+        // consumed as part of it.
+        if self.last_error_at == Some(self.token.start)
+            && let Some(existing) = self.error_here_mut()
+        {
+            if existing.message != message && !existing.notes.contains(&message) {
+                existing.with_note(message.clone());
+            }
+            self.merged_error = SyntaxError::new(message, self.token.node.span());
+            self.eat();
+            if let Some(recover_set) = recover_set {
+                self.recover_until(recover_set);
+            }
+            return &mut self.merged_error;
+        }
+
+        self.token.node.convert_to_error(message);
 
         let err_marker = self.marker();
 
@@ -403,7 +420,15 @@ impl<'s> Parser<'s> {
 
     /// Returns whether a rule enclosing the current one can use the current token.
     pub(crate) fn at_recovery(&self) -> bool {
-        self.at_set(self.recovery)
+        self.at_recovery_in(self.recovery)
+    }
+
+    /// Returns whether a rule that can use `set` can use the current token.
+    ///
+    /// The keyword anchors in [`LINE_ANCHORS`](crate::set::LINE_ANCHORS) count only at the
+    /// start of a line.
+    pub(crate) fn at_recovery_in(&self, set: SyntaxSet) -> bool {
+        self.at_set(set) && (!self.at_set(crate::set::LINE_ANCHORS) || self.had_leading_newline())
     }
 
     /// Reports the current opening delimiter as unexpected and consumes its whole group.
@@ -490,7 +515,8 @@ impl<'s> Parser<'s> {
     /// pointing to the `open_marker` as the source of the unclosed delimiter.
     ///
     /// When the node at `open_marker` is not the opening delimiter, the opener itself was
-    /// missing and has already been reported, so no second error is added.
+    /// missing and has already been reported, so no second error is added. An error already
+    /// reported at the current position gains a note instead.
     #[track_caller]
     pub(crate) fn expect_closing_delimiter(
         &mut self,
@@ -504,6 +530,16 @@ impl<'s> Parser<'s> {
 
         let opener = self.nodes.get(open_marker.0).map(SyntaxNode::kind);
         if opener != expected_closing.matching_delimiter() {
+            return false;
+        }
+
+        if self.last_error_at == Some(self.token.start)
+            && let Some(existing) = self.error_here_mut()
+        {
+            existing.with_note(eco_format!(
+                "expected `{}` to close the group opened earlier",
+                expected_closing.descriptive_name()
+            ));
             return false;
         }
 

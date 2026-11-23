@@ -1,13 +1,13 @@
 # Parser corpus baseline, compared by compose-syntax/tests/corpus.rs.
 # Regenerate with UPDATE_CORPUS_BASELINE=1 and review the diff.
 inputs 8772
-locality 47879 of 48620 untouched top-level items kept (98.5%)
+locality 47747 of 48401 untouched top-level items kept (98.6%)
 errors examples/assert.cmps 0
-errors examples/boxes.cmps 17
-errors examples/closure.cmps 11
+errors examples/boxes.cmps 15
+errors examples/closure.cmps 8
 errors examples/fibonacci.cmps 0
 errors examples/general_interfaces.cmps 0
-errors examples/i_heard_you_like_parens.cmps 5
+errors examples/i_heard_you_like_parens.cmps 4
 errors examples/iter_nth_optimisations.cmps 0
 errors examples/let_bindings.cmps 0
 errors examples/main.cmps 0
@@ -43,21 +43,21 @@ errors examples/user_defined_types/03_inherent_methods.cmps 0
 errors probe/missing-rhs-then-let 1
 errors probe/missing-rhs-typed-use 1
 errors probe/unclosed-string 2
-errors probe/unclosed-array-before-let 2
-errors probe/unclosed-call 2
+errors probe/unclosed-array-before-let 1
+errors probe/unclosed-call 1
 errors probe/unclosed-call-semicolon 1
 errors probe/unclosed-call-typed 1
-errors probe/stray-close 2
+errors probe/stray-close 1
 errors probe/empty-argument 1
 errors probe/unclosed-index 1
 errors probe/lambda-missing-default 1
 errors probe/lambda-missing-rhs 1
-errors probe/block-closed-by-paren 6
+errors probe/block-closed-by-paren 3
 errors probe/missing-separator 1
 errors probe/missing-initializer 1
 errors probe/missing-initializer-alone 1
 errors probe/missing-operand 1
-errors probe/unclosed-paren 3
+errors probe/unclosed-paren 1
 errors probe/unclosed-index-after-array 1
 errors probe/lambda-parenthesized-parameter 1
 errors probe/match-parenthesized-pattern 1

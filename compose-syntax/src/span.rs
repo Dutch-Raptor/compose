@@ -170,17 +170,16 @@ impl Span {
         self
     }
 
-    /// Returns a one-byte span beginning at this span's end.
+    /// Returns an empty span at this span's end.
+    ///
+    /// It stays inside the text this span covers, even at the end of the input.
     pub fn after(self) -> Self {
         if self.is_detached() {
             return self;
         }
 
-        let range = self.range().unwrap();
-        let end = range.end;
-        let at = end;
-
-        Span::new(self.id().unwrap(), at..at + 1)
+        let end = self.range().unwrap().end;
+        Span::new(self.id().unwrap(), end..end)
     }
 }
 

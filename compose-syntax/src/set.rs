@@ -139,6 +139,12 @@ pub const TERMINATOR: SyntaxSet =
 /// expression stops at them instead of consuming the next statement.
 pub const STATEMENT_ANCHORS: SyntaxSet = syntax_set![Semicolon, LetKW, FnKW, PubKW];
 
+/// Anchors that a rule around the current one can use only at the start of a line.
+///
+/// On the same line a stray `let` is more likely a typo than the next statement, so it
+/// is consumed as an error instead of ending the rule.
+pub const LINE_ANCHORS: SyntaxSet = syntax_set![LetKW, FnKW, PubKW];
+
 /// What a list keeps from the recovery set of the rule around it.
 ///
 /// Anchors and closers stay, because an element cannot run past them. The enclosing
