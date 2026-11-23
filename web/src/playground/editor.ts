@@ -132,7 +132,9 @@ export function createPlayground(options: {
       ...lintKeymap,
       indentWithTab,
     ]),
-    EditorView.contentAttributes.of({ "aria-label": "Compose program" }),
+    // The editable content is already in the tab order; the explicit tabindex
+    // lets checkers see that the scrolling region around it is keyboard-reachable.
+    EditorView.contentAttributes.of({ "aria-label": "Compose program", tabindex: "0" }),
     client.plugin(DOCUMENT_URI, "compose"),
     compilerOutput(options.output),
     statusBar(options.status),
