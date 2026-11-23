@@ -5,8 +5,9 @@ has typed. Recovery inserts errors without consuming tokens, so a repeating rule
 whose element neither consumes nor fails can run forever, adding one error node per
 iteration until memory is exhausted. Compose guarantees termination structurally:
 every list loop goes through one loop primitive, which measures each element's
-progress itself and either continues after progress, stops at its stop set, or
-consumes the current token, reporting it unless an error is already reported there.
+progress itself and either continues after progress, stops at its stop set or at a
+token a rule around it can use, or consumes the current token, reporting it unless
+an error is already reported there.
 Rules describe what they did through a `Parsed` outcome derived by the parser from
 its position and error count, never chosen by the rule, so a rule cannot claim
 progress it did not make.
@@ -31,5 +32,6 @@ nothing merges into an earlier error at the same position, so errors are bounded
 the number of tokens, and a debug-build node budget proportional to the input
 checks that bound; merges count against it, so a stall cannot grow a single error
 either. How a rule
-decides that a token belongs to an enclosing rule is a separate decision; the
-primitive's explicit stop set is the first answer.
+decides that a token belongs to an enclosing rule is a separate decision. The
+primitive's stop set was the first answer; it now scopes a recovery set per element,
+and delimited groups from a token-tree lexer may later replace both.

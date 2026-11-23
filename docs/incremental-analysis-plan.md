@@ -64,8 +64,8 @@ termination guarantee and its alternatives are recorded in ADR 0033.
   left the position unchanged it consumes the current token, reporting
   `expected X, got K` unless an error is already reported at that position. Every
   iteration therefore starts at a later position or the loop stops, whatever the
-  body does. Separators stay in the loop bodies, which skip them after an element
-  that made no progress.
+  body does. Separators stayed in the loop bodies until Milestone 3 moved them into
+  `Repeat`.
 - Rules that loops call return `Parsed`, a `#[must_use]` outcome: `Complete` and
   `Recovered` consumed input (without and with a reported error) and carry a
   `Progress` value only the parser can construct, `Absent` consumed and reported
@@ -118,44 +118,71 @@ for review.
 
 Baseline at `34aed7a`: the workspace passes 728 tests with 45 ignored. The corpus
 has 8,772 inputs, keeps 98.2% of untouched top-level items, has no lossy tree, and
-has 76 panicking mutations, all failed `assert`
-preconditions or an out-of-bounds index. Four examples written without semicolons
+has 76 panicking mutations, all failed `assert` preconditions or an out-of-bounds
+index; `74657f4` fixes all of them. Four examples written without semicolons
 (`boxes`, `closure`, `i_heard_you_like_parens`, `simple_maths`) report syntax
 errors.
 
-## Milestone 2: text-faithful error nodes
+## Milestone 2: text-faithful error nodes (done)
 
 Milestone 0 removed the copied text from `insert_error_here` and `insert_error_at`,
 because the copy made a wrapped node's span reach backwards and misplaced later
-errors. Error nodes now carry no text and skipped tokens appear once, so the tree
-should read back as the source. What remains is to confirm it with the harness and
-fix whatever it finds. Content hashing and reparse both need this.
+errors. Error nodes carry no text and skipped tokens appear once, and the
+Milestone 1 harness found no lossy tree on its first run, so the gate held without
+further work. Content hashing and reparse both rely on it.
 
 Gate: losslessness holds on the whole corpus with an empty known-violations list.
 
-## Milestone 3: recovery foundation
+## Milestone 3: recovery foundation (done)
 
-- A recovery set carried by the parser and scoped with a drop guard, so rules
-  stop at tokens an enclosing rule can use and only list loops skip tokens.
-  Statement keywords (`let`, `fn`, `pub`) and `;` are anchors at the root.
-- Similar-token repair in the loop primitive (`;` or `.` for `,`).
-- Cascade suppression: no "expected a semicolon" after a
-  statement that already contains an error, and the missing-`;` rule that only
-  claims a missing semicolon when the next token starts a statement on a new line
-  or is `}`.
+- The parser carries a recovery set: the tokens that rules around the current one
+  can use. `Repeat` scopes it per element to the anchors and closers of the rules
+  around the list, its stop set, its separator, and the anchors the list owns;
+  `p.in_group(closer)` scopes it for groups that are not lists, such as
+  parenthesized expressions and index access. Inside a group the separators of an
+  enclosing list are dropped, because they cannot be reached without passing the
+  group's closer. Statement and module item lists own `;`, `let`, `fn`, and `pub`.
+  The keywords among them count only at the start of a line: on the same line a
+  stray `let` is more likely a typo than the next statement, so it is consumed as
+  an error.
+- A rule that cannot continue at a token in the set leaves it in place: a missing
+  expression becomes a zero-width error, and a block leaves a wrong closer to the
+  rule waiting for it. `Repeat` stops instead of skipping such a token, and a
+  missing separator before one ends the list silently, so the closer check reports
+  the unclosed group once.
+- `Repeat` owns separators. It reports an empty element, a missing separator, and a
+  `;` or `.` between two elements on one line, which it reads as a mistyped `,`.
+  In expression lists `.` is always parsed as field access first, so only `;` and
+  type lists benefit.
+- One error per position extends to consuming errors and unclosed delimiters: at a
+  position that already has an error, both become notes on it.
+- A statement that reported an error is not also missing its `;`. The missing-`;`
+  error with its insertion fix is reported only when the next token starts a new
+  line, is `}`, or starts a statement; any other token on the same line is
+  reported where it stands.
+- An error inserted after the last token used a one-byte span that could reach past
+  the end of the source. `Span::after` now returns an empty span.
+- A parenthesized pattern, which the grammar does not have, is consumed as one
+  error, so the rule around it continues after the group.
+- Trial parsing was not reintroduced; a missing separator uses the report-and-stop
+  form.
 
-The first design question is how a rule knows that a token belongs to an
-enclosing rule: the recovery-scope guard here, then delimited groups from a
-token-tree lexer later, replacing the explicit stop sets of Milestone 0.
+Results: 20 of the 22 probes report one error, including the three Milestone 0
+stall inputs, and the following `let` parses as its own item in all but one.
+Locality rises from 98.2% to 98.6%. The four examples without semicolons report
+fewer cascaded errors (`boxes` 17 to 15, `closure` 11 to 8,
+`i_heard_you_like_parens` 5 to 4). Two probes miss the gate, each for a reason
+outside this milestone:
 
-Trial parsing a missing separator needs rewinding, which the parser no longer has.
-Either reintroduce a checkpoint that also discards errors, or accept the simpler
-report-and-stop form. Rewinding revisits positions legitimately, so it also needs
-its own progress measure, such as a step counter.
+- `foo({ let a = 1 + ), 2);` reports three errors. The `)` is a typo for `}`, which
+  only delimiter matching from a token-tree lexer can tell.
+- `let s = "hello;` runs the unclosed string to the end of the file and reports two
+  errors. Ending an unterminated string at the line break, and handing the parser a
+  string token that carries the error, is lexer work that no milestone covers yet.
 
 Gate: each probe, including the three Milestone 0 stall inputs, reports one error,
 the following `let` or `fn` parses as its own item, and the locality metric improves
-on the Milestone 1 baseline.
+on the Milestone 1 baseline. Met except for the two probes above.
 
 ## Milestone 4: total typed layer
 
