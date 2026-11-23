@@ -1,7 +1,7 @@
 //! Boundary between Compose and an embedding host.
 //!
 //! Implement [`World`] to supply an entry source, additional files, a
-//! [`Library`], and program I/O. The checker and evaluator keep
+//! [`Library`], program I/O, and a clock. The checker and evaluator keep
 //! the host behind this interface, so filesystem, editor, test, and sandbox
 //! environments can use the same language pipeline.
 
@@ -11,11 +11,12 @@ use compose_codespan_reporting::files::Files;
 use compose_syntax::{FileId, Source, Span};
 use std::io::{Read, Write};
 use std::ops::Range;
+use std::time::Duration;
 
 /// Services supplied by the environment embedding Compose.
 ///
 /// Implementations own source loading, the program entry point, the available
-/// library, and program I/O. This keeps filesystem and stream policy outside
+/// library, program I/O, and time. This keeps filesystem and stream policy outside
 /// the language pipeline.
 pub trait World {
     /// Configure suppression of advisory diagnostic codes for this compilation.
@@ -34,6 +35,12 @@ pub trait World {
 
     /// Returns a reference to the standard library available to the program.
     fn library(&self) -> &Library;
+
+    /// Returns monotonic time elapsed since an origin the host chooses.
+    ///
+    /// Only differences between readings are meaningful. Hosts back this with
+    /// whatever clock their platform offers, so Compose never reads one itself.
+    fn now(&self) -> Duration;
 
     /// Provides write access to the program's output stream.
     ///

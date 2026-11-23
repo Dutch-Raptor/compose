@@ -370,6 +370,11 @@ impl<'l> MemoryWorld<'l> {
 }
 
 impl World for MemoryWorld<'_> {
+    /// Tests never run programs, so they observe a fixed clock.
+    fn now(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn diagnostic_policy(&self) -> DiagnosticPolicy {
         DiagnosticPolicy::default()
     }

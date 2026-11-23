@@ -102,6 +102,12 @@ fn enclosing_bounds(
 }
 
 impl World for EditorWorld<'_> {
+    /// Editor analysis checks documents and never runs them, so it observes a fixed
+    /// clock instead of asking the host for one.
+    fn now(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn entry_point(&self) -> FileId {
         self.source.id()
     }

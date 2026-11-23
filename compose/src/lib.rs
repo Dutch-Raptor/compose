@@ -44,6 +44,7 @@ A [`World`] should provide:
 - A way to access source files.
 - Standard input and output.
 - The standard library.
+- A monotonic clock.
 
 Source files could be loaded from disk, stored in memory, or come from any other source.
 Standard input and output can be virtualised. The standard library can be customised to provide additional functionality.
@@ -59,10 +60,12 @@ use compose::{
 };
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::time::{Duration, Instant};
 
 struct ExampleWorld {
     main: Source,
     library: Library,
+    started: Instant,
 }
 
 impl World for ExampleWorld {
@@ -81,6 +84,11 @@ impl World for ExampleWorld {
 
     fn library(&self) -> &Library {
         &self.library
+    }
+
+    // Time since this world was created.
+    fn now(&self) -> Duration {
+        self.started.elapsed()
     }
 
     // Write to stdout
@@ -107,6 +115,7 @@ impl ExampleWorld {
         Self {
             main: main_source,
             library: Library::default(),
+            started: Instant::now(),
         }
     }
 }

@@ -4,7 +4,6 @@ use compose_library::gc::trigger::GcEvent;
 use compose_library::gc::{Heap, Trace};
 use slotmap::SecondaryMap;
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
 
 impl Heap {
     pub fn maybe_gc(&mut self, root: &impl Trace) -> Option<CollectionStats> {
@@ -15,7 +14,6 @@ impl Heap {
     }
 
     pub fn clean(&mut self, root: &impl Trace) -> CollectionStats {
-        let start = Instant::now();
         let mut worklist = VecDeque::new();
 
         root.visit_refs(&mut |key| worklist.push_back(key));
@@ -44,12 +42,9 @@ impl Heap {
             keep
         });
 
-        let gc_duration = start.elapsed();
-
         let result = CollectionStats {
             swept,
             total_allocated,
-            gc_duration,
         };
 
         self.policy.after_gc(&result, &self.metadata());
@@ -58,14 +53,14 @@ impl Heap {
     }
 }
 
+/// What one collection did. Timing is left to the runtime, which owns the
+/// `World` clock.
 #[derive(Debug)]
 pub struct CollectionStats {
     /// Number of items removed.
     pub swept: usize,
     /// Number of allocated items before collection.
     pub total_allocated: usize,
-    /// Time spent tracing and sweeping.
-    pub gc_duration: Duration,
 }
 
 impl CollectionStats {

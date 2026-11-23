@@ -855,6 +855,11 @@ impl Default for TestWorld {
 }
 
 impl World for TestWorld {
+    /// Tests never run programs, so they observe a fixed clock.
+    fn now(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn diagnostic_policy(&self) -> DiagnosticPolicy {
         self.policy.clone()
     }
@@ -892,6 +897,11 @@ impl World for TestWorld {
 /// Diagnostic rendering uses authored text; analysis uses the generated world.
 pub struct AuthoredWorld<'a>(&'a TestWorld);
 impl World for AuthoredWorld<'_> {
+    /// Tests never run programs, so they observe a fixed clock.
+    fn now(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn diagnostic_policy(&self) -> DiagnosticPolicy {
         self.0.diagnostic_policy()
     }

@@ -140,6 +140,11 @@ pub(crate) fn only_diagnostic(result: &TypingResult) -> SourceDiagnostic {
 }
 
 impl World for Fixture {
+    /// Tests never run programs, so they observe a fixed clock.
+    fn now(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn entry_point(&self) -> FileId {
         self.source.id()
     }

@@ -30,6 +30,11 @@ impl TestWorld {
     }
 }
 impl World for TestWorld {
+    /// Tests never run programs, so they observe a fixed clock.
+    fn now(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn diagnostic_policy(&self) -> compose_library::diag::DiagnosticPolicy {
         self.policy.clone()
     }

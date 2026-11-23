@@ -17,6 +17,8 @@ pub(crate) struct SystemWorld {
     library: Library,
     project: Project,
     disk_sources: Mutex<SourceStore>,
+    /// Origin of the monotonic clock this world reports.
+    started: std::time::Instant,
 }
 
 impl Debug for SystemWorld {
@@ -59,6 +61,7 @@ impl SystemWorld {
             library: Library::default(),
             project,
             disk_sources: Mutex::new(disk_sources),
+            started: std::time::Instant::now(),
         })
     }
 
@@ -97,6 +100,10 @@ impl SystemWorld {
 }
 
 impl World for SystemWorld {
+    fn now(&self) -> std::time::Duration {
+        self.started.elapsed()
+    }
+
     fn entry_point(&self) -> FileId {
         self.entrypoint
     }
