@@ -1,0 +1,368 @@
+//! Follow-on diagnostics of broken programs, checked over a mutated corpus.
+//!
+//! The corpus is a few broken probes and token-level mutations of every example that
+//! checks cleanly as a single module, or as a function body when it has top-level
+//! statements, which only an entry module may have. Each input with a syntax error is
+//! checked in full. A diagnostic that is not a syntax error and lies inside a statement
+//! that contains one is a cascade: analysis reported the broken statement a second time.
+//!
+//! The run must not panic, and its report must equal `tests/recovery/baseline.txt`.
+//! Regenerate the baseline with `UPDATE_RECOVERY_BASELINE=1` and review the diff.
+
+use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::ops::Range;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+
+use compose_library::diag::{DiagnosticPolicy, FileError, FileResult};
+use compose_library::{Library, World};
+use compose_syntax::{FileId, Lexer, LinkedNode, Source, SyntaxKind};
+use compose_types::check_file;
+
+/// Broken function bodies whose analysis the recovery milestones track.
+const PROBES: &[(&str, &str)] = &[
+    ("missing-rhs", "let a = 1;\nlet x = 1 +\nlet b: Int = a;"),
+    ("missing-rhs-typed-use", "let x = 1 +\nlet y: Str = x;"),
+    (
+        "missing-initializer",
+        "let x = ;\nlet y = x + 1;\nlet z: Str = y;",
+    ),
+    ("wrong-operand", "let x = \"a\" + ;"),
+    ("missing-operand", "let a = -;\nlet b = !;"),
+    ("missing-index", "let v = [1, 2];\nlet i = v[];"),
+    (
+        "missing-call-argument",
+        "fn f(a: Int, b: Int, c: Int) -> Int { a + b + c }\nlet r: Int = f(1, , 3);",
+    ),
+    (
+        "missing-field",
+        "class P { x: Int }\nlet p = P { x: 1 };\nlet q = p.;",
+    ),
+    (
+        "broken-body",
+        "fn f() -> Int { let x = ; x + 1 }\nlet n: Int = f();",
+    ),
+    ("broken-condition", "let x = if { 1 } else { 2 };"),
+    ("missing-let-pattern", "let = 4;\nlet y = 2;"),
+];
+
+/// Mutations generated per kind and source, spread evenly over the source.
+const MUTATIONS_PER_KIND: usize = 24;
+
+/// One program the run checks.
+struct Input {
+    name: String,
+    text: String,
+}
+
+/// Totals over the whole run, rendered into the baseline.
+#[derive(Default)]
+struct Report {
+    /// Inputs that parsed with at least one syntax error.
+    broken: usize,
+    /// Diagnostics other than syntax errors across those inputs.
+    follow_on: usize,
+    /// The follow-on diagnostics that lie inside a broken statement.
+    cascades: usize,
+    /// Each probe's follow-on diagnostics, marked when they are cascades.
+    probes: Vec<(String, Vec<String>)>,
+    /// Inputs whose check panicked, with the panic message.
+    panics: Vec<(String, String)>,
+}
+
+#[test]
+fn recovery_corpus_matches_the_recorded_baseline() {
+    let library = compose_test_support::TestWorld::builder()
+        .entrypoint("check.cmps", compose_test_support::module(""))
+        .build()
+        .expect("empty fixture")
+        .library;
+    let report = run(&library, &corpus(&library));
+    let actual = report.render();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recovery/baseline.txt");
+    if std::env::var_os("UPDATE_RECOVERY_BASELINE").is_some() {
+        std::fs::create_dir_all(path.parent().expect("baseline directory")).expect("create");
+        std::fs::write(&path, &actual).expect("write baseline");
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        expected.replace("\r\n", "\n") == actual,
+        "recovery corpus changed; rerun with UPDATE_RECOVERY_BASELINE=1 and review.\n\
+         expected:\n{expected}\nactual:\n{actual}"
+    );
+}
+
+/// Returns the probes, then the clean examples and their mutations.
+fn corpus(library: &Library) -> Vec<Input> {
+    let mut inputs: Vec<Input> = PROBES
+        .iter()
+        .map(|(name, text)| Input {
+            name: format!("probe/{name}"),
+            text: as_body(text),
+        })
+        .collect();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
+    let mut files = Vec::new();
+    collect_programs(&root, &mut files);
+    files.sort();
+    for file in files {
+        let module = std::fs::read_to_string(&file).expect("example");
+        let text = if checks_cleanly(library, &module) {
+            module
+        } else if checks_cleanly(library, &as_body(&module)) {
+            as_body(&module)
+        } else {
+            continue;
+        };
+        let name = file
+            .strip_prefix(&root)
+            .expect("under examples")
+            .to_string_lossy()
+            .replace('\\', "/");
+        inputs.extend(mutations(&name, &text));
+    }
+    inputs
+}
+
+/// Wraps `text` in a function so its statements form a body.
+fn as_body(text: &str) -> String {
+    format!(
+        "fn corpus() {{
+{text}
+}}
+"
+    )
+}
+
+/// Adds every `.cmps` file under `dir` to `files`.
+fn collect_programs(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("examples directory") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            collect_programs(&path, files);
+        } else if path.extension().is_some_and(|ext| ext == "cmps") {
+            files.push(path);
+        }
+    }
+}
+
+/// Returns whether `text` checks without diagnostics as a single module.
+fn checks_cleanly(library: &Library, text: &str) -> bool {
+    let world = MemoryWorld::new(library, text);
+    panic::catch_unwind(AssertUnwindSafe(|| check_file(&world)))
+        .ok()
+        .and_then(Result::ok)
+        .is_some_and(|result| result.source_diagnostics().is_empty())
+}
+
+/// Checks every broken input and totals its diagnostics.
+fn run(library: &Library, inputs: &[Input]) -> Report {
+    let mut report = Report::default();
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    for input in inputs {
+        let world = MemoryWorld::new(library, &input.text);
+        let root = world.source.root_node();
+        let syntax = root.errors().len();
+        if syntax == 0 {
+            continue;
+        }
+        report.broken += 1;
+        let result = match panic::catch_unwind(AssertUnwindSafe(|| check_file(&world))) {
+            Ok(result) => result.expect("in-memory source"),
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("non-string panic payload");
+                report.panics.push((input.name.clone(), message.to_owned()));
+                continue;
+            }
+        };
+        let broken = broken_statements(&world.source);
+        let syntax_spans: Vec<_> = root.errors().into_iter().map(|e| e.span).collect();
+        let mut messages = Vec::new();
+        for diagnostic in result.source_diagnostics() {
+            if syntax_spans.contains(&diagnostic.span) {
+                continue;
+            }
+            report.follow_on += 1;
+            let range = diagnostic.span.range();
+            let cascade = range
+                .clone()
+                .is_some_and(|range| broken.iter().any(|statement| contains(statement, &range)));
+            report.cascades += usize::from(cascade);
+            let at = range.map_or_else(
+                || "detached".to_owned(),
+                |r| format!("{}..{}", r.start, r.end),
+            );
+            let kind = if cascade { "cascade" } else { "follow-on" };
+            messages.push(format!("{kind} {at} {}", diagnostic.message));
+        }
+        if input.name.starts_with("probe/") {
+            report.probes.push((input.name.clone(), messages));
+        }
+    }
+    panic::set_hook(hook);
+    report
+}
+
+/// Returns whether `outer` covers `inner`, treating an empty `inner` at either end as inside.
+fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+/// Returns the byte ranges of the innermost statements that contain a syntax error.
+///
+/// A statement is a child of a statement list: a module's contents or a block's code.
+fn broken_statements(source: &Source) -> Vec<Range<usize>> {
+    fn visit(node: &LinkedNode<'_>, out: &mut Vec<Range<usize>>) -> bool {
+        let in_list = matches!(
+            node.node().kind(),
+            SyntaxKind::Code | SyntaxKind::ModuleContents
+        );
+        let mut nested = false;
+        for child in node.children() {
+            let child_nested = visit(&child, out);
+            nested |= child_nested;
+            if in_list && !child_nested && !child.node().errors().is_empty() {
+                out.push(child.range());
+                nested = true;
+            }
+        }
+        nested
+    }
+    let mut out = Vec::new();
+    visit(&LinkedNode::new(source.root_node()), &mut out);
+    out
+}
+
+/// Returns token deletions, line deletions, and truncations of `text`.
+fn mutations(name: &str, text: &str) -> Vec<Input> {
+    let tokens = tokens(text);
+    let lines = lines(text);
+    let mut inputs = Vec::new();
+    let mut push = |kind: &str, index: usize, edit: Range<usize>| {
+        inputs.push(Input {
+            name: format!("{name}#{kind}@{index}"),
+            text: format!("{}{}", &text[..edit.start], &text[edit.end..]),
+        });
+    };
+    for index in sample(tokens.len()) {
+        push("delete", index, tokens[index].clone());
+    }
+    for index in sample(lines.len()) {
+        push("delete-line", index, lines[index].clone());
+    }
+    for index in sample(tokens.len()) {
+        push("truncate", index, tokens[index].start..text.len());
+    }
+    inputs
+}
+
+/// Returns the byte ranges of the significant tokens of `text`.
+fn tokens(text: &str) -> Vec<Range<usize>> {
+    let mut lexer = Lexer::new(text, FileId::fake("recovery.cmps"));
+    let mut start = 0;
+    let mut tokens = Vec::new();
+    loop {
+        let (kind, node) = lexer.next();
+        if kind == SyntaxKind::End {
+            break;
+        }
+        let end = start + node.text().len();
+        if !kind.is_trivia() {
+            tokens.push(start..end);
+        }
+        start = end;
+    }
+    tokens
+}
+
+/// Returns the byte range of each line of `text`, including its line break.
+fn lines(text: &str) -> Vec<Range<usize>> {
+    let mut start = 0;
+    let mut lines = Vec::new();
+    for line in text.split_inclusive('\n') {
+        lines.push(start..start + line.len());
+        start += line.len();
+    }
+    lines
+}
+
+/// Returns at most [`MUTATIONS_PER_KIND`] indices below `count`, spread evenly.
+fn sample(count: usize) -> impl Iterator<Item = usize> {
+    let step = count.div_ceil(MUTATIONS_PER_KIND).max(1);
+    (0..count).step_by(step)
+}
+
+impl Report {
+    /// Renders the report in the baseline format.
+    fn render(&self) -> String {
+        let mut out = String::new();
+        out.push_str(
+            "# Recovery corpus baseline, compared by compose-types/tests/recovery_corpus.rs.\n",
+        );
+        out.push_str("# Regenerate with UPDATE_RECOVERY_BASELINE=1 and review the diff.\n");
+        writeln!(out, "broken {}", self.broken).unwrap();
+        writeln!(out, "follow-on {}", self.follow_on).unwrap();
+        writeln!(out, "cascades {}", self.cascades).unwrap();
+        for (name, messages) in &self.probes {
+            writeln!(out, "{name}").unwrap();
+            for message in messages {
+                writeln!(out, "  {message}").unwrap();
+            }
+        }
+        for (name, message) in &self.panics {
+            let first = message.lines().next().unwrap_or_default();
+            writeln!(out, "panic {name}: {first}").unwrap();
+        }
+        out
+    }
+}
+
+/// A world holding one in-memory module, so each input is checked without touching disk.
+struct MemoryWorld<'l> {
+    source: Source,
+    library: &'l Library,
+}
+
+impl<'l> MemoryWorld<'l> {
+    fn new(library: &'l Library, text: &str) -> Self {
+        Self {
+            source: Source::new(FileId::fake("recovery.cmps"), text.to_owned()),
+            library,
+        }
+    }
+}
+
+impl World for MemoryWorld<'_> {
+    fn diagnostic_policy(&self) -> DiagnosticPolicy {
+        DiagnosticPolicy::default()
+    }
+    fn entry_point(&self) -> FileId {
+        self.source.id()
+    }
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        if id == self.source.id() {
+            Ok(self.source.clone())
+        } else {
+            Err(FileError::NotFound(id.path().0.clone()))
+        }
+    }
+    fn library(&self) -> &Library {
+        self.library
+    }
+    fn write(
+        &self,
+        _: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn read(&self, _: &mut dyn FnMut(&mut dyn Read) -> std::io::Result<()>) -> std::io::Result<()> {
+        Ok(())
+    }
+}
