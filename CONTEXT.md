@@ -470,3 +470,25 @@ _Avoid_: Bytecode, lowered syntax tree
 The source location from which an IR item originated. It supports diagnostics and
 debugging but does not determine semantic identity or behavior.
 _Avoid_: Semantic span, span-keyed type
+
+**Host**:
+The program that embeds Compose: the CLI, the language server, the browser
+playground, a test, or another application. A host decides where sources, files,
+time, and program I/O come from.
+_Avoid_: Platform, runtime environment
+
+**World**:
+The single boundary through which a host supplies every service Compose needs:
+sources and files, the library, program I/O, and time. Compose code reaches no host
+service except through it.
+_Avoid_: Context, environment, system
+
+**Virtual path**:
+A logical, host-independent path naming a source or file within a project. Only the
+host maps it to a real location, if there is one.
+_Avoid_: OS path, canonical path
+
+**Session**:
+One independent compilation context with its own sources and file identities. A host
+may run several sessions at once, and dropping one releases everything it owned.
+_Avoid_: Global compiler state
