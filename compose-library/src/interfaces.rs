@@ -37,8 +37,45 @@ fn crate_name(path: &str) -> &str {
     path.split_once("::").map_or(path, |(name, _)| name)
 }
 
-fn retain_native_function(data: NativeFuncData) -> &'static NativeFuncData {
-    Box::leak(Box::new(data))
+/// Native function entry point, as stored in [`NativeFuncData::closure`].
+type NativeClosure = fn(&mut dyn crate::Vm, &mut Args) -> crate::SourceResult<Value>;
+
+/// Returns the process-wide native function for this adapter, creating it once.
+///
+/// Native functions are referenced as `&'static` data, so a function registered
+/// while building a [`Library`] must outlive it. Interning by name, receiver
+/// access, and entry points bounds that memory by the adapters the program
+/// contains rather than by how many libraries a host builds. Identical entry
+/// points describe identical behavior, so sharing one allocation is sound even
+/// when the compiler folds equal functions together.
+fn retain_native_function(
+    name: &'static str,
+    fn_type: FuncType,
+    signature: fn() -> Option<CallableSignature>,
+    closure: NativeClosure,
+) -> &'static NativeFuncData {
+    type Key = (&'static str, u8, usize, usize);
+    static RETAINED: LazyLock<
+        std::sync::Mutex<std::collections::HashMap<Key, &'static NativeFuncData>>,
+    > = LazyLock::new(Default::default);
+    let access = match fn_type {
+        FuncType::Method => 0,
+        FuncType::MethodMut => 1,
+        FuncType::Associated => 2,
+    };
+    let key = (name, access, signature as usize, closure as usize);
+    let mut retained = RETAINED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    retained.entry(key).or_insert_with(|| {
+        Box::leak(Box::new(NativeFuncData {
+            name,
+            fn_type,
+            scope: LazyLock::new(|| Box::leak(Box::new(Scope::new_lexical()))),
+            signature: LazyLock::new(signature),
+            closure,
+        }))
+    })
 }
 
 fn adapter_scope(data: &'static NativeFuncData) -> Scope {
@@ -384,13 +421,12 @@ impl Library {
                 "generic native conversions require an explicitly applied adapter signature",
             ));
         }
-        let data = retain_native_function(NativeFuncData {
-            name: "from",
-            fn_type: FuncType::Associated,
-            scope: LazyLock::new(|| Box::leak(Box::new(Scope::new_lexical()))),
-            signature: LazyLock::new(signature::<S, D>),
-            closure: adapter::<S, D>,
-        });
+        let data = retain_native_function(
+            "from",
+            FuncType::Associated,
+            signature::<S, D>,
+            adapter::<S, D>,
+        );
         self.register_native_implementation(
             owner,
             InterfaceImplementation {
@@ -676,13 +712,7 @@ pub(crate) fn install_equality(library: &mut Library) {
                 as fn() -> Option<CallableSignature>,
         ),
     ] {
-        let data = retain_native_function(NativeFuncData {
-            name: "eq",
-            fn_type: FuncType::Method,
-            scope: LazyLock::new(|| Box::leak(Box::new(Scope::new_lexical()))),
-            signature: LazyLock::new(signature),
-            closure: primitive_equality,
-        });
+        let data = retain_native_function("eq", FuncType::Method, signature, primitive_equality);
         library
             .register_native_implementation(
                 "compose_core",
@@ -754,14 +784,29 @@ mod tests {
     }
 
     #[test]
+    fn registering_the_same_native_adapter_again_reuses_its_function() {
+        fn signature() -> Option<CallableSignature> {
+            None
+        }
+        fn closure(_: &mut dyn crate::Vm, args: &mut Args) -> crate::SourceResult<Value> {
+            args.finish()?;
+            Ok(Value::Unit(crate::foundations::types::UnitValue))
+        }
+        let first = retain_native_function("probe", FuncType::Associated, signature, closure);
+        let again = retain_native_function("probe", FuncType::Associated, signature, closure);
+        assert!(std::ptr::eq(first, again));
+        let other = retain_native_function("probe", FuncType::Method, signature, closure);
+        assert!(!std::ptr::eq(first, other));
+    }
+
+    #[test]
     fn reused_native_binder_identity_reports_overlap_without_recursive_substitution() {
         let mut library = Library::default();
         let parameter = CONVERSIONS.argument;
-        let data = retain_native_function(NativeFuncData {
-            name: "from",
-            fn_type: FuncType::Associated,
-            scope: LazyLock::new(|| Box::leak(Box::new(Scope::new_lexical()))),
-            signature: LazyLock::new(|| {
+        let data = retain_native_function(
+            "from",
+            FuncType::Associated,
+            || {
                 Some(CallableSignature::new(
                     vec![GenericParameter {
                         id: CONVERSIONS.argument,
@@ -772,13 +817,13 @@ mod tests {
                     ))],
                     T::Param(CONVERSIONS.argument),
                 ))
-            }),
-            closure: |_, args| {
+            },
+            |_, args| {
                 let value: Value = args.expect("value")?;
                 args.finish()?;
                 Ok(value)
             },
-        });
+        );
         let implementation_count = library.type_info.implementations().len();
         let errors = library
             .register_native_implementation(
