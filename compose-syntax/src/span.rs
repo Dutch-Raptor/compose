@@ -1,11 +1,10 @@
 //! Half-open UTF-8 byte ranges tied to an interned source file.
 
 use crate::SyntaxNode;
-use crate::file::{FileId, VirtualPath};
+use crate::file::FileId;
 use std::fmt::{Debug, Formatter};
 use std::num::{NonZeroU16, NonZeroU64};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 
 /// Compact file-and-byte-range location, or a detached sentinel.
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -142,24 +141,6 @@ impl Span {
         };
 
         Span::new(id, start..end)
-    }
-
-    /// Resolves a path beside this span's source file.
-    pub fn resolve_path(self, relative_path: impl AsRef<Path>) -> Option<VirtualPath> {
-        let id = self.id()?;
-        let base = id.path().0.clone().parent()?.to_path_buf();
-
-        let relative_path = relative_path.as_ref();
-        let path = if relative_path.is_absolute() {
-            relative_path.to_path_buf()
-        } else {
-            PathBuf::from(&base)
-                .canonicalize()
-                .unwrap_or(PathBuf::from(&base))
-                .join(relative_path)
-        };
-
-        Some(VirtualPath::new(path))
     }
 
     /// Returns this span when attached, otherwise `other`.
