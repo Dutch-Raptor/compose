@@ -89,8 +89,16 @@ node! {
 }
 
 impl<'a> ClassLiteralField<'a> {
+    /// The field name before `:`, or a placeholder when it is missing.
     pub fn name(self) -> Ident<'a> {
-        self.0.cast_first()
+        self.try_name().unwrap_or_default()
+    }
+
+    /// The field name before `:`, or `None` when it is missing.
+    pub fn try_name(self) -> Option<Ident<'a>> {
+        crate::ast::before(self.0, |kind| kind == SyntaxKind::Colon)
+            .iter()
+            .find_map(SyntaxNode::cast)
     }
 
     /// The value after `:`, or the field name itself in shorthand such as `Point { x }`.

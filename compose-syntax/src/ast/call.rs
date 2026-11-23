@@ -24,8 +24,36 @@ node! {
 }
 
 impl<'a> Args<'a> {
+    /// The arguments in source order, read one slot between separators at a time.
+    ///
+    /// A slot that holds no argument but an error, as in `f(1, , 3)`, yields that error
+    /// as an [`Expr::Error`] argument, so the call keeps the arity the author wrote. Errors
+    /// next to an argument in its slot, such as a missing comma, add nothing.
     pub fn items(self) -> impl DoubleEndedIterator<Item = Arg<'a>> {
-        self.0.cast_children()
+        let mut items = Vec::new();
+        let mut slot = Vec::new();
+        let flush = |slot: &mut Vec<&'a SyntaxNode>, items: &mut Vec<Arg<'a>>| {
+            let before = items.len();
+            items.extend(slot.iter().filter_map(|node| node.cast::<Arg>()));
+            if items.len() == before
+                && let Some(error) = slot.iter().find_map(|node| node.cast())
+            {
+                items.push(Arg::Pos(Expr::Error(error)));
+            }
+            slot.clear();
+        };
+        for child in self.0.children() {
+            if matches!(
+                child.kind(),
+                SyntaxKind::LeftParen | SyntaxKind::RightParen | SyntaxKind::Comma
+            ) {
+                flush(&mut slot, &mut items);
+            } else {
+                slot.push(child);
+            }
+        }
+        flush(&mut slot, &mut items);
+        items.into_iter()
     }
 }
 

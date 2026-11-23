@@ -1,8 +1,8 @@
 //! Field-access expression views.
 
-use crate::SyntaxKind;
 use crate::ast::macros::node;
-use crate::ast::{Expr, Ident, before, expr_in};
+use crate::ast::{Expr, Ident, after, before, expr_in};
+use crate::{SyntaxKind, SyntaxNode};
 
 node! {
     struct FieldAccess
@@ -13,8 +13,17 @@ impl<'a> FieldAccess<'a> {
     pub fn target(self) -> Expr<'a> {
         expr_in(self.0, before(self.0, |kind| kind == SyntaxKind::Dot))
     }
+
+    /// The field name after `.`, or a placeholder when it is missing.
     pub fn field(self) -> Ident<'a> {
-        self.0.cast_last()
+        self.try_field().unwrap_or_default()
+    }
+
+    /// The field name after `.`, or `None` when it is missing.
+    pub fn try_field(self) -> Option<Ident<'a>> {
+        after(self.0, |kind| kind == SyntaxKind::Dot)
+            .iter()
+            .find_map(SyntaxNode::cast)
     }
 }
 

@@ -131,7 +131,8 @@ pub(crate) fn between(node: &SyntaxNode, open: SyntaxKind, close: SyntaxKind) ->
 mod tests {
     use super::*;
     use crate::ast::{
-        Assignment, Binary, IndexAccess, LetBinding, Parenthesized, Statement, Unary,
+        Arg, Assignment, Binary, FieldAccess, FuncCall, IndexAccess, LetBinding, Parenthesized,
+        Statement, Unary,
     };
     use crate::test_utils::test_parse;
 
@@ -205,5 +206,29 @@ mod tests {
             panic!("expected an error operand");
         };
         assert!(error.to_untyped().cast::<Expr>().is_none());
+    }
+
+    #[test]
+    fn an_empty_argument_slot_keeps_the_written_arity() {
+        let root = test_parse("f(1, , 3)");
+        let args: Vec<_> = first::<FuncCall>(&root).args().items().collect();
+        assert_eq!(args.len(), 3);
+        assert!(matches!(args[1], Arg::Pos(Expr::Error(_))));
+
+        let root = test_parse("f(1, 2)");
+        assert_eq!(first::<FuncCall>(&root).args().items().count(), 2);
+    }
+
+    #[test]
+    fn a_missing_field_name_is_absent() {
+        let root = test_parse("a.");
+        assert!(first::<FieldAccess>(&root).try_field().is_none());
+
+        let root = test_parse("a.b");
+        let field = first::<FieldAccess>(&root).try_field();
+        assert_eq!(
+            field.map(|field| field.as_str().to_owned()),
+            Some("b".to_owned())
+        );
     }
 }

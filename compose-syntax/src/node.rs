@@ -177,6 +177,11 @@ impl SyntaxNode {
 }
 
 impl SyntaxNode {
+    /// Returns whether this subtree contains a syntax error, not counting warnings.
+    pub fn has_errors(&self) -> bool {
+        self.erroneous()
+    }
+
     pub(crate) fn erroneous(&self) -> bool {
         match &self.0 {
             Repr::Leaf(_) => false,
