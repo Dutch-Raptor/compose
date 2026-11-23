@@ -50,7 +50,7 @@ change.
 Keep internal mechanisms, purely internal invariants, design rationale, development history,
 and roadmap out of documentation comments. Put implementation reasoning beside the code it
 explains, history and broader rationale in the commit or PR description, and planned work in
-a `TODO` that names its ticket, such as `TODO(T-0001): ...`.
+a `TODO` that names its [ticket](../tickets/README.md), such as `TODO(T-0001): ...`.
 
 ## Teach through documentation
 
@@ -113,9 +113,10 @@ local contract need no broader summary.
 
 During review, check every changed symbol's documentation comment, nearby implementation and
 test comments, and each comment or identifier that uses renamed terminology. Re-check TODOs
-affected by the change: delete completed ones and update their ticket references when the
-remaining work moves to another ticket. Review is complete when documentation covers the
-caller-relevant behavior needed to use each symbol safely, implementation comments add
-information not already clear from the code, API, or an established convention, and every
-assertion belongs at that seam and would need reconsideration when the code or contract it
-describes changes.
+affected by the change: delete completed ones, update their ticket references when the
+remaining work moves to another ticket, and remove any that name a ticket marked done.
+
+Review is complete when documentation covers the caller-relevant behavior needed to use each
+symbol safely, implementation comments add information not already clear from the code, API, or
+an established convention, and every assertion belongs at that seam and would need
+reconsideration when the code or contract it describes changes.
