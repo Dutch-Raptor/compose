@@ -86,6 +86,34 @@ one becomes primitive, semantic and component tokens as hand-written CSS custom
 properties, with light and dark themes from the start, WCAG 2.2 AA, and self-hosted
 fonts. Components are built as the playground needs them.
 
+## Status and deviations
+
+Milestones 0 and 1 are built on the `typed-ir` branch. Where the result
+differs from the plan above:
+
+- **Virtual paths (step 2).** Canonicalization moved into the host's `Vfs`, but
+  the disk host still names files by absolute OS paths rather than paths rooted
+  at the project, and `Vfs` takes `&Path` rather than `&VirtualPath`. The
+  playground is unaffected because it reads no files.
+- **File identities (step 3).** Identities keep one process-wide numbering, but
+  each `FileTable` and each `Source` holds a lease, and released numbers are
+  reused; see the [design note](file-identity-design.md). Path lookups from a
+  bare `FileId` still work, which kept the change small.
+- **Non-leaking library (step 4).** Native adapters are interned once per
+  process instead of leaked per `Library`, so memory is bounded by the program
+  rather than by how many libraries a host builds.
+- **Semantic tokens (step 8).** The classifier reads only syntax. Where syntax
+  cannot tell a type from a module, letter case decides.
+- **Playground world.** The wasm session reads no files and no clock, so no
+  `PlaygroundWorld` exists yet. It arrives with the Run milestone, when the
+  interpreter needs a clock.
+- **Explaining error codes** in the editor is not built yet.
+- **Design system.** The site ships with provisional tokens. Three directions
+  are prototyped on `/playground?variant=A|B|C` in dev builds, awaiting a choice.
+- **Deployment** is configured but has not run: it needs the Fly app created,
+  the `FLY_API_TOKEN` secret, and a push to `main`. The GitHub Pages docs deploy
+  stays until then.
+
 ## Later milestones
 
 - **Stored snippets.** Short links stored in SQLite on a Fly volume, with backups.
