@@ -1,0 +1,30 @@
+---
+import Base from "../layouts/Base.astro";
+---
+
+<Base title="Compose" description="Compose is a statically typed programming language.">
+  <main id="main" class="home">
+    <h1>Compose</h1>
+    <p>A statically typed language with interfaces, generics, and a friendly compiler.</p>
+    <p><a class="button button-primary" href="/playground">Open the playground</a></p>
+    <p><a href="/api/">Compiler API documentation</a></p>
+  </main>
+</Base>
+
+<style>
+  .home {
+    max-width: 40rem;
+    margin: 0 auto;
+    padding: var(--space-8) var(--space-4);
+  }
+
+  h1 {
+    font-size: var(--text-xl);
+    margin-block-end: var(--space-2);
+  }
+
+  .button {
+    display: inline-block;
+    text-decoration: none;
+  }
+</style>

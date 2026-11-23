@@ -1,0 +1,18 @@
+---
+import Base from "../layouts/Base.astro";
+---
+
+<Base title="Not found · Compose" description="This page does not exist.">
+  <main id="main" class="missing">
+    <h1>Page not found</h1>
+    <p>There is nothing at this address. Try the <a href="/playground">playground</a> or the <a href="/">home page</a>.</p>
+  </main>
+</Base>
+
+<style>
+  .missing {
+    max-width: 40rem;
+    margin: 0 auto;
+    padding: var(--space-8) var(--space-4);
+  }
+</style>

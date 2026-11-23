@@ -1,0 +1,239 @@
+---
+import Base from "../layouts/Base.astro";
+import { examples } from "../playground/examples";
+---
+
+<Base
+  title="Compose playground"
+  description="Write Compose in your browser with diagnostics, completion, and quick fixes."
+>
+  <div class="playground">
+    <header class="toolbar">
+      <a class="brand" href="/">Compose</a>
+      <label class="field">
+        <span class="visually-hidden">Example</span>
+        <select class="select" id="example">
+          <option value="">Open an example…</option>
+          {examples.map((example) => <option value={example.id}>{example.title}</option>)}
+        </select>
+      </label>
+      <button class="button" type="button" id="format">Format</button>
+      <button class="button button-primary" type="button" id="share">Share</button>
+      <label class="field toggle">
+        <input type="checkbox" id="vim" />
+        <span>Vim</span>
+      </label>
+      <details class="help">
+        <summary class="button">Keys</summary>
+        <dl>
+          <dt>Ctrl/Cmd + Space</dt><dd>Complete</dd>
+          <dt>Ctrl/Cmd + .</dt><dd>Quick fix</dd>
+          <dt>F2</dt><dd>Rename</dd>
+          <dt>F12</dt><dd>Go to definition</dd>
+          <dt>Shift + F12</dt><dd>Find references</dd>
+          <dt>Shift + Alt + F</dt><dd>Format</dd>
+          <dt>Escape, then Tab</dt><dd>Leave the editor</dd>
+          <dt>Vim</dt><dd><code>:fmt</code>, <code>:rename</code>, <code>:fix</code></dd>
+        </dl>
+      </details>
+      <p class="status" id="status" role="status" aria-live="polite"></p>
+    </header>
+    <main id="main" class="editor" aria-label="Editor"></main>
+  </div>
+</Base>
+
+<script>
+  import { createPlayground } from "../playground/editor";
+  import { examples } from "../playground/examples";
+  import { readShared, shareUrl } from "../playground/share";
+
+  const VIM_KEY = "compose.playground.vim";
+  const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const status = byId<HTMLParagraphElement>("status");
+  const vimToggle = byId<HTMLInputElement>("vim");
+  const picker = byId<HTMLSelectElement>("example");
+
+  const initial = readShared(location.hash) ?? examples[0]?.source ?? "fn main() {}\n";
+  vimToggle.checked = localStorage.getItem(VIM_KEY) === "on";
+
+  const playground = createPlayground({
+    parent: byId("main"),
+    source: initial,
+    vim: vimToggle.checked,
+    onStatus: (text) => (status.textContent = text),
+  });
+
+  vimToggle.addEventListener("change", () => {
+    localStorage.setItem(VIM_KEY, vimToggle.checked ? "on" : "off");
+    playground.setVim(vimToggle.checked);
+    playground.view.focus();
+  });
+
+  picker.addEventListener("change", () => {
+    const example = examples.find((candidate) => candidate.id === picker.value);
+    if (example) {
+      playground.setSource(example.source);
+      history.replaceState(null, "", location.pathname);
+    }
+    picker.value = "";
+    playground.view.focus();
+  });
+
+  byId("format").addEventListener("click", () => {
+    playground.format();
+    playground.view.focus();
+  });
+
+  byId("share").addEventListener("click", async () => {
+    const url = shareUrl(playground.view.state.doc.toString(), location.href);
+    history.replaceState(null, "", url);
+    try {
+      await navigator.clipboard.writeText(url);
+      status.textContent = "Link copied to the clipboard.";
+    } catch {
+      status.textContent = "The link is in the address bar.";
+    }
+  });
+
+  addEventListener("hashchange", () => {
+    const shared = readShared(location.hash);
+    if (shared !== null && shared !== playground.view.state.doc.toString()) {
+      playground.setSource(shared);
+    }
+  });
+</script>
+
+<style is:global>
+  .playground {
+    display: grid;
+    grid-template-rows: auto 1fr;
+    height: 100dvh;
+  }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-2) var(--space-4);
+    border-block-end: 1px solid var(--border-subtle);
+    background: var(--surface-raised);
+  }
+
+  .brand {
+    font-weight: 700;
+    color: var(--text-primary);
+    text-decoration: none;
+    margin-inline-end: var(--space-2);
+  }
+
+  .toggle {
+    display: inline-flex;
+    gap: var(--space-1);
+    align-items: center;
+    font-size: var(--text-sm);
+  }
+
+  .help {
+    position: relative;
+  }
+
+  .help summary {
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .help dl {
+    position: absolute;
+    z-index: 5;
+    margin: var(--space-1) 0 0;
+    padding: var(--space-3);
+    display: grid;
+    grid-template-columns: auto auto;
+    gap: var(--space-1) var(--space-4);
+    background: var(--surface-raised);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .help dd {
+    margin: 0;
+    color: var(--text-secondary);
+  }
+
+  .status {
+    margin: 0 0 0 auto;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+  }
+
+  .editor {
+    min-height: 0;
+  }
+
+  .editor .cm-editor {
+    height: 100%;
+    background: var(--code-background);
+    color: var(--code-text);
+    font-size: var(--text-sm);
+  }
+
+  .editor .cm-scroller {
+    font-family: var(--font-mono);
+  }
+
+  .editor .cm-gutters {
+    background: var(--code-background);
+    color: var(--code-gutter);
+    border-inline-end: 1px solid var(--border-subtle);
+  }
+
+  .editor .cm-activeLine,
+  .editor .cm-activeLineGutter {
+    background: var(--code-active-line);
+  }
+
+  .editor .cm-selectionBackground,
+  .editor .cm-focused .cm-selectionBackground {
+    background: var(--code-selection) !important;
+  }
+
+  .editor .cm-cursor {
+    border-inline-start-color: var(--text-primary);
+  }
+
+  .cm-tooltip,
+  .quick-fix-menu {
+    background: var(--surface-raised) !important;
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong) !important;
+    border-radius: var(--radius-sm);
+  }
+
+  .quick-fix-menu {
+    position: fixed;
+    z-index: 20;
+    list-style: none;
+    margin: 0;
+    padding: var(--space-1);
+  }
+
+  .quick-fix-menu button {
+    font: inherit;
+    font-size: var(--text-sm);
+    width: 100%;
+    text-align: start;
+    color: inherit;
+    background: none;
+    border: 0;
+    border-radius: var(--radius-sm);
+    padding: var(--space-1) var(--space-2);
+  }
+
+  .quick-fix-menu button:hover,
+  .quick-fix-menu button:focus-visible {
+    background: var(--surface-sunken);
+  }
+</style>
