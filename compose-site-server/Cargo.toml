@@ -1,0 +1,19 @@
+[package]
+name = "compose-site-server"
+description = "Serves the Compose website, playground, and API documentation."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+axum = "0.8.9"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tower = "0.5"
+tower-http = { version = "0.7.1", features = ["fs", "compression-gzip", "compression-br", "set-header", "trace"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

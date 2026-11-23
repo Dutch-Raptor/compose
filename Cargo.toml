@@ -22,6 +22,7 @@ members = [
     "compose-test-support",
     "compose-ir",
     "compose-wasm",
+    "compose-site-server",
 ]
 
 exclude = ["editors/zed"]
