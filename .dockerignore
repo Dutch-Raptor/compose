@@ -1,0 +1,12 @@
+.git
+.idea
+.claude
+target
+sites
+web/node_modules
+web/dist
+web/.astro
+web/src/wasm
+web/test-results
+web/playwright-report
+editors/zed/target
