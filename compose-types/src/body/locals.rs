@@ -270,6 +270,10 @@ impl Body<'_, '_> {
         let annotation = self.binding_annotation(binding);
         let value = match initial_value {
             Some(expr) => self.expr_expected(expr, annotation.as_ref().map(|entry| &entry.ty)),
+            // A broken binding may have lost its `=`; its syntax error stands for the value.
+            None if binding.to_untyped().has_errors() => {
+                Completion::Value(self.syntax_error_in(binding.to_untyped()))
+            }
             None => Completion::Value(self.error(
                 binding.span(),
                 "uninitialized locals are not supported by static checking",

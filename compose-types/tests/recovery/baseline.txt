@@ -1,14 +1,55 @@
 # Recovery corpus baseline, compared by compose-types/tests/recovery_corpus.rs.
 # Regenerate with UPDATE_RECOVERY_BASELINE=1 and review the diff.
 broken 840
-follow-on 2051
-cascades 259
+follow-on 2713
+cascades 250
+  59 unresolved symbol _ (first in assert.cmps#delete@8)
+  27 cannot infer type (first in scratch.cmps#delete@54)
+  18 cannot infer 2 types at this definition (first in scratch.cmps#delete@54)
+  17 missing type annotation (first in type_inference/valid/01_return_context.cmps#delete@8)
+  13 unsupported type, type arguments, or captured generic parameter (first in assert.cmps#truncate@20)
+  11 method does not match its interface signature (first in general_interfaces.cmps#delete@84)
+  11 unknown field _ (first in general_interfaces.cmps#delete@28)
+  10 method is not declared by this interface (first in general_interfaces.cmps#delete-line@4)
+  8 Self is only available in an impl (first in general_interfaces.cmps#delete@42)
+  7 expected an expression (first in type_inference/valid/08_lambda_inference.cmps#delete@28)
+  7 implementation method requires a body (first in general_interfaces.cmps#delete-line@4)
+  7 only simple local bindings are supported (first in main.cmps#delete@36)
+  6 unsupported associated member (first in type_inference/valid/01_return_context.cmps#delete@12)
+  4 bound must name an interface (first in assert.cmps#delete@18)
+  4 cannot infer 3 types at this definition (first in scratch.cmps#truncate@102)
+  4 duplicate field _ (first in type_inference/valid/08_lambda_inference.cmps#delete@28)
+  4 extension method requires a body (first in type_inference/valid/10_interface_inference.cmps#delete@78)
+  3 expected Int, found T (first in probe/wrong-operand)
+  3 missing interface method _ (first in general_interfaces.cmps#delete@84)
+  3 unknown or ambiguous method _ (first in general_interfaces.cmps#delete-line@4)
+  2 T does not implement PartialEq<Unknown> (first in assert.cmps#delete@12)
+  2 expected (), found T (first in general_interfaces.cmps#delete@238)
+  2 expected String, found Vec<T> (first in type_inference/valid/10_interface_inference.cmps#delete@66)
+  2 expected a type, but found local variable _ (first in type_inference/valid/06_nested_functions.cmps#delete@18)
+  2 only positional value parameters are supported (first in type_inference/valid/10_interface_inference.cmps#delete@24)
+  2 unknown field (first in general_interfaces.cmps#delete-line@10)
+  2 unsupported value or capture of an enclosing local (first in scratch.cmps#delete@126)
+  1 T does not implement PartialEq<T> (first in assert.cmps#delete@18)
+  1 T does not implement root::FromStr (first in type_inference/valid/10_interface_inference.cmps#delete@18)
+  1 associated type bindings on interface values are not supported yet (first in type_inference/valid/07_strings_vectors_loops.cmps#delete@12)
+  1 duplicate parameter _ (first in type_inference/valid/04_function_values.cmps#delete@4)
+  1 expected FromStr, found T (first in type_inference/valid/10_interface_inference.cmps#delete-line@2)
+  1 expected Vec<Bool>, found fn() -> Vec<Unknown> (first in type_inference/valid/03_generic_functions.cmps#truncate@30)
+  1 positional parameters must precede variadic and named parameters (first in output_callables.cmps#delete@35)
+  1 type parameter _ is unconstrained (first in general_interfaces.cmps#delete@112)
+  1 unsupported binary operator (first in type_inference/valid/08_lambda_inference.cmps#delete@196)
+  1 unsupported expression in static checking (first in probe/missing-index)
 probe/missing-rhs
 probe/missing-rhs-typed-use
+  follow-on 39..40 expected String, found Int
 probe/missing-initializer
+  follow-on 52..53 expected String, found Int
 probe/wrong-operand
+  cascade 22..25 expected Int, found String
 probe/missing-operand
 probe/missing-index
+  cascade 38..41 unsupported expression in static checking
 probe/missing-call-argument
 probe/missing-field
 probe/broken-body

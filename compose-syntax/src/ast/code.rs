@@ -63,15 +63,3 @@ pub fn code_statements(node: &SyntaxNode) -> Vec<CodeStatement<'_>> {
     }
     statements
 }
-
-/// Whether this body's own syntax is malformed. Nested item errors belong to
-/// their independent declarations/bodies and do not invalidate the outer body.
-pub fn body_is_malformed(node: &SyntaxNode) -> bool {
-    if node.cast::<FnItem<'_>>().is_some() {
-        return false;
-    }
-    if node.kind() == crate::SyntaxKind::Error {
-        return !node.errors().is_empty();
-    }
-    node.children().any(body_is_malformed)
-}

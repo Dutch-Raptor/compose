@@ -16,7 +16,7 @@ mod members;
 use crate::check::Checker;
 use crate::{OriginKind, Ty, TypeResolver, TypingResult};
 use compose_resolve::ExprId;
-use compose_syntax::ast::{AstNode, Expr, FnItem, Statement, body_is_malformed, code_statements};
+use compose_syntax::ast::{AstNode, Expr, FnItem, Statement, code_statements};
 use compose_syntax::{Span, SyntaxNode};
 use compose_typeinfo::TypeParameterId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -118,16 +118,13 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 }
 
-/// `check_module` checks a well-formed executable module in its own inference session.
-/// Malformed bodies are omitted; other bodies retain partial results after errors.
+/// `check_module` checks an executable module in its own inference session.
+/// Broken syntax inside it is unknown, so the statements around it are still checked.
 pub(crate) fn check_module(
     file: &mut Checker<'_>,
     node: &SyntaxNode,
     bodies: &mut BTreeMap<ExprId, TypingResult>,
 ) {
-    if body_is_malformed(node) {
-        return;
-    }
     let id = file.id(node.span());
     let mut body = Body::new(file);
     body.block(node);
@@ -135,8 +132,8 @@ pub(crate) fn check_module(
 }
 
 /// `check_function` checks a collected declaration independently of its callers.
-/// Missing declarations and malformed bodies are omitted. Parameters, defaults,
-/// and returns are checked before the completed body result is registered.
+/// Missing declarations are omitted; broken syntax inside a body is unknown. Parameters,
+/// defaults, and returns are checked before the completed body result is registered.
 pub(crate) fn check_function(
     file: &mut Checker<'_>,
     item: FnItem<'_>,
@@ -154,9 +151,6 @@ pub(crate) fn check_function(
     let Some(block) = item.try_body() else {
         return;
     };
-    if body_is_malformed(block.to_untyped()) {
-        return;
-    }
     let id = file.id(item.span());
     let origin = file.origin(item.span(), OriginKind::Annotation);
     let mut body = Body::new(file);

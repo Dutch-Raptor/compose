@@ -1505,7 +1505,7 @@ fn partial_signatures_preserve_shape_and_report_one_original_error() {
 
 #[test]
 fn malformed_bodies_do_not_block_readable_signatures_or_other_functions() {
-    let text = "fn broken() -> Int { let x = ; } fn wrong() -> Bool { 4 } let n = broken();";
+    let text = "fn broken() -> Int { let x = ; 1 } fn wrong() -> Bool { 4 } let n = broken();";
     let report = check_recovering(text, compose_test_support::Stage::Parse, &["E0008"]);
     let errors = report.source_diagnostics();
     assert_eq!(errors.len(), 2, "{errors:?}");

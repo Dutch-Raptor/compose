@@ -6,6 +6,7 @@
 use super::Body;
 use crate::declared::{InstantiateDeclaration, LowerDeclared};
 use crate::{CallArgumentSlot, Completion, OriginKind, Ty};
+use compose_syntax::SyntaxNode;
 use compose_syntax::ast::{AstNode, BinOp, Binary, ErrorNode, Expr, UnOp, Unary};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -143,22 +144,25 @@ impl Body<'_, '_> {
         for field in literal.fields() {
             let value = self.expr(field.value());
             completes &= value.completes_normally();
-            let name = field.name().as_str();
+            // A field without a name has a syntax error and supplies nothing.
+            let Some(ident) = field.try_name() else {
+                continue;
+            };
+            let name = ident.as_str();
             if !supplied.insert(name.to_owned()) {
                 self.file
-                    .error(field.name().span(), format!("duplicate field `{name}`"));
+                    .error(ident.span(), format!("duplicate field `{name}`"));
                 continue;
             }
             let Some(declared) = class.fields.iter().find(|candidate| candidate.name == name)
             else {
                 self.file
-                    .error(field.name().span(), format!("unknown field `{name}`"));
+                    .error(ident.span(), format!("unknown field `{name}`"));
                 continue;
             };
             let expected = declared.ty.lower(&mut self.solver, &origin, &substitutions);
-            self.file
-                .check_member_access(declared.symbol, field.name().span());
-            let field_id = self.file.id(field.name().span());
+            self.file.check_member_access(declared.symbol, ident.span());
+            let field_id = self.file.id(ident.span());
             self.file
                 .expressions
                 .select_member(field_id, declared.symbol.symbol());
@@ -173,8 +177,10 @@ impl Body<'_, '_> {
             }
         }
 
+        // In a broken literal a missing field may be one the parser could not read.
+        let broken = literal.to_untyped().has_errors();
         for field in &class.fields {
-            if !supplied.contains(&field.name) {
+            if !broken && !supplied.contains(&field.name) {
                 self.file.error(
                     literal.span(),
                     format!("missing field `{}` in class literal", field.name),
@@ -192,6 +198,9 @@ impl Body<'_, '_> {
     /// `class_field` requests a field type while preserving receiver completion.
     fn class_field(&mut self, access: compose_syntax::ast::FieldAccess<'_>) -> Completion {
         let receiver = self.expr(access.target());
+        if access.try_field().is_none() {
+            return Completion::Value(self.syntax_error_in(access.to_untyped()));
+        }
         let Some(receiver_ty) = receiver.type_for_check().cloned() else {
             return Completion::NoNormalValue;
         };
@@ -258,13 +267,15 @@ impl Body<'_, '_> {
     /// `syntax_error` gives a missing or unparsable piece an unknown type caused by its
     /// syntax error, so nothing that uses it is reported again.
     pub(super) fn syntax_error(&mut self, error: ErrorNode<'_>) -> Ty {
-        let cause = self
-            .file
-            .syntax_cause(error.to_untyped(), "expected an expression");
-        self.solver.import_error(
-            cause,
-            self.file.origin(error.span(), OriginKind::Definition),
-        )
+        self.syntax_error_in(error.to_untyped())
+    }
+
+    /// `syntax_error_in` gives `node`, which lacks a piece the parser reported missing,
+    /// an unknown type caused by that report.
+    pub(super) fn syntax_error_in(&mut self, node: &SyntaxNode) -> Ty {
+        let cause = self.file.syntax_cause(node, "expected an expression");
+        self.solver
+            .import_error(cause, self.file.origin(node.span(), OriginKind::Definition))
     }
 
     /// `unary_expression` checks the operand against the operator's required type.

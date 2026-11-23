@@ -1324,7 +1324,8 @@ impl<Interfaces: InterfaceView> Checker<'_, Interfaces> {
 impl Checker<'_, InterfaceCollector> {
     /// Collect a function signature before checking its body or call sites.
     fn collect(&mut self, item: FnItem<'_>) {
-        if item.try_body().is_none() {
+        // A body lost to a syntax error is already reported.
+        if item.try_body().is_none() && !item.to_untyped().has_errors() {
             self.error(item.span(), "function declaration requires a body");
         }
         let Some(name) = item.try_name() else {
@@ -1348,11 +1349,15 @@ impl Checker<'_, InterfaceCollector> {
             .children()
             .map(|param| {
                 if param.name().is_none() {
+                    let message = "only simple value parameters are supported";
+                    let cause = if param.to_untyped().has_errors() {
+                        self.syntax_cause(param.to_untyped(), message)
+                    } else {
+                        self.error(param.span(), message)
+                    };
                     return compose_typeinfo::FunctionParameter::new(
                         None,
-                        DeclaredType::Unknown(
-                            self.error(param.span(), "only simple value parameters are supported"),
-                        ),
+                        DeclaredType::Unknown(cause),
                     );
                 }
                 let name = param.name().map(|name| name.as_str().to_owned());

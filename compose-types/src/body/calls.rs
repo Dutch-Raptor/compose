@@ -15,6 +15,9 @@ impl Body<'_, '_> {
     fn callee(&mut self, expr: Expr<'_>, call_span: Span) -> Completion {
         if let Expr::FieldAccess(access) = expr {
             let receiver_completion = self.expr(access.target());
+            if access.try_field().is_none() {
+                return Completion::Value(self.syntax_error_in(access.to_untyped()));
+            }
             let Some(receiver) = receiver_completion.type_for_check().cloned() else {
                 return Completion::NoNormalValue;
             };
@@ -46,7 +49,9 @@ impl Body<'_, '_> {
     pub(super) fn call(&mut self, call: FuncCall<'_>) -> Completion {
         let call_site = match call.callee() {
             Expr::FieldAccess(access) => crate::CallSite {
-                callee: access.field().span(),
+                callee: access
+                    .try_field()
+                    .map_or_else(|| access.span(), |field| field.span()),
                 kind: crate::CallableKind::Method,
             },
             callee => crate::CallSite {
@@ -65,7 +70,10 @@ impl Body<'_, '_> {
                 .insert(self.file.id(call.span()), normalized);
         }
         let matching_failed = if let Some(message) = plan.match_error() {
-            self.file.error(call.args().span(), message);
+            // A broken argument list has no reliable arity; its syntax error stands for it.
+            if !call.args().to_untyped().has_errors() {
+                self.file.error(call.args().span(), message);
+            }
             true
         } else {
             false
@@ -104,6 +112,13 @@ impl Body<'_, '_> {
                 Completion::NoNormalValue
             };
         }
+        if let Some(ty) = self.broken_call(call, callee_ty, arguments.len()) {
+            return if completes_normally {
+                Completion::Value(ty)
+            } else {
+                Completion::UnreachableValue(ty)
+            };
+        }
         let ty = self.solver.call(
             callee_ty,
             &arguments,
@@ -119,6 +134,36 @@ impl Body<'_, '_> {
         } else {
             Completion::UnreachableValue(ty)
         }
+    }
+}
+
+impl Body<'_, '_> {
+    /// `broken_call` types a call whose argument list has a syntax error and no longer
+    /// shows the callee's arity, returning `None` when the call can be checked normally.
+    ///
+    /// A broken list that still supplies as many arguments as the callee takes is
+    /// checked as written. Otherwise the arguments constrain nothing beyond the
+    /// expectations already applied, the call has the callee's result, and whatever
+    /// the arguments would have inferred is excused by the syntax error.
+    fn broken_call(&mut self, call: FuncCall<'_>, callee: &Ty, supplied: usize) -> Option<Ty> {
+        let args = call.args().to_untyped();
+        if !args.has_errors() {
+            return None;
+        }
+        let head = self.solver.head(callee);
+        if let Ty::Fn(parameters, _) = &head
+            && parameters.len() == supplied
+        {
+            return None;
+        }
+        let cause = self.file.syntax_cause(args, "expected an argument");
+        self.solver.excuse(callee, cause);
+        Some(match head {
+            Ty::Fn(_, result) => *result,
+            _ => self
+                .solver
+                .import_error(cause, self.file.origin(call.span(), OriginKind::Call)),
+        })
     }
 }
 

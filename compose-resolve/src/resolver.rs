@@ -904,13 +904,8 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             self.resolve_impl(implementation);
         }
 
-        if statements
-            .iter()
-            .all(|statement| !compose_syntax::ast::body_is_malformed(statement.to_untyped()))
-        {
-            for statement in statements {
-                self.resolve_statement(statement);
-            }
+        for statement in statements {
+            self.resolve_statement(statement);
         }
     }
 

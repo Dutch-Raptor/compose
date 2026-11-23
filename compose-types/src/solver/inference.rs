@@ -165,6 +165,13 @@ impl TypeResolver {
         })
     }
 
+    /// Excuse every unresolved part of `ty` from inference diagnostics, because the
+    /// already recorded external error `cause` is why the source could not settle it.
+    pub fn excuse(&mut self, ty: &Ty, cause: DiagnosticId) {
+        self.external_errors.insert(cause);
+        self.depend_on(ty, &[cause]);
+    }
+
     /// Return the source that introduced an inference variable without resolving
     /// through it. Deferred operations use this to keep diagnostics attached to
     /// the expression that supplied a value, rather than to the operation that

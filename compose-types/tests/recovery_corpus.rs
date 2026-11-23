@@ -65,6 +65,9 @@ struct Report {
     follow_on: usize,
     /// The follow-on diagnostics that lie inside a broken statement.
     cascades: usize,
+    /// How often each cascade message occurs, with quoted names and types elided, and the
+    /// first input that reported it.
+    cascade_messages: std::collections::BTreeMap<String, (usize, String)>,
     /// Each probe's follow-on diagnostics, marked when they are cascades.
     probes: Vec<(String, Vec<String>)>,
     /// Inputs whose check panicked, with the panic message.
@@ -195,6 +198,13 @@ fn run(library: &Library, inputs: &[Input]) -> Report {
                 .clone()
                 .is_some_and(|range| broken.iter().any(|statement| contains(statement, &range)));
             report.cascades += usize::from(cascade);
+            if cascade {
+                report
+                    .cascade_messages
+                    .entry(elide_quoted(&diagnostic.message))
+                    .or_insert_with(|| (0, input.name.clone()))
+                    .0 += 1;
+            }
             let at = range.map_or_else(
                 || "detached".to_owned(),
                 |r| format!("{}..{}", r.start, r.end),
@@ -210,6 +220,21 @@ fn run(library: &Library, inputs: &[Input]) -> Report {
     report
 }
 
+/// Replaces each backquoted name in `message` with `_`, so messages group by shape.
+fn elide_quoted(message: &str) -> String {
+    let mut out = String::new();
+    for (index, part) in message.split('`').enumerate() {
+        out.push_str(if index % 2 == 1 { "_" } else { part });
+    }
+    out.split_whitespace()
+        .map(|word| match word {
+            "Int" | "Bool" | "String" | "()" => "T",
+            word => word,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Returns whether `outer` covers `inner`, treating an empty `inner` at either end as inside.
 fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
@@ -217,12 +242,12 @@ fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
 
 /// Returns the byte ranges of the innermost statements that contain a syntax error.
 ///
-/// A statement is a child of a statement list: a module's contents or a block's code.
+/// A statement is a child of a statement list: a module's contents, or a block's code.
 fn broken_statements(source: &Source) -> Vec<Range<usize>> {
     fn visit(node: &LinkedNode<'_>, out: &mut Vec<Range<usize>>) -> bool {
         let in_list = matches!(
             node.node().kind(),
-            SyntaxKind::Code | SyntaxKind::ModuleContents
+            SyntaxKind::Code | SyntaxKind::CodeBlock | SyntaxKind::ModuleContents
         );
         let mut nested = false;
         for child in node.children() {
@@ -310,6 +335,11 @@ impl Report {
         writeln!(out, "broken {}", self.broken).unwrap();
         writeln!(out, "follow-on {}", self.follow_on).unwrap();
         writeln!(out, "cascades {}", self.cascades).unwrap();
+        let mut messages: Vec<_> = self.cascade_messages.iter().collect();
+        messages.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
+        for (message, (count, example)) in messages {
+            writeln!(out, "  {count} {message} (first in {example})").unwrap();
+        }
         for (name, messages) in &self.probes {
             writeln!(out, "{name}").unwrap();
             for message in messages {
