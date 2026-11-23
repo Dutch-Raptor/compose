@@ -1,7 +1,7 @@
 # Parser corpus baseline, compared by compose-syntax/tests/corpus.rs.
 # Regenerate with UPDATE_CORPUS_BASELINE=1 and review the diff.
-inputs 8772
-locality 47747 of 48401 untouched top-level items kept (98.6%)
+inputs 10822
+locality 55183 of 55937 untouched top-level items kept (98.7%)
 errors examples/assert.cmps 0
 errors examples/boxes.cmps 15
 errors examples/closure.cmps 8
@@ -16,6 +16,14 @@ errors examples/modules/counting.cmps 0
 errors examples/modules/main.cmps 0
 errors examples/modules/messaging/mod.cmps 0
 errors examples/output_callables.cmps 0
+errors examples/playground/functions.cmps 0
+errors examples/playground/generics.cmps 0
+errors examples/playground/inference.cmps 0
+errors examples/playground/interface-errors.cmps 0
+errors examples/playground/interfaces.cmps 0
+errors examples/playground/syntax-errors.cmps 4
+errors examples/playground/tour.cmps 0
+errors examples/playground/type-errors.cmps 0
 errors examples/scratch.cmps 0
 errors examples/simple_maths.cmps 2
 errors examples/subpath/import_me.cmps 0
