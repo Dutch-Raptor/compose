@@ -63,7 +63,8 @@ pub fn fn_item(p: &mut Parser, receivers: Receivers, implementation: Implemented
 
     p.eat_if(SyntaxKind::PubKW);
     p.eat_if(SyntaxKind::ConcreteKW);
-    p.assert(SyntaxKind::FnKW);
+    // Callers dispatch on `pub` and `concrete` too, so `fn` may still be missing here.
+    p.expect(SyntaxKind::FnKW);
 
     p.expect(SyntaxKind::Ident);
 

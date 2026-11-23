@@ -1,7 +1,7 @@
 # Parser corpus baseline, compared by compose-syntax/tests/corpus.rs.
 # Regenerate with UPDATE_CORPUS_BASELINE=1 and review the diff.
 inputs 8772
-locality 46763 of 47633 untouched top-level items kept (98.2%)
+locality 46999 of 47883 untouched top-level items kept (98.2%)
 errors examples/assert.cmps 0
 errors examples/boxes.cmps 17
 errors examples/closure.cmps 11
@@ -62,79 +62,3 @@ errors probe/unclosed-index-after-array 2
 errors probe/lambda-parenthesized-parameter 2
 errors probe/match-parenthesized-pattern 3
 errors probe/destructuring-parenthesized-item 6
-panic examples/general_interfaces.cmps#delete@75
-panic examples/general_interfaces.cmps#delete@90
-panic examples/general_interfaces.cmps#insert@75
-panic examples/general_interfaces.cmps#insert@90
-panic examples/general_interfaces.cmps#swap@15
-panic examples/general_interfaces.cmps#swap@45
-panic examples/general_interfaces.cmps#swap@75
-panic examples/general_interfaces.cmps#swap@90
-panic examples/general_interfaces.cmps#truncate@35
-panic examples/general_interfaces.cmps#truncate@75
-panic examples/general_interfaces.cmps#truncate@90
-panic examples/modules/counting.cmps#delete@10
-panic examples/modules/counting.cmps#delete@13
-panic examples/modules/counting.cmps#delete@25
-panic examples/modules/counting.cmps#delete@26
-panic examples/modules/counting.cmps#delete@27
-panic examples/modules/counting.cmps#insert@10
-panic examples/modules/counting.cmps#insert@13
-panic examples/modules/counting.cmps#insert@26
-panic examples/modules/counting.cmps#swap@9
-panic examples/modules/counting.cmps#swap@10
-panic examples/modules/counting.cmps#swap@12
-panic examples/modules/counting.cmps#swap@13
-panic examples/modules/counting.cmps#swap@24
-panic examples/modules/counting.cmps#swap@25
-panic examples/modules/counting.cmps#delete-line@4
-panic examples/modules/counting.cmps#truncate@10
-panic examples/modules/counting.cmps#truncate@13
-panic examples/scratch.cmps#swap@21
-panic examples/type_inference/valid/09_more_lambda_inference.cmps#delete@20
-panic examples/type_inference/valid/09_more_lambda_inference.cmps#delete@40
-panic examples/type_inference/valid/09_more_lambda_inference.cmps#insert@20
-panic examples/type_inference/valid/09_more_lambda_inference.cmps#insert@40
-panic examples/type_inference/valid/09_more_lambda_inference.cmps#swap@20
-panic examples/type_inference/valid/09_more_lambda_inference.cmps#swap@40
-panic examples/type_inference/valid/09_more_lambda_inference.cmps#truncate@20
-panic examples/type_inference/valid/09_more_lambda_inference.cmps#truncate@40
-panic examples/type_inference/valid/10_interface_inference.cmps#delete@18
-panic examples/type_inference/valid/10_interface_inference.cmps#delete@21
-panic examples/type_inference/valid/10_interface_inference.cmps#delete@51
-panic examples/type_inference/valid/10_interface_inference.cmps#delete@81
-panic examples/type_inference/valid/10_interface_inference.cmps#delete@84
-panic examples/type_inference/valid/10_interface_inference.cmps#insert@18
-panic examples/type_inference/valid/10_interface_inference.cmps#insert@21
-panic examples/type_inference/valid/10_interface_inference.cmps#insert@51
-panic examples/type_inference/valid/10_interface_inference.cmps#insert@84
-panic examples/type_inference/valid/10_interface_inference.cmps#swap@3
-panic examples/type_inference/valid/10_interface_inference.cmps#swap@15
-panic examples/type_inference/valid/10_interface_inference.cmps#swap@18
-panic examples/type_inference/valid/10_interface_inference.cmps#swap@21
-panic examples/type_inference/valid/10_interface_inference.cmps#swap@51
-panic examples/type_inference/valid/10_interface_inference.cmps#swap@81
-panic examples/type_inference/valid/10_interface_inference.cmps#swap@84
-panic examples/type_inference/valid/10_interface_inference.cmps#delete-line@19
-panic examples/type_inference/valid/10_interface_inference.cmps#delete-line@20
-panic examples/type_inference/valid/10_interface_inference.cmps#truncate@18
-panic examples/type_inference/valid/10_interface_inference.cmps#truncate@21
-panic examples/type_inference/valid/10_interface_inference.cmps#truncate@36
-panic examples/type_inference/valid/10_interface_inference.cmps#truncate@51
-panic examples/type_inference/valid/11_associated_types.cmps#delete@22
-panic examples/type_inference/valid/11_associated_types.cmps#delete@24
-panic examples/type_inference/valid/11_associated_types.cmps#insert@22
-panic examples/type_inference/valid/11_associated_types.cmps#insert@24
-panic examples/type_inference/valid/11_associated_types.cmps#swap@4
-panic examples/type_inference/valid/11_associated_types.cmps#swap@21
-panic examples/type_inference/valid/11_associated_types.cmps#swap@22
-panic examples/type_inference/valid/11_associated_types.cmps#swap@24
-panic examples/type_inference/valid/11_associated_types.cmps#truncate@6
-panic examples/type_inference/valid/11_associated_types.cmps#truncate@10
-panic examples/type_inference/valid/11_associated_types.cmps#truncate@14
-panic examples/type_inference/valid/11_associated_types.cmps#truncate@15
-panic examples/type_inference/valid/11_associated_types.cmps#truncate@22
-panic examples/type_inference/valid/11_associated_types.cmps#truncate@24
-panic examples/user_defined_types/03_inherent_methods.cmps#swap@12
-panic examples/user_defined_types/03_inherent_methods.cmps#swap@15
-panic examples/user_defined_types/03_inherent_methods.cmps#swap@54

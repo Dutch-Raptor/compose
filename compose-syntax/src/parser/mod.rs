@@ -452,6 +452,9 @@ impl<'s> Parser<'s> {
     /// This is used for detecting unbalanced groupings.
     /// If the current token is a closing delimiter, it is consumed; otherwise, an error is inserted
     /// pointing to the `open_marker` as the source of the unclosed delimiter.
+    ///
+    /// When the node at `open_marker` is not the opening delimiter, the opener itself was
+    /// missing and has already been reported, so no second error is added.
     #[track_caller]
     pub(crate) fn expect_closing_delimiter(
         &mut self,
@@ -461,6 +464,11 @@ impl<'s> Parser<'s> {
         debug_assert!(expected_closing.is_grouping());
         if self.eat_if(expected_closing) {
             return true;
+        }
+
+        let opener = self.nodes.get(open_marker.0).map(SyntaxNode::kind);
+        if opener != expected_closing.matching_delimiter() {
+            return false;
         }
 
         err_unclosed_delim(self, open_marker, expected_closing);

@@ -6,6 +6,15 @@ use crate::parser::ty::{Bounds, parse_named_type, parse_type, parse_type_params,
 use crate::parser::{Parser, Repeat};
 use crate::set::TERMINATOR;
 
+/// Parses the named type in an implementation header, or reports that it is missing.
+fn implemented_type(p: &mut Parser) {
+    if p.at(SyntaxKind::Ident) {
+        parse_named_type(p);
+    } else {
+        p.expected("a type name");
+    }
+}
+
 /// Parses an inherent or interface implementation and its methods.
 pub fn impl_block(p: &mut Parser) {
     let implementation = p.before_doc_comments();
@@ -13,10 +22,10 @@ pub fn impl_block(p: &mut Parser) {
     if p.at(SyntaxKind::Lt) {
         parse_type_params(p, Bounds::Optional);
     }
-    parse_named_type(p);
+    implemented_type(p);
     let is_interface_impl = p.eat_if(SyntaxKind::ForKW);
     if is_interface_impl {
-        parse_named_type(p);
+        implemented_type(p);
     }
     where_bounds(p);
 
