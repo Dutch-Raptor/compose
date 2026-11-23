@@ -154,10 +154,12 @@ let config = Config::new().with_no_color();  // plain-text diagnostics
 */
 mod block;
 mod diag;
+mod html;
 mod markdown;
 mod realise;
 
 pub use diag::Error;
+pub use html::{highlight_html, markdown_to_html};
 pub use markdown::*;
 
 #[cfg(test)]

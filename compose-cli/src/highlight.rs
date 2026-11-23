@@ -36,48 +36,15 @@ pub(crate) fn run(args: &Args) -> Result<(), CliError> {
             text
         }
     };
-    let source = Source::from_string("highlight.cmps", text.as_str());
-    let highlights = compose_syntax::highlight(source.root_node());
     let output = match args.format {
-        Format::Html => html(&text, &highlights),
-        Format::Json => json(&highlights),
+        Format::Html => compose_doc::highlight_html(&text),
+        Format::Json => {
+            let source = Source::from_string("highlight.cmps", text.as_str());
+            json(&compose_syntax::highlight(source.root_node()))
+        }
     };
     std::io::stdout().write_all(output.as_bytes())?;
     Ok(())
-}
-
-/// Renders `text` as HTML with one span per highlighted token.
-fn html(text: &str, highlights: &[Highlight]) -> String {
-    let mut out = String::from("<pre class=\"compose\"><code>");
-    let mut at = 0;
-    for highlight in highlights {
-        escape(&text[at..highlight.range.start], &mut out);
-        out.push_str("<span class=\"hl-");
-        out.push_str(highlight.tag.name());
-        if highlight.declaration {
-            out.push_str(" hl-declaration");
-        }
-        out.push_str("\">");
-        escape(&text[highlight.range.clone()], &mut out);
-        out.push_str("</span>");
-        at = highlight.range.end;
-    }
-    escape(&text[at..], &mut out);
-    out.push_str("</code></pre>\n");
-    out
-}
-
-/// Appends `text` to `out` with HTML-significant characters escaped.
-fn escape(text: &str, out: &mut String) {
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            ch => out.push(ch),
-        }
-    }
 }
 
 /// Renders highlights as a JSON array.
@@ -94,23 +61,4 @@ fn json(highlights: &[Highlight]) -> String {
         })
         .collect();
     format!("{}\n", serde_json::Value::Array(tokens))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn html_escapes_text_and_wraps_tokens() {
-        let text = "fn f() { 1 < 2 }";
-        let source = Source::from_string("t.cmps", text);
-        let rendered = html(text, &compose_syntax::highlight(source.root_node()));
-        assert_eq!(
-            rendered,
-            "<pre class=\"compose\"><code><span class=\"hl-keyword\">fn</span> \
-             <span class=\"hl-function hl-declaration\">f</span>() { \
-             <span class=\"hl-number\">1</span> <span class=\"hl-operator\">&lt;</span> \
-             <span class=\"hl-number\">2</span> }</code></pre>\n"
-        );
-    }
 }

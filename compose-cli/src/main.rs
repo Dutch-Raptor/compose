@@ -40,8 +40,8 @@ struct Args {
 enum Command {
     /// Format Compose source without resolving modules or checking types.
     Fmt(format::Args),
-    /// Explain a diagnostic code.
-    Explain(ExplainArgs),
+    /// Explain diagnostic codes.
+    Explain(explain::Args),
     /// Resolve names in one source file without checking types.
     Resolve(FileArgs),
     /// Check a program and print every inferred expression type.
@@ -68,12 +68,6 @@ struct FileArgs {
     print_tokens: bool,
 }
 
-#[derive(Debug, clap::Parser)]
-struct ExplainArgs {
-    /// Diagnostic code to explain.
-    code: String,
-}
-
 fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -92,7 +86,7 @@ fn run() -> Result<(), CliError> {
 
     match args.command {
         Command::Fmt(args) => format::run(args)?,
-        Command::Explain(args) => explain::explain_command(args)?,
+        Command::Explain(args) => explain::run(&args)?,
         Command::Resolve(args) => {
             let file = args.file;
             let world = SystemWorld::from_file(file)?;
