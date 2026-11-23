@@ -48,8 +48,8 @@ behavioral changes.
   those `DiagnosticId`s.
 - Two process-global allocators sit under semantic identity: `SymbolId::fresh()`
   for native declarations and `TypeIdentity::fresh()` for nominal names.
-- `body_is_malformed` skips resolution and checking of a whole body when it
-  contains any error node.
+- Until Milestone 4, `body_is_malformed` skipped resolution and checking of a whole
+  body when it contained any error node.
 - `BTreeMap<ExprId, _>` iteration currently follows source order only because
   `ExprIdTable` allocates in preorder.
 
@@ -184,23 +184,60 @@ Gate: each probe, including the three Milestone 0 stall inputs, reports one erro
 the following `let` or `fn` parses as its own item, and the locality metric improves
 on the Milestone 1 baseline. Met except for the two probes above.
 
-## Milestone 4: total typed layer
+## Milestone 4: total typed layer (done)
 
-Add `Expr::Error` and `Pattern::Error`. Defaults stop being `Unit`. Accessors find
-children by slot relative to their delimiter or operator rather than `cast_first`
-and `cast_last`, which currently alias siblings (`Binary::rhs`, `Unary::expr`,
-`IndexAccess::index`). `LetBinding::initial_value` distinguishes absent from
-erroneous. Syntax errors are registered with file-wide diagnostic ids so
-`Expr::Error` maps to `Unknown` with that cause. `Recovered` and `Missing` gain a
-proof value that only error insertion can construct, carried by `Expr::Error`.
+- `Expr::Error` and `Pattern::Error` wrap `ErrorNode`, the typed view of an error the
+  parser reported where the grammar requires a piece. Only slot accessors produce
+  them: casting a node to `Expr` or `Pattern` still rejects error nodes, so list
+  views keep skipping errors between their elements. Neither type has a default.
+- Accessors read their piece from its slot, the children between the delimiters or
+  operator that bound it. A slot without the piece yields its first error; an empty
+  slot yields the owner's last error, or the owner itself when the error lies
+  outside it, in which case `ErrorNode::error` is `None`. The right operand of
+  `1 +` is an error, `LetBinding::initial_value` is `None` only without `=`, and
+  `Args::items` keeps an empty argument slot, so `f(1, , 3)` still has three
+  arguments. Names that can go missing have `try_` accessors.
+- The checker types an error view as `Unknown`, caused by the parser's diagnostic for
+  the first error inside it (`Checker::syntax_cause`), so nothing that uses the
+  value reports again. The resolver ignores error views.
+- `body_is_malformed` is gone: every body is resolved and checked. Checks that a
+  broken node no longer supports defer to its syntax error: the argument count of a
+  broken argument list (the call takes the callee's result, and the inference holes
+  this leaves are excused by the error through `TypeResolver::excuse`), missing
+  fields in a broken class literal, a missing member name, a binding that lost its
+  `=`, a parameter that lost its name, and a function that lost its body.
+- A class, interface, extension, or field that lost its name, and an implementation
+  without a target, declare nothing. They panicked in the resolver on ten corpus
+  mutations even while bodies were skipped.
+- The proof value on `Recovered` and `Missing` was not built. An `ErrorNode` can only
+  be made from an error node in the tree, which only the parser creates, so analysis
+  cannot invent an `Expr::Error`; a parser-side proof would repeat what the tree
+  already shows.
 
-Replace whole-body skipping with localized recovery: independent statements in a
-body that contains an error are still resolved and checked, and the broken part
-contributes `Unknown`. This is the largest behavioral change before Milestone 9.
+`compose-types/tests/recovery_corpus.rs` measures the milestone. It checks 11 broken
+probes and up to 24 mutations of each kind (deleting a token, deleting a line,
+truncating) of every example in full, and counts follow-on diagnostics, the
+non-syntax diagnostics of an input with syntax errors, and cascades, the follow-on
+diagnostics inside the innermost broken statement. It lists each probe's follow-on
+messages and how often each cascade message occurs.
+`compose-types/tests/recovery/baseline.txt` records the run, and
+`UPDATE_RECOVERY_BASELINE=1` regenerates it.
+
+Results: of 840 broken inputs, the skipping checker reported 2051 follow-on
+diagnostics, nothing at all for the probes, and panicked on ten. Now none panics,
+and they report 2713 follow-on diagnostics, 250 of them cascades. The probes report
+only their syntax error, except where a statement around it or the broken
+statement itself is wrong regardless of the missing piece: `let y: Str = x` after
+`let x = 1 +`, whose sum is an `Int` whatever its operand, `"a" + `, and index
+access, which static checking does not support. The largest remaining cascade
+groups are unresolved symbols (59) and types that cannot be inferred (45). Examples
+include a broken module item whose remains are read as statements, and a parameter
+missing its `:`, as in `fn f(a Int)`.
 
 Gate: a broken expression yields its syntax error only, with no follow-on type
 error; `1 +` is no longer analysed as `1 + 1`; independent statements around an
-error keep their types.
+error keep their types. Met on the probes; the corpus records the remaining
+cascades.
 
 ## Milestone 5: liberal shapes and validation
 
@@ -219,7 +256,7 @@ error keep their types.
   code still formats. Decide whether `tree-sitter-compose` widens too.
 
 Gate: for each shape, it parses to the ordinary node kind, produces exactly one
-validation diagnostic, leaves `body_is_malformed` false, is analysed under its
+validation diagnostic, adds no error to the tree, is analysed under its
 obvious reading, and formats.
 
 ## Milestone 6: stable node identity
