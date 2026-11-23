@@ -115,6 +115,16 @@ impl World for EditorWorld<'_> {
     fn entry_point(&self) -> FileId {
         self.source.id()
     }
+
+    /// Unsaved editor buffers are named by their `untitled:` URI; reports show
+    /// only the name the user gave the buffer.
+    fn name(&self, id: FileId) -> String {
+        let name = id.path().as_path().display().to_string();
+        match name.strip_prefix("untitled:") {
+            Some(rest) => rest.to_owned(),
+            None => name,
+        }
+    }
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.source.id() {
             Ok(self.source.clone())
@@ -140,6 +150,26 @@ impl World for EditorWorld<'_> {
             "editor analysis cannot execute program I/O",
         ))
     }
+}
+
+/// The `compose/diagnosticReport` result: a document's diagnostics as the CLI renders them.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Report {
+    /// The document's name as the rendered locations spell it.
+    pub name: String,
+    /// One rendered report per diagnostic, in CLI order.
+    pub diagnostics: Vec<ReportedDiagnostic>,
+}
+
+/// One diagnostic rendered as role-tagged terminal text.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct ReportedDiagnostic {
+    /// LSP severity of the diagnostic.
+    pub severity: DiagnosticSeverity,
+    /// Primary span in this document, absent when it lies elsewhere.
+    pub range: Option<Range>,
+    /// The rendered text as `[role, text]` pairs.
+    pub segments: Vec<crate::report::Segment>,
 }
 
 /// Checked editor document together with its protocol identity and project view.
@@ -367,6 +397,49 @@ impl Document {
                 .then_some(related_information),
             ..Diagnostic::default()
         })
+    }
+
+    /// Renders every diagnostic as `compose check` prints it, warnings first, each
+    /// with the range of its primary span when that span is in this document.
+    pub(crate) fn report(&self, library: &Library) -> Report {
+        let world = EditorWorld {
+            source: self.source.clone(),
+            library,
+            modules: self.module_sources.clone(),
+        };
+        let config = crate::report::config();
+        let (warnings, others): (Vec<_>, Vec<_>) = self
+            .diagnostics
+            .iter()
+            .partition(|diagnostic| diagnostic.severity == Severity::Warning);
+        let diagnostics = warnings
+            .into_iter()
+            .chain(others)
+            .map(|diagnostic| {
+                let mut writer = crate::report::Segments::default();
+                // Writing to memory cannot fail; a missing source drops only its snippet.
+                let _ = compose_library::diag::write_diagnostics(
+                    &world,
+                    std::slice::from_ref(diagnostic),
+                    &[],
+                    &mut writer,
+                    &config,
+                );
+                ReportedDiagnostic {
+                    severity: match diagnostic.severity {
+                        Severity::Error => DiagnosticSeverity::ERROR,
+                        Severity::Warning => DiagnosticSeverity::WARNING,
+                        Severity::Note => DiagnosticSeverity::INFORMATION,
+                    },
+                    range: self.span_range(diagnostic.span),
+                    segments: writer.finish(),
+                }
+            })
+            .collect();
+        Report {
+            name: World::name(&world, self.source.id()),
+            diagnostics,
+        }
     }
 
     /// Returns all diagnostics ready for publication.

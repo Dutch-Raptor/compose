@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 mod analysis;
 mod positions;
+mod report;
 mod tokens;
 mod workspace;
 
@@ -408,6 +409,17 @@ impl Server {
                         self.documents
                             .get(&params.text_document.uri)
                             .map(analysis::Document::semantic_tokens)
+                    )
+                })
+            }
+            // Compose extension: the document's diagnostics as `compose check` renders
+            // them, with the same parameters as `textDocument/diagnostic`.
+            "compose/diagnosticReport" => {
+                parse::<lsp_types::DocumentDiagnosticParams>(request.params).map(|params| {
+                    json!(
+                        self.documents
+                            .get(&params.text_document.uri)
+                            .map(|document| document.report(&self.library))
                     )
                 })
             }
