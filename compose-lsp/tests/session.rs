@@ -80,3 +80,43 @@ fn exit_reports_whether_shutdown_came_first() {
     abrupt.handle(notification("exit", Value::Null));
     assert!(matches!(abrupt.exit_status(), Some(Err(_))));
 }
+
+#[test]
+fn semantic_tokens_classify_an_open_document() {
+    let mut session = Session::new(Arc::new(NoFiles));
+    let replies = session.handle(request(1, "initialize", json!({"capabilities": {}})));
+    let [Message::Response(response)] = replies.as_slice() else {
+        panic!("expected one initialize response, got {replies:?}");
+    };
+    let legend = &response.result.as_ref().map(|result| {
+        result["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"].clone()
+    });
+    assert_eq!(
+        legend.as_ref().map(|types| types[10].clone()),
+        Some(json!("function"))
+    );
+    session.handle(notification("initialized", json!({})));
+    session.handle(notification(
+        "textDocument/didOpen",
+        json!({"textDocument": {
+            "uri": "untitled:main.cmps", "languageId": "compose", "version": 1,
+            "text": "fn main() {}"
+        }}),
+    ));
+    let replies = session.handle(request(
+        2,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": "untitled:main.cmps"}}),
+    ));
+    let [Message::Response(response)] = replies.as_slice() else {
+        panic!("expected one response, got {replies:?}");
+    };
+    // `fn` is a keyword at 0:0; `main` is a declared function three columns on.
+    assert_eq!(
+        response
+            .result
+            .as_ref()
+            .map(|result| result["data"].clone()),
+        Some(json!([0, 0, 2, 0, 0, 0, 3, 4, 10, 1]))
+    );
+}

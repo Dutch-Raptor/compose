@@ -163,6 +163,12 @@ pub(crate) struct Document {
 }
 
 impl Document {
+    /// Classifies every token of the current text for editor coloring.
+    pub(crate) fn semantic_tokens(&self) -> lsp_types::SemanticTokens {
+        let highlights = compose_syntax::highlight(self.source.root_node());
+        crate::tokens::encode(&self.text, &highlights)
+    }
+
     /// Completes receiver members visible at the requested position.
     pub(crate) fn completion(&self, position: Position) -> Vec<lsp_types::CompletionItem> {
         let Some(report) = &self.report else {

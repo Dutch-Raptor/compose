@@ -23,6 +23,4 @@ compose-lsp = { path = "../compose-lsp" }
 lsp-server = "0.7.9"
 clap = { version = "4.5.37", features = ["derive"] }
 tap = "1.0.1"
-
-[dev-dependencies]
 serde_json = "1.0"

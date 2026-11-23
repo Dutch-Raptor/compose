@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 mod analysis;
 mod positions;
+mod tokens;
 mod workspace;
 
 use analysis::Document;
@@ -65,6 +66,14 @@ fn capabilities() -> ServerCapabilities {
             }),
             ..WorkspaceServerCapabilities::default()
         }),
+        semantic_tokens_provider: Some(
+            lsp_types::SemanticTokensOptions {
+                legend: tokens::legend(),
+                full: Some(lsp_types::SemanticTokensFullOptions::Bool(true)),
+                ..lsp_types::SemanticTokensOptions::default()
+            }
+            .into(),
+        ),
         code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
             code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
             resolve_provider: Some(false),
@@ -392,6 +401,15 @@ impl Server {
                 }),
             "textDocument/rename" => {
                 parse::<RenameParams>(request.params).and_then(|params| self.rename(params))
+            }
+            "textDocument/semanticTokens/full" => {
+                parse::<lsp_types::SemanticTokensParams>(request.params).map(|params| {
+                    json!(
+                        self.documents
+                            .get(&params.text_document.uri)
+                            .map(analysis::Document::semantic_tokens)
+                    )
+                })
             }
             "textDocument/codeAction" => parse::<CodeActionParams>(request.params).map(|params| {
                 if params.context.only.as_ref().is_some_and(|kinds| {

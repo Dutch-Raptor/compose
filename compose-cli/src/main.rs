@@ -17,6 +17,7 @@ mod check;
 mod error;
 mod explain;
 mod format;
+mod highlight;
 mod inspect;
 mod lsp;
 mod world;
@@ -49,6 +50,8 @@ enum Command {
     Check(FileArgs),
     /// Serve the language server over stdin and stdout.
     Lsp,
+    /// Render syntax-highlighted source as HTML or JSON.
+    Highlight(highlight::Args),
 }
 
 #[derive(Debug, clap::Parser)]
@@ -111,6 +114,7 @@ fn run() -> Result<(), CliError> {
             inspect::print_resolution(&world, &expr_ids, &resolution)?;
         }
         Command::Lsp => lsp::serve()?,
+        Command::Highlight(args) => highlight::run(&args)?,
         Command::Infer(args) => check::check(args, true)?,
         Command::Check(args) => check::check(args, false)?,
     }

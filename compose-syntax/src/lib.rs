@@ -19,6 +19,7 @@
 pub mod ast;
 mod file;
 mod fix;
+mod highlight;
 mod kind;
 mod lexer;
 mod node;
@@ -39,6 +40,7 @@ pub use fix::{
     Fix, FixBuilder, FixDisplay, FixPatchIndex, FixSnippet, Snippet, SnippetFixError,
     SnippetPlaceholder, SnippetTabStop,
 };
+pub use highlight::{Highlight, Tag, highlight};
 pub use kind::*;
 pub use lexer::Lexer;
 pub use node::{
