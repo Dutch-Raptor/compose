@@ -830,12 +830,18 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             .with_documentation(item.documentation());
     }
 
+    // A declaration without a name has a syntax error and nothing can refer to it, so it
+    // declares nothing.
     fn declare_classes(&mut self, classes: &[ClassDecl<'_>]) {
-        self.declare_types(classes.iter().map(|class| class.name()));
+        self.declare_types(classes.iter().filter_map(|class| class.try_name()));
     }
 
     fn declare_interfaces(&mut self, interfaces: &[InterfaceDecl<'_>]) {
-        self.declare_types(interfaces.iter().map(|interface| interface.name()));
+        self.declare_types(
+            interfaces
+                .iter()
+                .filter_map(|interface| interface.try_name()),
+        );
     }
 
     fn declare_types<'b>(&mut self, names: impl IntoIterator<Item = Ident<'b>>) {
@@ -844,7 +850,9 @@ impl<'a, 'w> NameResolver<'a, 'w> {
 
     fn declare_extensions(&mut self, extensions: &[ExtensionDecl<'_>]) {
         self.declare_named(
-            extensions.iter().map(|extension| extension.name()),
+            extensions
+                .iter()
+                .filter_map(|extension| extension.try_name()),
             SymbolKind::Extension,
         );
     }
@@ -878,7 +886,10 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         self.declare_extensions(&extensions);
         self.resolve_imports(imports);
         for interface in interfaces {
-            self.resolve_interface(interface);
+            // A nameless interface declared no symbol to resolve its members against.
+            if interface.try_name().is_some() {
+                self.resolve_interface(interface);
+            }
         }
         for item in items {
             self.resolve_fn_item(item);
@@ -949,7 +960,12 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         self_.resolve_type_ref(implementation.target());
         self_.resolve_where_bounds(implementation.bounds());
         let target = implementation.target().ident();
-        let Some(owner) = self_.symbols.expression(self_.expr_id(target.span())) else {
+        // A missing target is a placeholder outside the tree, so it names no owner.
+        let Some(owner) = self_
+            .expr_id_table
+            .get_expr_id(target.span())
+            .and_then(|id| self_.symbols.expression(id))
+        else {
             return;
         };
         self_.captures.push_self_type(owner);
@@ -994,7 +1010,9 @@ impl<'a, 'w> NameResolver<'a, 'w> {
             self_.bind_type_params(parameters);
         }
         for field in class.fields() {
-            self_.declare_member(field.name(), SymbolKind::Field, field.documentation());
+            if let Some(name) = field.try_name() {
+                self_.declare_member(name, SymbolKind::Field, field.documentation());
+            }
             self_.resolve_type_ref(field.ty());
         }
     }

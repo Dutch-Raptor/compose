@@ -102,7 +102,9 @@ fn condition(p: &mut Parser) {
         p.recover_until(syntax_set!(LeftBrace));
 
         // Without the opening delimiter, continuing expression parsing can consume
-        // the body. Preserve that body for the control-flow parser instead.
+        // the body. Preserve that body for the control-flow parser instead, and keep
+        // the condition node so its error stands for the missing condition.
+        p.wrap(m, SyntaxKind::Condition);
         return;
     }
 

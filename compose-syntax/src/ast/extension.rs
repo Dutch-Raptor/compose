@@ -19,6 +19,11 @@ impl<'a> ExtensionDecl<'a> {
         self.0.cast_first()
     }
 
+    /// The extension's name, or `None` when it is missing.
+    pub fn try_name(self) -> Option<Ident<'a>> {
+        self.0.try_cast_first()
+    }
+
     pub fn type_params(self) -> Option<TypeParams<'a>> {
         self.0.children().find_map(SyntaxNode::cast)
     }

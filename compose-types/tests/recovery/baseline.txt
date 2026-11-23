@@ -1,8 +1,8 @@
 # Recovery corpus baseline, compared by compose-types/tests/recovery_corpus.rs.
 # Regenerate with UPDATE_RECOVERY_BASELINE=1 and review the diff.
 broken 840
-follow-on 2018
-cascades 250
+follow-on 2051
+cascades 259
 probe/missing-rhs
 probe/missing-rhs-typed-use
 probe/missing-initializer
@@ -14,13 +14,3 @@ probe/missing-field
 probe/broken-body
 probe/broken-condition
 probe/missing-let-pattern
-panic scratch.cmps#delete@6: span must exist in exprId table
-panic scratch.cmps#delete@12: span must exist in exprId table
-panic scratch.cmps#truncate@6: span must exist in exprId table
-panic type_inference/valid/09_more_lambda_inference.cmps#delete@15: span must exist in exprId table
-panic type_inference/valid/09_more_lambda_inference.cmps#delete@20: span must exist in exprId table
-panic type_inference/valid/09_more_lambda_inference.cmps#delete@40: span must exist in exprId table
-panic user_defined_types/01_fields_and_aliasing.cmps#delete@3: span must exist in exprId table
-panic user_defined_types/01_fields_and_aliasing.cmps#delete-line@4: span must exist in exprId table
-panic user_defined_types/02_generic_classes.cmps#delete@12: span must exist in exprId table
-panic user_defined_types/03_inherent_methods.cmps#delete@7: span must exist in exprId table

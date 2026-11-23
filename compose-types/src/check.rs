@@ -958,11 +958,14 @@ impl<Interfaces> Checker<'_, Interfaces> {
     }
 
     /// Find the resolved symbol for this syntax occurrence.
+    ///
+    /// A name the parser could not find has a placeholder outside the tree, which has no
+    /// identity and so names nothing.
     pub(crate) fn symbol(&self, span: Span) -> Option<SymbolId> {
         self.source
             .resolution
             .expr_to_symbol()
-            .get(&self.id(span))
+            .get(&self.source.ids.get_expr_id(span)?)
             .map(|symbol| self.symbols().canonical(*symbol))
     }
 
@@ -1431,7 +1434,8 @@ impl Checker<'_, InterfaceCollector> {
         let fields = class
             .fields()
             .filter_map(|field| {
-                let symbol = self.field(field.name().span())?;
+                // A field without a name declared no symbol; its error is already reported.
+                let symbol = self.field(field.try_name()?.span())?;
                 let ty = self.annotation(field.ty(), &generics);
                 Some(SourceField {
                     name: field.name().as_str().to_owned(),
@@ -1463,7 +1467,10 @@ impl Checker<'_, InterfaceCollector> {
     }
 
     fn collect_extension(&mut self, extension: ExtensionDecl<'_>) {
-        let Some(provider) = self.symbol(extension.name().span()) else {
+        let Some(provider) = extension
+            .try_name()
+            .and_then(|name| self.symbol(name.span()))
+        else {
             return;
         };
         let parameter_sources = self.declaration_parameter_sources(extension.type_params());

@@ -50,6 +50,11 @@ impl<'a> ClassField<'a> {
         self.0.cast_first()
     }
 
+    /// The field's name, or `None` when it is missing.
+    pub fn try_name(self) -> Option<Ident<'a>> {
+        self.0.try_cast_first()
+    }
+
     pub fn ty(self) -> Type<'a> {
         self.0.cast_last()
     }
