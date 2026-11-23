@@ -39,6 +39,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the language server module within its size budget
         run: pnpm wasm
+      - name: Render the diagnostic-code explanations
+        run: pnpm explanations
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
       - name: Test the playground in a browser, including accessibility checks

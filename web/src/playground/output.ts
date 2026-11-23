@@ -1,7 +1,9 @@
 // Shows the compiler's report in the playground's terminal pane, as
-// `compose check` would print it, with every location linking into the editor.
+// `compose check` would print it, with every location linking into the editor
+// and every diagnostic code linking to what `compose explain` prints for it.
 
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { loadExplanation } from "./explanations";
 import { type Part, type Report, reportField, reportReplaced } from "./report";
 
 /** The terminal pane's parts, owned by the page. */
@@ -12,7 +14,14 @@ export interface OutputElements {
   report: HTMLElement;
   /** The closing summary line. */
   summary: HTMLElement;
+  /** Receives an explanation in place of the report and summary; focusable, as it scrolls. */
+  explanation: HTMLElement;
+  /** Returns from an explanation to the report; shown only while explaining. */
+  back: HTMLButtonElement;
 }
+
+/** The heading level explanations start at, under the pane's own `h2`. */
+const EXPLANATION_LEVEL = 3;
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -38,36 +47,66 @@ function jump(view: EditorView, from: number, to = from) {
   view.focus();
 }
 
-/** Renders report parts as spans, linking parts that name a place. */
-function renderParts(parts: Part[], follow: (index: number) => void): Node[] {
-  return parts.map((part, index) => {
-    const span = document.createElement("span");
-    if (part.role) span.className = `out-${part.role}`;
-    if (part.target === undefined) {
-      span.textContent = part.text;
-      return span;
-    }
-    const link = document.createElement("a");
-    link.href = "#";
-    link.className = "out-link";
-    link.textContent = part.text;
-    link.addEventListener("click", (event) => {
-      event.preventDefault();
-      follow(index);
-    });
-    span.append(link);
-    return span;
+/** Creates a link that runs `action` instead of navigating. */
+function actionLink(text: string, className: string, action: (link: HTMLAnchorElement) => void) {
+  const link = document.createElement("a");
+  link.href = "#";
+  link.className = className;
+  link.textContent = text;
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    action(link);
   });
+  return link;
+}
+
+/** Creates a paragraph of plain text. */
+function paragraph(text: string) {
+  const element = document.createElement("p");
+  element.textContent = text;
+  return element;
+}
+
+/** What following the links in report text does. */
+interface Follow {
+  /** Follows the link of the part at `index`, which names a place. */
+  place(index: number): void;
+  /** Opens the explanation of `code`; `link` is the link that asked. */
+  explain(code: string, link: HTMLAnchorElement): void;
+}
+
+/** Renders one report part as a span, linking it when it names a place or a code. */
+function renderPart(part: Part, index: number, follow: Follow): HTMLElement {
+  const span = document.createElement("span");
+  if (part.role) span.className = `out-${part.role}`;
+  if (part.explain !== undefined) {
+    const code = part.explain;
+    const link = actionLink(part.text, "out-link", (link) => follow.explain(code, link));
+    // A bare code reads better with its purpose; the name still contains the visible code.
+    if (part.text === code) link.setAttribute("aria-label", `Explain ${code}`);
+    span.append(link);
+  } else if (part.target !== undefined) {
+    span.append(actionLink(part.text, "out-link", () => follow.place(index)));
+  } else {
+    span.textContent = part.text;
+  }
+  return span;
 }
 
 class OutputView {
   /** Each diagnostic's article, in report order. */
   private articles: HTMLElement[] = [];
+  /** The link that opened the explanation, while one is shown or loading. */
+  private opener: HTMLAnchorElement | null = null;
 
   constructor(
     readonly view: EditorView,
     readonly elements: OutputElements,
   ) {
+    elements.back.addEventListener("click", () => this.closeExplanation());
+    elements.explanation.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") this.closeExplanation();
+    });
     this.render();
   }
 
@@ -89,36 +128,38 @@ class OutputView {
       summary.textContent = "";
       return;
     }
-    prompt.textContent = `$ compose check ${report.name}`;
+    if (!this.opener) prompt.textContent = `$ compose check ${report.name}`;
+    const explain = (code: string, link: HTMLAnchorElement) => void this.openExplanation(code, link);
     this.articles = report.diagnostics.map((diagnostic, index) => {
       const article = document.createElement("article");
       article.className = `out-diagnostic out-${diagnostic.severity}-diagnostic`;
 
-      const head = document.createElement("a");
-      head.href = "#";
+      // The message links to the primary span; a code links to its explanation.
+      const head = document.createElement("div");
       head.className = "out-head";
-      // The whole header is one link to the primary span.
-      head.append(
-        ...diagnostic.head.map(({ text, role }) => {
-          const span = document.createElement("span");
-          if (role) span.className = `out-${role}`;
-          span.textContent = text;
-          return span;
-        }),
-      );
-      head.addEventListener("click", (event) => {
-        event.preventDefault();
+      const message = actionLink("", "out-head-link", () => {
         const span = this.current(index)?.span;
         if (span) jump(this.view, span.from, span.to);
       });
+      diagnostic.head.forEach((part, at) => {
+        const rendered = renderPart(part, at, { place: () => {}, explain });
+        if (part.role === "message") message.append(rendered);
+        else head.append(rendered);
+      });
+      head.append(message);
 
       const body = document.createElement("pre");
       body.className = "out-body";
       body.append(
-        ...renderParts(diagnostic.body, (part) => {
-          const target = this.current(index)?.body[part]?.target;
-          if (target !== undefined) jump(this.view, target);
-        }),
+        ...diagnostic.body.map((part, at) =>
+          renderPart(part, at, {
+            place: (part) => {
+              const target = this.current(index)?.body[part]?.target;
+              if (target !== undefined) jump(this.view, target);
+            },
+            explain,
+          }),
+        ),
       );
       article.append(head, body);
       return article;
@@ -135,6 +176,44 @@ class OutputView {
     }
     summary.dataset.state = counts.errors ? "error" : counts.warnings ? "warning" : "ok";
     this.markCurrent();
+  }
+
+  /** Shows `code`'s explanation in place of the report, as `compose explain` would print it. */
+  private async openExplanation(code: string, link: HTMLAnchorElement) {
+    const { prompt, report, summary, explanation, back } = this.elements;
+    this.opener = link;
+    prompt.textContent = `$ compose explain ${code}`;
+    report.hidden = summary.hidden = true;
+    explanation.hidden = back.hidden = false;
+    explanation.replaceChildren();
+    let content: Node;
+    try {
+      content =
+        (await loadExplanation(code, EXPLANATION_LEVEL)) ?? paragraph(`No error code found for ${code}`);
+    } catch {
+      content = paragraph("The explanation could not be loaded. Check your connection and try again.");
+    }
+    // Another explanation, or a return to the report, supersedes this one.
+    if (this.opener !== link) return;
+    explanation.replaceChildren(content);
+    explanation.scrollTop = 0;
+    explanation.focus();
+  }
+
+  /** Returns from an explanation to the report, and focus to the link that opened it. */
+  private closeExplanation() {
+    const { prompt, report, summary, explanation, back } = this.elements;
+    const opener = this.opener;
+    if (!opener) return;
+    this.opener = null;
+    explanation.hidden = back.hidden = true;
+    explanation.replaceChildren();
+    report.hidden = summary.hidden = false;
+    const name = this.view.state.field(reportField)?.name;
+    prompt.textContent = name ? `$ compose check ${name}` : "";
+    // A report that arrived meanwhile replaced the link; the editor is the next best place.
+    if (opener.isConnected) opener.focus();
+    else this.view.focus();
   }
 
   /** Highlights the diagnostics whose primary span contains the cursor. */

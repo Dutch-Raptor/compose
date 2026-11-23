@@ -43,6 +43,34 @@ test("the compiler output links back to the source", async ({ page }) => {
   await expect(page.locator("#cursor")).toHaveText("Ln 2, Col 12");
 });
 
+test("diagnostic codes open their explanation in the output", async ({ page }) => {
+  await openPlayground(page);
+  await replaceText(page, "fn main() {\n    let a = 1;\n    a = 2;\n}\n");
+  const output = page.locator("#output");
+  const prompt = page.locator("#output-prompt");
+  const heading = output.getByRole("heading", { level: 3, name: /^E0004: Cannot reassign/ });
+
+  await output.getByRole("link", { name: "Explain E0004", exact: true }).click({ timeout: 5_000 });
+  await expect(prompt).toHaveText("$ compose explain E0004");
+  await expect(heading).toBeVisible();
+  await expect(page.locator("#output-explanation")).toBeFocused();
+  const results = await new AxeBuilder({ page })
+    .include("#output")
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  expect(results.violations).toEqual([]);
+
+  await page.keyboard.press("Escape");
+  await expect(prompt).toHaveText("$ compose check main.cmps");
+  await expect(output.getByRole("link", { name: "Explain E0004", exact: true })).toBeFocused();
+
+  await output.getByRole("link", { name: "compose explain E0004" }).click();
+  await expect(heading).toBeVisible();
+  await output.getByRole("button", { name: "Back to check" }).click();
+  await expect(output.getByRole("link", { name: "compose explain E0004" })).toBeFocused();
+  await expect(heading).toHaveCount(0);
+});
+
 test("the divider resizes the output from the keyboard", async ({ page }) => {
   await openPlayground(page);
   const divider = page.getByRole("separator", { name: "Resize the compiler output" });

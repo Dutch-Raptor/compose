@@ -27,13 +27,15 @@ interface WireReport {
   }[];
 }
 
-/** A run of report text, optionally linking to a document offset. */
+/** A run of report text, optionally linking to a document offset or an explanation. */
 export interface Part {
   text: string;
   /** The style role from the CLI renderer, such as `error` or `line-number`. */
   role: string | null;
   /** Where following the link goes, when the text names a place in this document. */
   target?: number;
+  /** The diagnostic code the text names, when following it explains that code. */
+  explain?: string;
 }
 
 export type Severity = "error" | "warning" | "note";
@@ -93,6 +95,29 @@ const SEVERITIES: Record<number, Severity> = { 1: "error", 2: "warning" };
 const LOCATION = /(\S+):(\d+):(\d+)/g;
 
 /**
+ * Matches the two places the renderer names a diagnostic code: the code in a
+ * header's `error[E0004]`, and the `compose explain E0004` command in the hint
+ * that ends a coded diagnostic. The code is the match's last five characters.
+ */
+const CODE = /(?<=\[)[EW]\d{4}(?=\])|compose explain [EW]\d{4}/g;
+
+/** Splits the parts that name a diagnostic code so that the name links to its explanation. */
+function linkCodes(parts: Part[]): Part[] {
+  return parts.flatMap((part) => {
+    if (part.target !== undefined) return [part];
+    const split: Part[] = [];
+    let last = 0;
+    for (const match of part.text.matchAll(CODE)) {
+      if (match.index > last) split.push({ text: part.text.slice(last, match.index), role: part.role });
+      split.push({ text: match[0], role: part.role, explain: match[0].slice(-5) });
+      last = match.index + match[0].length;
+    }
+    if (last < part.text.length) split.push({ text: part.text.slice(last), role: part.role });
+    return split;
+  });
+}
+
+/**
  * Resolves the wire report against the document. `resolve` turns an LSP
  * position into the current offset, or `null` when it no longer exists.
  */
@@ -148,8 +173,8 @@ function resolveReport(wire: WireReport, resolve: (position: Position) => number
       return {
         severity: SEVERITIES[diagnostic.severity] ?? "note",
         span: from !== null && to !== null ? { from, to } : null,
-        head,
-        body: parts.slice(index).filter((part) => part.text),
+        head: linkCodes(head),
+        body: linkCodes(parts.slice(index).filter((part) => part.text)),
       };
     }),
   };

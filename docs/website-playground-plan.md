@@ -107,7 +107,10 @@ differs from the plan above:
 - **Playground world.** The wasm session reads no files and no clock, so no
   `PlaygroundWorld` exists yet. It arrives with the Run milestone, when the
   interpreter needs a clock.
-- **Explaining error codes** in the editor is not built yet.
+- **Explaining error codes.** Every code in the compiler output, and every
+  `compose explain` hint, opens that code's explanation in the output pane.
+  `compose explain --format json` renders the explanations to HTML at build
+  time, so the wasm module does not carry the Markdown pipeline.
 - **Design system.** The Workbench direction was chosen: cool slate surfaces, a
   teal accent, and an always-dark terminal beside the editor that shows the
   compiler's report exactly as `compose check` prints it, served by the

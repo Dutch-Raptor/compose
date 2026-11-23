@@ -50,8 +50,12 @@ import { examples } from "../playground/examples";
       ></div>
       <section class="terminal" id="output" aria-labelledby="output-title">
         <h2 class="visually-hidden" id="output-title">Compiler output</h2>
-        <p class="terminal-prompt" id="output-prompt">$ compose check main.cmps</p>
+        <div class="terminal-bar">
+          <p class="terminal-prompt" id="output-prompt">$ compose check main.cmps</p>
+          <button class="terminal-back" type="button" id="output-back" hidden>Back to check</button>
+        </div>
         <div class="terminal-report" id="output-report"></div>
+        <div class="terminal-explanation" id="output-explanation" tabindex="0" hidden></div>
         <p class="terminal-summary" id="output-summary"></p>
       </section>
     </main>
@@ -87,6 +91,8 @@ import { examples } from "../playground/examples";
       prompt: byId("output-prompt"),
       report: byId("output-report"),
       summary: byId("output-summary"),
+      explanation: byId("output-explanation"),
+      back: byId("output-back"),
     },
     status: { counts: byId("counts"), cursor: byId("cursor") },
   });
@@ -231,16 +237,106 @@ import { examples } from "../playground/examples";
     line-height: 1.45;
   }
 
+  .terminal-bar {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3) 0;
+  }
+
   .terminal-prompt {
     margin: 0;
-    padding: var(--space-2) var(--space-3) 0;
     color: var(--terminal-muted);
   }
 
-  .terminal-report {
+  .terminal-back {
+    margin-inline-start: auto;
+    padding: 0 var(--space-2);
+    font: inherit;
+    color: var(--terminal-text);
+    background: none;
+    border: 1px solid var(--terminal-muted);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+
+  .terminal-back:hover {
+    color: var(--terminal-link-hover);
+    border-color: currentColor;
+  }
+
+  .terminal-report,
+  .terminal-explanation {
     flex: 1;
     overflow: auto;
     padding-block: var(--space-1);
+  }
+
+  .terminal-report[hidden],
+  .terminal-explanation[hidden],
+  .terminal-summary[hidden] {
+    display: none;
+  }
+
+  /* An explanation: prose and highlighted code, recolored for the dark terminal. */
+  .terminal-explanation {
+    padding-inline: var(--space-3);
+    --code-background: var(--terminal-current);
+    --code-text: var(--terminal-text);
+    --border-subtle: var(--terminal-current);
+    --code-keyword: var(--violet-300);
+    --code-string: var(--green-300);
+    --code-number: var(--amber-300);
+    --code-comment: var(--slate-400);
+    --code-type: var(--teal-400);
+    --code-function: var(--blue-300);
+    --code-namespace: var(--slate-200);
+    --code-property: var(--slate-150);
+    --code-operator: var(--slate-200);
+  }
+
+  .terminal-explanation:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .terminal-explanation :is(h3, h4, h5, h6) {
+    margin: var(--space-4) 0 var(--space-2);
+    font-size: inherit;
+    color: var(--terminal-help);
+  }
+
+  .terminal-explanation h3 {
+    color: var(--terminal-text);
+  }
+
+  .terminal-explanation p,
+  .terminal-explanation ul {
+    margin: 0 0 var(--space-2);
+  }
+
+  .terminal-explanation hr {
+    border: 0;
+    border-block-start: 1px dashed var(--terminal-muted);
+    margin-block: var(--space-3);
+  }
+
+  .terminal-explanation pre {
+    margin: 0 0 var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    background: var(--terminal-current);
+    border-radius: var(--radius-sm);
+    /* Wrapped rather than scrolled, so that only the pane itself scrolls. */
+    white-space: pre-wrap;
+    overflow: visible;
+    font: inherit;
+  }
+
+  .terminal-explanation code {
+    font: inherit;
+  }
+
+  .terminal-explanation :not(pre) > code {
+    color: var(--terminal-secondary);
   }
 
   .terminal-summary {
@@ -262,14 +358,16 @@ import { examples } from "../playground/examples";
   }
 
   .out-head {
-    display: block;
-    color: inherit;
-    text-decoration: none;
     white-space: pre-wrap;
   }
 
-  .out-head:hover .out-message,
-  .out-head:focus-visible .out-message {
+  .out-head-link {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .out-head-link:hover,
+  .out-head-link:focus-visible {
     text-decoration: underline;
   }
 

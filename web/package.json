@@ -5,6 +5,7 @@
   "packageManager": "pnpm@10.34.9",
   "scripts": {
     "wasm": "node scripts/build-wasm.mjs",
+    "explanations": "node scripts/build-explanations.mjs",
     "dev": "astro dev",
     "build": "astro check && astro build",
     "preview": "astro preview",
