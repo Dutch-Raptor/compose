@@ -1,8 +1,15 @@
-# Source comments and workflow terminology
+# Comments, documentation, and workflow terminology
 
-This guide is the source of truth for comments and comment-influenced terminology in this
-repository. Apply it when writing or reviewing source comments, interfaces, and identifiers
-whose names describe a value's role in a wider workflow.
+This chapter covers source comments, documentation comments (including crate- and
+module-level documentation), test comments, lint suppressions, TODOs, and identifiers whose
+names describe a value's role in a wider workflow.
+
+## Document by role, not visibility
+
+Document private modules, types, fields, and helpers to the same standard as public API when their
+role or invariants are not self-evident. Visibility changes who may call an item, not how clearly a
+maintainer should be able to understand it; omit comments only when the declaration already says
+the whole thing without restating it.
 
 ## Own the knowledge
 
@@ -43,11 +50,7 @@ change.
 Keep internal mechanisms, purely internal invariants, design rationale, development history,
 and roadmap out of documentation comments. Put implementation reasoning beside the code it
 explains, history and broader rationale in the commit or PR description, and planned work in
-a ticketed `TODO`, such as `TODO(CB-123): ...`.
-
-Protocol Buffer comments follow the same ownership and contract boundary. Because they are
-published in generated API documentation, document every message and field completely. Run
-`task buf:generate` and commit the generated changes after comment-only proto edits.
+a `TODO` that names its ticket, such as `TODO(T-0001): ...`.
 
 ## Teach through documentation
 
@@ -105,6 +108,8 @@ than replace documentation that callers need to use a symbol safely. For impleme
 details, add a comment when the code and tests leave behavior, intent, or a relied-upon
 assumption non-obvious or ambiguous. Nearby declarations that already state the complete
 local contract need no broader summary.
+
+## Review checks
 
 During review, check every changed symbol's documentation comment, nearby implementation and
 test comments, and each comment or identifier that uses renamed terminology. Re-check TODOs

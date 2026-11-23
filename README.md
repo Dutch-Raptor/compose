@@ -123,5 +123,4 @@ CI runs both commands on Linux and Windows.
 The [repository commands guide](scripts/README.md) also describes bounded, plain-text
 diffs, literal file windows, and ripgrep searches for agent-assisted work.
 
-Source comments, API documentation, and workflow terminology follow the
-[source comments and workflow terminology guide](docs/source-comments-and-workflow-terminology.md).
+Code, comments, and documentation follow the [coding standards](CODING_STANDARDS.md).
