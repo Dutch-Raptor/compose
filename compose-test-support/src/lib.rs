@@ -1,7 +1,7 @@
 #![doc = include_str!("../README.md")]
 use compose_library::diag::{DiagnosticPolicy, FileError, FileResult, SourceDiagnostic};
 use compose_library::{Library, World};
-use compose_project::{ModuleGraph, Project, SourceStore};
+use compose_project::{MemoryFiles, ModuleGraph, Project, SourceStore};
 use compose_syntax::ast::AstNode;
 use compose_syntax::{FileId, Fix, FixDisplay, Patch, Source, Span};
 use std::collections::BTreeMap;
@@ -19,14 +19,22 @@ compose_utils::define_id! {
     struct FixtureId;
 }
 
+/// Returns a fresh in-memory project directory for one fixture.
+///
+/// Fixtures never touch the disk; distinct directories keep their sources'
+/// identities apart within the process.
 fn fixture_boundary() -> std::io::Result<PathBuf> {
     static IDS: compose_utils::id::AtomicIdAllocator<FixtureId> =
         compose_utils::id::AtomicIdAllocator::new();
-    Ok(std::env::temp_dir().canonicalize()?.join(format!(
-        "compose-fixture-{}-{}",
-        std::process::id(),
+    Ok(PathBuf::from(format!(
+        "/compose-fixture-{}",
         IDS.allocate()
     )))
+}
+
+/// Creates the empty in-memory store fixture sources are installed into.
+fn fixture_store() -> SourceStore {
+    SourceStore::new(Arc::new(MemoryFiles::new()))
 }
 
 /// Furthest production pipeline stage a fixture is expected to reach.
@@ -374,7 +382,6 @@ pub struct TestWorldBuilder {
     marked: bool,
 }
 
-#[derive(Default)]
 struct FixtureFiles {
     store: SourceStore,
     maps: BTreeMap<FileId, SourceMap>,
@@ -441,7 +448,7 @@ fn fixture_path(project: &Project, name: &str) -> std::io::Result<PathBuf> {
             "fixture paths must be relative, without parent components",
         ));
     }
-    project.checked_path(&project.boundary.join(relative))
+    project.checked_path(&compose_syntax::NoFiles, &project.boundary.join(relative))
 }
 
 fn generated_source(
@@ -558,7 +565,12 @@ impl TestWorldBuilder {
             manifest: None,
         };
         let is_body = matches!(entry_source, FixtureSource::Body { .. });
-        let mut sources = FixtureFiles::default();
+        let mut sources = FixtureFiles {
+            store: fixture_store(),
+            maps: BTreeMap::new(),
+            markers: BTreeMap::new(),
+            fragment_errors: Vec::new(),
+        };
         let files = std::iter::once((entry_name.clone(), entry_source)).chain(
             self.files
                 .into_iter()
@@ -802,7 +814,7 @@ impl TestWorld {
         {
             return Err(std::io::Error::other("invalid fixture path"));
         }
-        let absolute = project.checked_path(&self.boundary.join(relative))?;
+        let absolute = project.checked_path(self.store.files(), &self.boundary.join(relative))?;
         let id = FileId::new(&absolute);
         let (text, markers) = if self.marked {
             strip_markers(text)?
@@ -855,6 +867,10 @@ impl Default for TestWorld {
 }
 
 impl World for TestWorld {
+    fn files(&self) -> &dyn compose_syntax::Vfs {
+        &compose_syntax::NoFiles
+    }
+
     /// Tests never run programs, so they observe a fixed clock.
     fn now(&self) -> std::time::Duration {
         std::time::Duration::ZERO
@@ -897,6 +913,10 @@ impl World for TestWorld {
 /// Diagnostic rendering uses authored text; analysis uses the generated world.
 pub struct AuthoredWorld<'a>(&'a TestWorld);
 impl World for AuthoredWorld<'_> {
+    fn files(&self) -> &dyn compose_syntax::Vfs {
+        &compose_syntax::NoFiles
+    }
+
     /// Tests never run programs, so they observe a fixed clock.
     fn now(&self) -> std::time::Duration {
         std::time::Duration::ZERO

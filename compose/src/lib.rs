@@ -42,6 +42,7 @@ Compose is designed to be **embedded** in your application. All interactions wit
 A [`World`] should provide:
 - The entrypoint source of the program.
 - A way to access source files.
+- The file system it makes available.
 - Standard input and output.
 - The standard library.
 - A monotonic clock.
@@ -56,7 +57,7 @@ use compose::{
     World,
     library::Library,
     library::diag::{FileError, FileResult},
-    syntax::{FileId, Source},
+    syntax::{FileId, NoFiles, Source, Vfs},
 };
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -84,6 +85,11 @@ impl World for ExampleWorld {
 
     fn library(&self) -> &Library {
         &self.library
+    }
+
+    // This world has no files beyond its one source.
+    fn files(&self) -> &dyn Vfs {
+        &NoFiles
     }
 
     // Time since this world was created.

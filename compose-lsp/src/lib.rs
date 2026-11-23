@@ -5,6 +5,7 @@ mod workspace;
 
 use analysis::Document;
 use compose_library::Library;
+use compose_syntax::Vfs;
 pub use lsp_server::Message;
 use lsp_server::{ErrorCode, Notification, Request, Response};
 use lsp_types::{
@@ -22,6 +23,7 @@ use lsp_types::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -91,21 +93,22 @@ enum Phase {
 /// servers, browser workers, and tests drive the same session, so the language
 /// server performs no I/O beyond what the host does with the messages.
 pub struct Session {
+    /// Host file system for saved files that are not open in the editor.
+    files: Arc<dyn Vfs>,
     /// Current protocol phase, owning the server state once initialized.
     phase: Phase,
 }
 
-impl Default for Session {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Session {
     /// Creates a session awaiting the client's `initialize` request.
+    ///
+    /// Saved files outside the editor are read through `files`. Hosts without
+    /// files, such as a single-document browser playground, pass
+    /// [`NoFiles`](compose_syntax::NoFiles).
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new(files: Arc<dyn Vfs>) -> Self {
         Self {
+            files,
             phase: Phase::Uninitialized,
         }
     }
@@ -165,7 +168,7 @@ impl Session {
                     Ok(params) => {
                         self.phase = Phase::Running(Box::new(Server {
                             documents: HashMap::new(),
-                            workspace: workspace::Workspace::default(),
+                            workspace: workspace::Workspace::new(self.files.clone()),
                             library: Library::default(),
                             client: ClientSupport::from_initialize(&params),
                         }));
@@ -213,7 +216,8 @@ impl Session {
 
 /// Serves a session over a blocking message transport until the client exits.
 ///
-/// `incoming` yields client messages and `send` delivers server messages. Hosts
+/// Saved files are read through `files`, `incoming` yields client messages,
+/// and `send` delivers server messages. Hosts
 /// with their own event loop, such as a browser worker, call [`Session::handle`]
 /// directly instead.
 ///
@@ -221,13 +225,14 @@ impl Session {
 /// Returns an error when sending fails, when `exit` arrives before `shutdown`,
 /// or when the client disconnects without `exit`.
 pub fn serve<E>(
+    files: Arc<dyn Vfs>,
     incoming: impl IntoIterator<Item = Message>,
     mut send: impl FnMut(Message) -> std::result::Result<(), E>,
 ) -> Result<()>
 where
     E: std::error::Error + Send + Sync + 'static,
 {
-    let mut session = Session::new();
+    let mut session = Session::new(files);
     for message in incoming {
         for reply in session.handle(message) {
             send(reply)?;
@@ -434,7 +439,7 @@ impl Server {
         };
         let options = workspace::file_path(uri).map_or_else(
             || Ok(compose_format::Options::default()),
-            |path| compose_format::options_for_path(&path),
+            |path| compose_format::options_for_path(self.workspace.files(), &path),
         );
         let formatted = options
             .and_then(|options| compose_format::format(&document.text, options))
@@ -466,7 +471,7 @@ impl Server {
             return Ok(Value::Null);
         };
         let renames = document
-            .module_renames(position.position, &params.new_name)
+            .module_renames(self.workspace.files(), position.position, &params.new_name)
             .map_err(<serde_json::Error as serde::de::Error>::custom)?;
         if !(renames.is_empty() || self.client.supports_resource_renames()) {
             return Err(<serde_json::Error as serde::de::Error>::custom(
@@ -552,7 +557,7 @@ impl Server {
         buffers.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
         // Rebuild path identities and disk snapshots after file/folder
         // moves, installing every unsaved buffer before any analysis.
-        self.workspace = workspace::Workspace::default();
+        self.workspace = workspace::Workspace::new(self.workspace.sources.files_handle());
         for (uri, _, text) in &buffers {
             self.workspace.update(uri, text)?;
         }

@@ -31,6 +31,7 @@ mod source;
 mod span;
 /// Assertion and inspection helpers for syntax-focused tests.
 pub mod test_utils;
+mod vfs;
 
 pub use file::FileId;
 pub use fix::{
@@ -47,3 +48,4 @@ pub use parser::{parse, parse_body};
 pub use patch::{Patch, PatchEngine};
 pub use source::Source;
 pub use span::Span;
+pub use vfs::{EntryKind, NoFiles, Vfs};

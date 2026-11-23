@@ -1,14 +1,19 @@
 //! Formatter option discovery from package manifests and explicit paths.
 
 use crate::{Error, Options};
+use compose_syntax::Vfs;
 use std::path::{Path, PathBuf};
 
 /// Nearest enclosing package, without loading or validating its module graph.
-pub fn package_directory(path: &Path) -> Option<PathBuf> {
-    let start = if path.is_dir() { path } else { path.parent()? };
+pub fn package_directory(files: &dyn Vfs, path: &Path) -> Option<PathBuf> {
+    let start = if files.is_dir(path) {
+        path
+    } else {
+        path.parent()?
+    };
     start
         .ancestors()
-        .find(|dir| dir.join("compose.toml").is_file())
+        .find(|dir| files.is_file(&dir.join("compose.toml")))
         .map(Path::to_path_buf)
 }
 
@@ -17,12 +22,13 @@ pub fn package_directory(path: &Path) -> Option<PathBuf> {
 /// # Errors
 /// Returns a configuration error when the manifest cannot be read or parsed,
 /// or formatter settings are unknown or invalid.
-pub fn options_for_path(path: &Path) -> Result<Options, Error> {
-    let Some(directory) = package_directory(path) else {
+pub fn options_for_path(files: &dyn Vfs, path: &Path) -> Result<Options, Error> {
+    let Some(directory) = package_directory(files, path) else {
         return Ok(Options::default());
     };
     let manifest = directory.join("compose.toml");
-    let text = std::fs::read_to_string(&manifest)
+    let text = files
+        .read(&manifest)
         .map_err(|e| Error::Configuration(format!("{}: {e}", manifest.display())))?;
     let table: toml::Table = text
         .parse()

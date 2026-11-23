@@ -102,6 +102,10 @@ fn enclosing_bounds(
 }
 
 impl World for EditorWorld<'_> {
+    fn files(&self) -> &dyn compose_syntax::Vfs {
+        &compose_syntax::NoFiles
+    }
+
     /// Editor analysis checks documents and never runs them, so it observes a fixed
     /// clock instead of asking the host for one.
     fn now(&self) -> std::time::Duration {
@@ -615,6 +619,7 @@ impl Document {
     /// Computes filesystem resource moves required by an external module rename.
     pub(crate) fn module_renames(
         &self,
+        files: &dyn compose_syntax::Vfs,
         position: Position,
         new_name: &str,
     ) -> Result<Vec<(Uri, Uri)>, String> {
@@ -672,7 +677,7 @@ impl Document {
         }
         let new_directory = directory.with_file_name(new_name);
         let mut moves = Vec::new();
-        let flat = external && directory.with_extension("cmps").is_file();
+        let flat = external && files.is_file(&directory.with_extension("cmps"));
         if flat {
             moves.push((
                 directory.with_extension("cmps"),
@@ -685,20 +690,21 @@ impl Document {
         // Check both loading alternatives, including an existing directory even
         // when the module currently uses the flat-file layout. Never overwrite.
         for destination in [new_directory.with_extension("cmps"), new_directory] {
-            if destination
-                .try_exists()
+            if files
+                .kind(&destination)
                 .map_err(|error| error.to_string())?
+                .is_some()
             {
                 // A case-only rename can resolve to the same existing resource
                 // on case-insensitive filesystems. It is not an overwrite.
-                let identity = destination
-                    .canonicalize()
+                let identity = files
+                    .canonical(&destination)
                     .map_err(|error| error.to_string())?;
                 if moves.iter().any(|(old, _)| {
                     cfg!(windows)
                         && old.to_string_lossy().to_lowercase()
                             == destination.to_string_lossy().to_lowercase()
-                        && old.canonicalize().ok().as_ref() == Some(&identity)
+                        && files.canonical(old).ok().as_ref() == Some(&identity)
                 }) {
                     continue;
                 }

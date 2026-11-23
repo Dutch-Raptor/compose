@@ -28,7 +28,7 @@ fn options(
     path: &Path,
     width: Option<usize>,
 ) -> Result<compose_format::Options, compose_format::Error> {
-    let mut options = compose_format::options_for_path(path)?;
+    let mut options = compose_format::options_for_path(&compose_project::DiskFiles, path)?;
     if let Some(width) = width {
         options.max_width = width;
     }
@@ -106,7 +106,7 @@ fn input_roots(args: &Args, cwd: &Path) -> Result<Vec<PathBuf>, CliError> {
     if !args.paths.is_empty() {
         return Ok(args.paths.iter().map(|path| cwd.join(path)).collect());
     }
-    let Some(package) = compose_format::package_directory(cwd) else {
+    let Some(package) = compose_format::package_directory(&compose_project::DiskFiles, cwd) else {
         eprintln!("compose fmt requires a package or explicit source paths");
         return Err(CliError::Execution);
     };

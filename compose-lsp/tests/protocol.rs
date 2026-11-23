@@ -37,9 +37,11 @@ impl Client {
     ) -> Self {
         let (server, client) = Connection::memory();
         let thread = std::thread::spawn(move || {
-            compose_lsp::serve(server.receiver.iter(), |message| {
-                server.sender.send(message)
-            })
+            compose_lsp::serve(
+                std::sync::Arc::new(compose_project::DiskFiles),
+                server.receiver.iter(),
+                |message| server.sender.send(message),
+            )
             .expect("server session")
         });
         let mut client = Self {

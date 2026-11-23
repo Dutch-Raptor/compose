@@ -2,7 +2,7 @@
 
 use compose_library::diag::{FileError, FileResult};
 use compose_library::{Library, World};
-use compose_project::{ModuleGraph, Project, SourceStore};
+use compose_project::{DiskFiles, ModuleGraph, Project, SourceStore};
 use compose_syntax::{FileId, Source};
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -44,8 +44,10 @@ impl SystemWorld {
         let canonical = path
             .canonicalize()
             .map_err(|e| FileError::from_io(e, path))?;
-        let project = Project::for_entry(path).map_err(|e| FileError::from_io(e, path))?;
-        let mut disk_sources = SourceStore::default();
+        let absolute = std::path::absolute(path).map_err(|e| FileError::from_io(e, path))?;
+        let project =
+            Project::for_entry(&DiskFiles, &absolute).map_err(|e| FileError::from_io(e, path))?;
+        let mut disk_sources = SourceStore::new(std::sync::Arc::new(DiskFiles));
         let source = disk_sources
             .load(&canonical)
             .map_err(|e| FileError::from_io(e, path))?
@@ -85,7 +87,7 @@ impl SystemWorld {
         let path = file_id.path().as_path();
         let checked = self
             .project
-            .checked_path(path)
+            .checked_path(&DiskFiles, path)
             .map_err(|e| FileError::from_io(e, path))?;
         let source = self
             .disk_sources
@@ -110,6 +112,10 @@ impl World for SystemWorld {
 
     fn source(&self, file_id: FileId) -> FileResult<Source> {
         self.get_or_read_from_disk(file_id)
+    }
+
+    fn files(&self) -> &dyn compose_syntax::Vfs {
+        &DiskFiles
     }
 
     fn library(&self) -> &Library {

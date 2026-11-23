@@ -1,14 +1,14 @@
 //! Boundary between Compose and an embedding host.
 //!
 //! Implement [`World`] to supply an entry source, additional files, a
-//! [`Library`], program I/O, and a clock. The checker and evaluator keep
+//! [`Library`], files, program I/O, and a clock. The checker and evaluator keep
 //! the host behind this interface, so filesystem, editor, test, and sandbox
 //! environments can use the same language pipeline.
 
 use crate::Library;
 use crate::diag::FileResult;
 use compose_codespan_reporting::files::Files;
-use compose_syntax::{FileId, Source, Span};
+use compose_syntax::{FileId, Source, Span, Vfs};
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::time::Duration;
@@ -35,6 +35,11 @@ pub trait World {
 
     /// Returns a reference to the standard library available to the program.
     fn library(&self) -> &Library;
+
+    /// Returns the file system the host makes available.
+    ///
+    /// Hosts without files return [`NoFiles`](compose_syntax::NoFiles).
+    fn files(&self) -> &dyn Vfs;
 
     /// Returns monotonic time elapsed since an origin the host chooses.
     ///

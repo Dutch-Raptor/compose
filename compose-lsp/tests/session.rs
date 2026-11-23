@@ -5,8 +5,10 @@
 )]
 
 use compose_lsp::{Message, Session};
+use compose_syntax::NoFiles;
 use lsp_server::{Notification, Request, RequestId};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 fn request(id: i32, method: &str, params: Value) -> Message {
     Message::Request(Request::new(RequestId::from(id), method.into(), params))
@@ -31,7 +33,7 @@ fn initialize(session: &mut Session) {
 
 #[test]
 fn requests_before_initialize_are_rejected() {
-    let mut session = Session::new();
+    let mut session = Session::new(Arc::new(NoFiles));
     let replies = session.handle(request(1, "textDocument/hover", json!({})));
     let [Message::Response(response)] = replies.as_slice() else {
         panic!("expected one response, got {replies:?}");
@@ -44,7 +46,7 @@ fn requests_before_initialize_are_rejected() {
 
 #[test]
 fn opening_a_document_returns_its_diagnostics() {
-    let mut session = Session::new();
+    let mut session = Session::new(Arc::new(NoFiles));
     initialize(&mut session);
     let replies = session.handle(notification(
         "textDocument/didOpen",
@@ -66,14 +68,14 @@ fn opening_a_document_returns_its_diagnostics() {
 
 #[test]
 fn exit_reports_whether_shutdown_came_first() {
-    let mut orderly = Session::new();
+    let mut orderly = Session::new(Arc::new(NoFiles));
     initialize(&mut orderly);
     assert!(orderly.exit_status().is_none());
     orderly.handle(request(2, "shutdown", Value::Null));
     orderly.handle(notification("exit", Value::Null));
     assert_eq!(orderly.exit_status(), Some(Ok(())));
 
-    let mut abrupt = Session::new();
+    let mut abrupt = Session::new(Arc::new(NoFiles));
     initialize(&mut abrupt);
     abrupt.handle(notification("exit", Value::Null));
     assert!(matches!(abrupt.exit_status(), Some(Err(_))));

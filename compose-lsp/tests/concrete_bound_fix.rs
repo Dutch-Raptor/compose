@@ -45,9 +45,11 @@ fn notify(connection: &Connection, method: &str, params: Value) {
 fn concrete_bound_code_action_inserts_the_qualifier_and_clears_the_error() {
     let (server, client) = Connection::memory();
     let thread = std::thread::spawn(move || {
-        compose_lsp::serve(server.receiver.iter(), |message| {
-            server.sender.send(message)
-        })
+        compose_lsp::serve(
+            std::sync::Arc::new(compose_project::DiskFiles),
+            server.receiver.iter(),
+            |message| server.sender.send(message),
+        )
         .unwrap()
     });
     request(

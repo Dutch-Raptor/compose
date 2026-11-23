@@ -9,7 +9,8 @@ use crate::error::CliError;
 pub(crate) fn serve() -> Result<(), CliError> {
     let (connection, threads) = lsp_server::Connection::stdio();
     let sender = connection.sender.clone();
-    let result = compose_lsp::serve(&connection.receiver, |message| sender.send(message));
+    let files = std::sync::Arc::new(compose_project::DiskFiles);
+    let result = compose_lsp::serve(files, &connection.receiver, |message| sender.send(message));
     drop(sender);
     drop(connection);
     // On protocol failure, do not wait indefinitely for the client to close stdin.

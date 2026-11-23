@@ -1,10 +1,11 @@
 //! File-buffer lifecycle and target discovery for editor program analysis.
 use compose_project::SourceStore;
+use compose_syntax::Vfs;
 use lsp_types::Uri;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-#[derive(Default)]
 /// Open editor buffers and their shared project source overlays.
 pub(crate) struct Workspace {
     /// Source cache shared by every module graph built for this workspace.
@@ -14,6 +15,19 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
+    /// Creates an empty workspace reading saved files through `files`.
+    pub(crate) fn new(files: Arc<dyn Vfs>) -> Self {
+        Self {
+            sources: SourceStore::new(files),
+            open_paths: HashMap::new(),
+        }
+    }
+
+    /// Returns the host file system saved files are read from.
+    pub(crate) fn files(&self) -> &dyn Vfs {
+        self.sources.files()
+    }
+
     /// Builds a document from the best project graph containing its current source.
     pub(crate) fn document(
         &mut self,
@@ -27,9 +41,9 @@ impl Workspace {
         if let Some(path) = self.open_paths.get(&uri).cloned()
             && self.is_file(&uri)
         {
-            let project = Project::for_entry(&path)?;
+            let project = Project::for_entry(self.sources.files(), &path)?;
             let current = self.sources.load(&path)?.source;
-            let mut targets = project.targets(&[])?;
+            let mut targets = project.targets(self.sources.files(), &[])?;
             if targets.is_empty() {
                 targets.push(compose_project::Target {
                     entry: path,
@@ -54,10 +68,11 @@ impl Workspace {
     /// Reports whether a URI has a file path or enclosing package marker.
     pub(crate) fn is_file(&self, uri: &Uri) -> bool {
         self.open_paths.get(uri).is_some_and(|path| {
-            path.is_file()
+            let files = self.sources.files();
+            files.is_file(path)
                 || path
                     .ancestors()
-                    .any(|dir| dir.join("compose.toml").is_file())
+                    .any(|dir| files.is_file(&dir.join("compose.toml")))
         })
     }
 
@@ -194,7 +209,7 @@ mod tests {
     fn virtual_uris_never_access_filesystem() {
         assert!(file_path(&"untitled:example".parse().unwrap()).is_none());
         assert!(file_path(&"https://example.com/main.cmps".parse().unwrap()).is_none());
-        let mut workspace = Workspace::default();
+        let mut workspace = Workspace::new(Arc::new(compose_project::DiskFiles));
         workspace
             .update(&"untitled:example".parse().unwrap(), "fn main() {}")
             .unwrap();
@@ -258,8 +273,8 @@ mod tests {
         let uri: Uri = format!("file:///{path}").parse().unwrap();
         #[cfg(not(windows))]
         let uri: Uri = format!("file://{path}").parse().unwrap();
-        let project = Project::for_entry(&entry).unwrap();
-        let mut workspace = Workspace::default();
+        let mut workspace = Workspace::new(Arc::new(compose_project::DiskFiles));
+        let project = Project::for_entry(workspace.files(), &entry).unwrap();
         workspace.update(&uri, "fn unsaved() {}").unwrap();
         let first = ModuleGraph::build(&project, &mut workspace.sources, &entry).unwrap();
         let first_child = first.modules().nth(1).unwrap().1;

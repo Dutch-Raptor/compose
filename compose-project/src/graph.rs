@@ -2,7 +2,7 @@
 
 use crate::{Project, SourceRevision, SourceStore};
 use compose_syntax::ast::{AstNode, ModuleDecl};
-use compose_syntax::{Source, Span, SyntaxKind, SyntaxNode};
+use compose_syntax::{Source, Span, SyntaxKind, SyntaxNode, Vfs};
 use std::collections::HashSet;
 use std::ops::Index;
 use std::path::{Path, PathBuf};
@@ -127,7 +127,7 @@ impl ModuleGraph {
         sources: &mut SourceStore,
         entry: &Path,
     ) -> std::io::Result<Self> {
-        let entry = project.checked_path(entry)?;
+        let entry = project.checked_path(sources.files(), entry)?;
         let snapshot = sources.load(&entry)?;
         let mut graph = Self {
             modules: vec![ModuleNode {
@@ -285,7 +285,7 @@ impl ModuleGraph {
         for candidate in candidates {
             self.lookup_paths.insert(candidate.clone());
             match project
-                .checked_path(&candidate)
+                .checked_path(sources.files(), &candidate)
                 .and_then(|path| sources.contains(&path).map(|exists| exists.then_some(path)))
             {
                 Ok(Some(path)) => found.push(path),
@@ -363,10 +363,10 @@ impl ModuleGraph {
     /// # Errors
     ///
     /// Returns an error when the path or one of its existing ancestors cannot
-    /// be resolved to a stable filesystem identity.
-    pub fn is_affected_by(&self, path: &Path) -> std::io::Result<bool> {
-        let lexical = crate::lexical_path(path)?;
-        let canonical = crate::identity(path)?;
+    /// be resolved to a stable identity.
+    pub fn is_affected_by(&self, files: &dyn Vfs, path: &Path) -> std::io::Result<bool> {
+        let lexical = crate::lexical_path(path);
+        let canonical = files.canonical(path)?;
         Ok(self.lookup_paths.contains(&lexical) || self.lookup_paths.contains(&canonical))
     }
 

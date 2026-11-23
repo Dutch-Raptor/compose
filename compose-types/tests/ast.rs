@@ -30,6 +30,10 @@ impl TestWorld {
     }
 }
 impl World for TestWorld {
+    fn files(&self) -> &dyn compose_syntax::Vfs {
+        &compose_syntax::NoFiles
+    }
+
     /// Tests never run programs, so they observe a fixed clock.
     fn now(&self) -> std::time::Duration {
         std::time::Duration::ZERO

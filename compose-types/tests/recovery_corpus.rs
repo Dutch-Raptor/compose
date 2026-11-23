@@ -370,6 +370,10 @@ impl<'l> MemoryWorld<'l> {
 }
 
 impl World for MemoryWorld<'_> {
+    fn files(&self) -> &dyn compose_syntax::Vfs {
+        &compose_syntax::NoFiles
+    }
+
     /// Tests never run programs, so they observe a fixed clock.
     fn now(&self) -> std::time::Duration {
         std::time::Duration::ZERO

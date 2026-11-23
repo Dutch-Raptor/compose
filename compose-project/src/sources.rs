@@ -1,13 +1,15 @@
-//! Revisioned disk sources with optional in-memory editor overlays.
+//! Revisioned file sources with optional in-memory editor overlays.
 
-use compose_syntax::{FileId, Source};
+use compose_syntax::{FileId, Source, Vfs};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Monotonic version of source state observed by a [`SourceStore`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceRevision(u64);
 
+/// Source of increasing revisions for one store.
 #[derive(Clone, Copy, Debug, Default)]
 struct RevisionClock(SourceRevision);
 
@@ -29,16 +31,57 @@ pub struct SourceSnapshot {
     pub revision: SourceRevision,
 }
 
-/// Disk snapshots with editor overlays. Callers explicitly refresh changed disk
-/// files; completion queries can reuse snapshots without filesystem reads.
-#[derive(Clone, Debug, Default)]
+/// File snapshots with editor overlays, read through the host's [`Vfs`].
+///
+/// Callers explicitly refresh changed files; completion queries can reuse
+/// snapshots without reading files again.
+#[derive(Clone)]
 pub struct SourceStore {
+    /// The host file system every snapshot is read from.
+    files: Arc<dyn Vfs>,
+    /// Snapshots of saved files, keyed by identity.
     disk: HashMap<PathBuf, SourceSnapshot>,
+    /// Unsaved editor text, which wins over saved files.
     overlays: HashMap<PathBuf, SourceSnapshot>,
+    /// Revision of the most recent observed change.
     revision: RevisionClock,
 }
 
+impl std::fmt::Debug for SourceStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceStore")
+            .field("disk", &self.disk)
+            .field("overlays", &self.overlays)
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SourceStore {
+    /// Creates an empty store that reads files through `files`.
+    #[must_use]
+    pub fn new(files: Arc<dyn Vfs>) -> Self {
+        Self {
+            files,
+            disk: HashMap::new(),
+            overlays: HashMap::new(),
+            revision: RevisionClock::default(),
+        }
+    }
+
+    /// Returns the host file system this store reads from.
+    #[must_use]
+    pub fn files(&self) -> &dyn Vfs {
+        &*self.files
+    }
+
+    /// Returns a shared handle to the host file system, for building another
+    /// store over the same files.
+    #[must_use]
+    pub fn files_handle(&self) -> Arc<dyn Vfs> {
+        Arc::clone(&self.files)
+    }
+
     /// Returns the latest source revision observed by this store.
     #[must_use]
     pub const fn revision(&self) -> SourceRevision {
@@ -52,14 +95,14 @@ impl SourceStore {
         }
     }
 
-    /// Returns whether a disk source or editor overlay exists at `path`.
+    /// Returns whether a saved file or editor overlay exists at `path`.
     ///
     /// # Errors
     ///
     /// Returns an error when the path cannot be resolved to a stable identity.
     pub fn contains(&self, path: &Path) -> std::io::Result<bool> {
-        let key = crate::identity(path)?;
-        Ok(self.overlays.contains_key(&key) || path.is_file())
+        let key = self.files.canonical(path)?;
+        Ok(self.overlays.contains_key(&key) || self.files.is_file(path))
     }
 
     /// Open-buffer text wins even when no file has been saved yet.
@@ -68,7 +111,7 @@ impl SourceStore {
     ///
     /// Returns an error when the path cannot be resolved to a stable identity.
     pub fn set_overlay(&mut self, path: &Path, text: String) -> std::io::Result<SourceRevision> {
-        let key = crate::identity(path)?;
+        let key = self.files.canonical(path)?;
         if let Some(previous) = self.overlays.get(&key)
             && previous.source.text() == text
         {
@@ -80,13 +123,13 @@ impl SourceStore {
         Ok(revision)
     }
 
-    /// Closing a buffer reveals current disk contents, never the stale disk cache.
+    /// Closing a buffer reveals current file contents, never a stale snapshot.
     ///
     /// # Errors
     ///
     /// Returns an error when the path cannot be resolved to a stable identity.
     pub fn close_overlay(&mut self, path: &Path) -> std::io::Result<()> {
-        let key = crate::identity(path)?;
+        let key = self.files.canonical(path)?;
         if self.overlays.remove(&key).is_some() {
             self.disk.remove(&key);
             self.revision.advance();
@@ -94,17 +137,17 @@ impl SourceStore {
         Ok(())
     }
 
-    /// Loads the current overlay or disk snapshot for `path`.
+    /// Loads the current overlay or file snapshot for `path`.
     ///
     /// # Errors
     ///
     /// Returns an error when the path cannot be resolved or read.
     pub fn load(&mut self, path: &Path) -> std::io::Result<SourceSnapshot> {
-        let key = crate::identity(path)?;
+        let key = self.files.canonical(path)?;
         if let Some(snapshot) = self.overlays.get(&key).or_else(|| self.disk.get(&key)) {
             return Ok(snapshot.clone());
         }
-        let text = std::fs::read_to_string(&key)?;
+        let text = self.files.read(&key)?;
         let snapshot = self.snapshot(&key, text);
         self.disk.insert(key, snapshot.clone());
         Ok(snapshot)
@@ -115,11 +158,11 @@ impl SourceStore {
     ///
     /// # Errors
     ///
-    /// Returns the filesystem error after evicting a missing or unreadable
-    /// cached source.
+    /// Returns the read error after evicting a missing or unreadable cached
+    /// source.
     pub fn refresh(&mut self, path: &Path) -> std::io::Result<()> {
-        let key = crate::identity(path)?;
-        match std::fs::read_to_string(&key) {
+        let key = self.files.canonical(path)?;
+        match self.files.read(&key) {
             Ok(text) => {
                 if self
                     .disk
