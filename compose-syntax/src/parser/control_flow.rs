@@ -4,7 +4,7 @@ use crate::kind::SyntaxKind;
 use crate::parser::Parser;
 use crate::parser::expressions::code_expression;
 use crate::parser::pattern::pattern;
-use crate::parser::statements::code;
+use crate::parser::statements::{code, statement};
 use crate::set;
 use crate::set::syntax_set;
 use compose_error_codes::E0005_IF_EXPRESSION_BODIES_REQUIRE_BRACES;
@@ -128,7 +128,6 @@ enum ControlFlow {
 fn parse_control_flow_block(p: &mut Parser, flow: ControlFlow) -> bool {
     trace_fn!("parse_control_flow_block");
     let open_delim = p.marker();
-    let had_open_brace = p.at(SyntaxKind::LeftBrace);
     if !p.eat_if(SyntaxKind::LeftBrace) {
         err_missing_braces(p, flow);
 
@@ -137,14 +136,17 @@ fn parse_control_flow_block(p: &mut Parser, flow: ControlFlow) -> bool {
             p.wrap(open_delim, SyntaxKind::CodeBlock);
             return false;
         }
+
+        // Without an opening brace there is no closing brace to look for: the body is
+        // the single statement that follows, and any later `}` belongs to an
+        // enclosing block.
+        statement(p);
+        p.eat_if(SyntaxKind::Semicolon);
+        p.wrap(open_delim, SyntaxKind::CodeBlock);
+        return true;
     }
     code(p, syntax_set!(RightBrace));
-    if had_open_brace {
-        p.expect_closing_delimiter(open_delim, SyntaxKind::RightBrace);
-    } else {
-        // The earlier diagnostic owns the absent opening brace.
-        p.eat_if(SyntaxKind::RightBrace);
-    }
+    p.expect_closing_delimiter(open_delim, SyntaxKind::RightBrace);
     p.wrap(open_delim, SyntaxKind::CodeBlock);
 
     true
@@ -249,6 +251,45 @@ mod tests {
                     ]
                     Semicolon
                 ]
+            ]
+        );
+    }
+
+    #[test]
+    fn test_if_missing_braces_leaves_enclosing_block_intact() {
+        assert_parse_with_errors(
+            r#"
+            fn main() {
+                if (true) println("yes");
+                println("after");
+            }
+            "#,
+            &[E0005_IF_EXPRESSION_BODIES_REQUIRE_BRACES],
+        );
+
+        assert_parse_tree!(r#"
+            {
+                if (true) do_thing();
+                do_other();
+            }
+            "#,
+            CodeBlock [
+                LeftBrace
+                Conditional [
+                    IfKW
+                    Condition [ ... ]
+                    CodeBlock [
+                        Error(E0005_IF_EXPRESSION_BODIES_REQUIRE_BRACES)
+                        FuncCall [ ... ]
+                        Semicolon
+                    ]
+                ]
+                FuncCall [
+                    Ident("do_other")
+                    Args [ LeftParen RightParen ]
+                ]
+                Semicolon
+                RightBrace
             ]
         );
     }

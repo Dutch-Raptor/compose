@@ -1,7 +1,7 @@
 # Parser corpus baseline, compared by compose-syntax/tests/corpus.rs.
 # Regenerate with UPDATE_CORPUS_BASELINE=1 and review the diff.
 inputs 10822
-locality 55183 of 55937 untouched top-level items kept (98.7%)
+locality 55192 of 55937 untouched top-level items kept (98.7%)
 errors examples/assert.cmps 0
 errors examples/boxes.cmps 15
 errors examples/closure.cmps 8
