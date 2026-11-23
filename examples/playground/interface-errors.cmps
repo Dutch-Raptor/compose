@@ -1,0 +1,38 @@
+// Interfaces are checked where they are implemented and where they are used.
+// The panel also shows a warning, in yellow, for a design that compiles but
+// probably does not do what you want.
+
+interface Shape {
+    fn area(self) -> Int;
+    fn name(self) -> String;
+}
+
+class Circle { radius: Int }
+
+// Every method without a default body must be implemented.
+impl Shape for Circle {
+    fn area(self) -> Int { 3 * self.radius * self.radius }
+}
+
+// A plain bound only gives access to methods called on a value. Building a
+// `U` from nothing needs `concrete`; the quick fix adds it.
+fn convert<T, U>(value: T) -> U where U: From<T> {
+    U::from(value)
+}
+
+// `Blank` has nothing that can be called on a value, so a parameter of
+// this type can do nothing with what it is given.
+interface Blank {
+    concrete fn default() -> Self;
+}
+
+fn reset(value: Blank) {}
+
+fn show<T>(value: T) where T: Display {
+    println(value)
+}
+
+fn main() {
+    // Classes are not printable unless they implement `Display`.
+    show(Circle { radius: 2 });
+}

@@ -1,6 +1,6 @@
 ---
 import Base from "../layouts/Base.astro";
-import { examples } from "../playground/examples";
+import { exampleGroups } from "../playground/examples";
 ---
 
 <Base
@@ -14,7 +14,11 @@ import { examples } from "../playground/examples";
         <span class="visually-hidden">Example</span>
         <select class="select" id="example">
           <option value="">Open an example…</option>
-          {examples.map((example) => <option value={example.id}>{example.title}</option>)}
+          {[...exampleGroups].map(([group, members]) => (
+            <optgroup label={group}>
+              {members.map((example) => <option value={example.id}>{example.title}</option>)}
+            </optgroup>
+          ))}
         </select>
       </label>
       <button class="button" type="button" id="format">Format</button>

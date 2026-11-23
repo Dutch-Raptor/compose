@@ -1,0 +1,39 @@
+// Classes and functions can be generic over the types they hold.
+
+class Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<A, B> Pair<A, B> {
+    fn swap(self) -> Pair<B, A> {
+        Pair { first: self.second, second: self.first }
+    }
+}
+
+class Celsius { degrees: Int }
+class Fahrenheit { degrees: Int }
+
+// `From` says how to build one type from another; `Into` comes for free.
+impl From<Celsius> for Fahrenheit {
+    concrete fn from(c: Celsius) -> Self {
+        Fahrenheit { degrees: c.degrees * 9 / 5 + 32 }
+    }
+}
+
+// `concrete` asks for the implementation itself, so `U::from` can be called
+// without having a `U` value yet.
+fn convert<T, U>(value: T) -> U where U: concrete From<T> {
+    U::from(value)
+}
+
+fn main() {
+    // The type arguments are inferred from the fields.
+    let pair = Pair { first: "answer", second: 42 };
+    let swapped = pair.swap();
+    println(swapped.first, swapped.second);
+
+    let boiling: Fahrenheit = convert(Celsius { degrees: 100 });
+    let body: Fahrenheit = Celsius { degrees: 37 }.into();
+    println(boiling.degrees, body.degrees);
+}

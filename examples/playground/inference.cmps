@@ -1,0 +1,29 @@
+// Compose infers types from how values are used, even later on.
+// Hover over each name to see what the checker worked out.
+
+fn main() {
+    // An empty vector's element type comes from the first push below.
+    let scores = Vec::new();
+    scores.push(90);
+    scores.push(75);
+
+    // Lambda parameters are inferred from how the lambda is called.
+    let double = { n => n * 2 };
+    let doubled = double(21);
+
+    // Information flows backwards too: `names` is a `Vec<String>` because
+    // of the function it is passed to.
+    let names = Vec::new();
+    greet_all(names);
+
+    // An annotation can fix part of a type and leave the rest to inference.
+    let steps: Vec<fn(Int) -> Int> = [{ n => n + 1 }, double];
+
+    println(scores, doubled, steps.len());
+}
+
+fn greet_all(names: Vec<String>) {
+    for (name in names) {
+        println("hello,", name);
+    }
+}

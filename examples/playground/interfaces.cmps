@@ -1,0 +1,52 @@
+// Interfaces describe behavior. A class opts in with `impl`, and a value
+// of interface type can hold any class that implements it.
+
+interface Shape {
+    fn area(self) -> Int;
+    fn name(self) -> String;
+
+    // A method with a body is a default that implementations can keep.
+    fn describe(self) -> String { self.name() }
+}
+
+class Rect { width: Int, height: Int }
+class Square { side: Int }
+
+impl Shape for Rect {
+    fn area(self) -> Int { self.width * self.height }
+    fn name(self) -> String { "rectangle" }
+}
+
+impl Shape for Square {
+    fn area(self) -> Int { self.side * self.side }
+    fn name(self) -> String { "square" }
+    fn describe(self) -> String { "a perfectly square shape" }
+}
+
+// One vector holds both classes through the interface.
+fn total_area(shapes: Vec<Shape>) -> Int {
+    let mut total = 0;
+    for (shape in shapes) {
+        total += shape.area();
+    }
+    total
+}
+
+// Generic functions state what they need from a type with `where`.
+fn show<T>(label: String, value: T) where T: Display {
+    println(label, value)
+}
+
+// Extensions add methods to types you did not write, even `Int`.
+extension Halves for Int {
+    fn half(self) -> Int { self / 2 }
+}
+
+fn main() {
+    let shapes: Vec<Shape> = [Rect { width: 2, height: 3 }, Square { side: 4 }];
+    for (shape in shapes) {
+        show(shape.describe(), shape.area());
+    }
+    show("total:", total_area(shapes));
+    show("half of 42:", 42.half());
+}

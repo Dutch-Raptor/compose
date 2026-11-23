@@ -80,16 +80,31 @@ test("the divider resizes the output from the keyboard", async ({ page }) => {
   await expect(divider).toHaveAttribute("aria-valuenow", String(before + 5));
 });
 
-test("every example checks without errors", async ({ page }) => {
+// Feature examples check cleanly; each mistake example shows exactly the
+// problems its comments describe, so a change in recovery or wording shows up here.
+const EXPECTED_PROBLEMS: Record<string, string> = {
+  tour: "0 errors, 0 warnings",
+  inference: "0 errors, 0 warnings",
+  interfaces: "0 errors, 0 warnings",
+  functions: "0 errors, 0 warnings",
+  generics: "0 errors, 0 warnings",
+  "type-errors": "5 errors, 0 warnings",
+  "syntax-errors": "4 errors, 0 warnings",
+  "interface-errors": "3 errors, 1 warning",
+};
+
+test("every example shows the problems it is meant to", async ({ page }) => {
   await openPlayground(page);
   const ids = await page
     .locator("#example option")
     .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
-  for (const id of ids.filter(Boolean)) {
+  expect(ids.filter(Boolean)).toEqual(Object.keys(EXPECTED_PROBLEMS));
+  for (const [id, problems] of Object.entries(EXPECTED_PROBLEMS)) {
     await page.locator("#example").selectOption(id);
-    // Diagnostics are published after the client's sync delay.
+    // Consecutive examples can expect the same counts, so wait out the
+    // report delay rather than accept the previous example's report.
     await page.waitForTimeout(1_200);
-    await expect(page.locator(".cm-lint-marker-error"), `example ${id}`).toHaveCount(0);
+    await expect(page.locator("#counts"), `example ${id}`).toHaveText(problems, { timeout: 5_000 });
   }
 });
 

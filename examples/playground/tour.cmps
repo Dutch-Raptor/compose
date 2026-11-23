@@ -1,0 +1,36 @@
+// Welcome to Compose! This program checks as you type, and the panel on
+// the right shows exactly what `compose check` prints.
+//
+// Things to try:
+// - Hover over a name to see its type.
+// - Put the cursor on `area` and press F2 to rename it everywhere.
+// - Break something and click the error to jump to it.
+
+class Rect {
+    width: Int,
+    height: Int,
+}
+
+impl Rect {
+    // A function without `self` is called through the type: `Rect::square(3)`.
+    pub fn square(side: Int) -> Self {
+        Self { width: side, height: side }
+    }
+
+    // A first parameter named `self` makes a method.
+    pub fn area(self) -> Int {
+        self.width * self.height
+    }
+}
+
+fn main() {
+    let rooms = [Rect { width: 4, height: 3 }, Rect::square(5)];
+
+    // `total` changes, so it is declared `mut`; everything else is immutable.
+    let mut total = 0;
+    for (room in rooms) {
+        total += room.area();
+    }
+
+    println("rooms:", rooms.len(), "floor area:", total);
+}

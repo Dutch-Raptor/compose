@@ -1,0 +1,35 @@
+// Every error here is on purpose. Each report points at the mistake and at
+// the code that led the checker to expect something else.
+//
+// Click an error in the panel to jump to it, or click a code like E0004 to
+// read its explanation. Put the cursor on an error and press Ctrl+. (Cmd+.
+// on a Mac) to see if there is a quick fix.
+
+// The first push decides what the vector holds.
+fn scores() -> Vec<Int> {
+    let values = Vec::new();
+    values.push(90);
+    values.push("A+");
+    values
+}
+
+// Both branches of an `if` must agree with the declared result.
+fn grade(score: Int) -> String {
+    if (score == 100) {
+        "perfect"
+    } else {
+        score
+    }
+}
+
+fn main() {
+    // Bindings are immutable unless declared `let mut`.
+    let attempts = 0;
+    attempts += 1;
+
+    // Nothing ever goes in this vector, so its element type is unknown.
+    let inbox = Vec::new();
+
+    // The annotation promises a function returning `Bool`.
+    let is_even: fn(Int) -> Bool = { n => n % 2 };
+}

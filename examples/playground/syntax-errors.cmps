@@ -1,0 +1,18 @@
+// Syntax mistakes get their own codes. Click one, like E0006, to read what
+// it means and how to fix it. Ctrl+. (Cmd+. on a Mac) applies the fixes
+// the compiler suggests.
+
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn main() {
+    let width = 3
+    let height = 4;
+
+    let total = add(width height);
+
+    let = total;
+
+    let area = width * ;
+}

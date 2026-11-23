@@ -1,0 +1,43 @@
+// Functions are values: pass them around, store them, and return them.
+
+// A parameter can take a function. Its type says what it accepts and returns.
+fn twice(f: fn(Int) -> Int, x: Int) -> Int {
+    f(f(x))
+}
+
+// A function can build and return a new function that remembers `amount`.
+fn adder(amount: Int) -> fn(Int) -> Int {
+    { x => x + amount }
+}
+
+fn greet(name: String, greeting: String = "hello") {
+    println(greeting, name)
+}
+
+class Counter { count: Int }
+
+impl Counter {
+    fn bump(self) -> Int {
+        self.count += 1;
+        self.count
+    }
+}
+
+fn main() {
+    // A lambda is a block that starts with its parameters.
+    let square = { x => x * x };
+    let cube = { x => x * x * x };
+
+    println(twice(square, 3), twice(cube, 2));
+    println(twice(adder(10), 1));
+
+    // Parameters can have defaults, and arguments can be passed by name.
+    greet("world");
+    greet("Compose", greeting: "welcome to");
+
+    // `Type::method` is an ordinary function value taking the receiver first.
+    let bump: fn(Counter) -> Int = Counter::bump;
+    let counter = Counter { count: 0 };
+    bump(counter);
+    println("count:", counter.count);
+}
