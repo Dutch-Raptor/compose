@@ -251,7 +251,7 @@ error; `1 +` is no longer analysed as `1 + 1`; independent statements around an
 error keep their types. Met on the probes; the corpus records the remaining
 cascades.
 
-## Milestone 5: liberal shapes and validation
+## Milestone 5: liberal shapes and validation (done)
 
 ADR 0037 records the approach: a forbidden form with one obvious reading parses to its
 ordinary node and is rejected by validation, so analysis keeps reading it.
@@ -311,14 +311,39 @@ each shape probe, tagged as syntax, validation, or semantic. Validation diagnost
 counted apart from follow-on diagnostics in the corpus totals. Syntax tests pin each
 shape's tree and the variant `validate` returns.
 
-Steps, each its own commit: validation with `PublicBlockItem`, which needs no parser
-change; `pub let`; named arguments with `=`; the `self` message; recording results.
+What was built differs from the plan above in these points:
+
+- A lambda body is a statement list too, so `pub` on an item inside one is reported.
+- `pub let` at module level stays "expected a module item": `let` is not allowed there
+  at all yet, so there is no binding to read. `PublicLet` covers every statement list.
+- `PublicLet` reads "`let` bindings cannot be public", with "only module items can be
+  public" as a note, and `NamedArgumentEquals` reads "named arguments use `:`, not
+  `=`".
+- A named argument still matches only an optional named parameter, as with `:`. The
+  first probe matched a positional parameter and reported "unknown named argument",
+  which `f(1, b: 2)` reports too.
+- `self` outside a receiver position reads "only a method's first parameter can be
+  `self`", because the same check covers `self` after a method's first parameter.
+  The parameter keeps `self` as its name: making the pattern an error node left the
+  body's uses of `self` unbound and added 42 cascades to the corpus.
+- The playground examples, added after Milestone 4, had not been recorded in the
+  recovery baseline. Recording them first raised the broken inputs from 840 to 1073,
+  follow-on diagnostics to 3205, and cascades to 307, and found three panicking
+  mutations of `playground/interfaces.cmps`: one on contradictory implementation
+  overrides and two on a span missing from the expression table. They predate this
+  milestone and remain in the baseline.
+
+Results: each shape probe reports one validation diagnostic and the one type error its
+neighbouring statement earns; before, `pub let` reported two syntax errors and four
+unresolved names, and `f(1, b = 2)` an assignment error and an unresolved `b`. Over the
+mutated corpus, follow-on diagnostics (3205) and cascades (307) are unchanged, and 5
+validation diagnostics appear. A formatter test formats all three shapes as written.
 
 Gate: for each shape, it parses to the ordinary node kind with no syntax error,
 `validate` returns exactly its variant, its probe reports that one validation
 diagnostic and only the semantic diagnostics its neighbours earn, it is analysed
 under its obvious reading, and it formats. Follow-on and cascade totals in the
-recovery corpus do not rise.
+recovery corpus do not rise. Met.
 
 ## Milestone 6: stable node identity
 
