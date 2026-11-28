@@ -69,24 +69,19 @@ pub fn fn_item(p: &mut Parser, receivers: Receivers, implementation: Implemented
     }
 
     let mut seen = HashSet::new();
+    let separator = Separator::comma("expected a comma between the function arguments")
+        .with_code(&E0009_ARGS_MISSING_COMMAS);
 
     if receivers.allows_receiver() && p.current_ident() == Some("self") {
         let self_m = p.marker();
         p.expect(SyntaxKind::Ident);
         p.wrap(self_m, SyntaxKind::Param);
-        if !p.current().is_terminator() && !p.eat_if(SyntaxKind::Comma) {
-            p.insert_error_before("expected a comma between the function arguments")
-                .with_code(&E0009_ARGS_MISSING_COMMAS)
-                .with_label_message("help: insert a comma here");
+        if !p.current().is_terminator() && !p.eat_if(separator.kind()) {
+            separator.insert_missing(p);
         }
     }
 
-    let mut params = Repeat::separated(
-        syntax_set!(RightParen),
-        "a function parameter",
-        Separator::comma("expected a comma between the function arguments")
-            .with_code(&E0009_ARGS_MISSING_COMMAS),
-    );
+    let mut params = Repeat::separated(syntax_set!(RightParen), "a function parameter", separator);
     while let Some(p) = &mut params.next(p) {
         // `param` leaves a token that cannot start a pattern, such as `?`, in place;
         // the list consumes it.

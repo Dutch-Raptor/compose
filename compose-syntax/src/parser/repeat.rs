@@ -71,9 +71,35 @@ impl Separator {
         self
     }
 
-    /// Returns the descriptive name of the separator kind
-    pub(crate) const fn name(&self) -> &'static str {
-        self.kind.descriptive_name()
+    /// Returns the token kind of this separator.
+    pub(crate) const fn kind(&self) -> SyntaxKind {
+        self.kind
+    }
+
+    /// Reports this separator as missing just after the previous node, without consuming
+    /// input.
+    ///
+    /// The error carries the `missing` message, a label suggesting the separator, and the
+    /// code attached with [`with_code`](Self::with_code), if any.
+    pub(crate) fn insert_missing(&self, p: &mut Parser) {
+        let error = p
+            .insert_error_before(self.missing)
+            .with_label_message(eco_format!(
+                "help: insert {} here",
+                self.kind.descriptive_name()
+            ));
+        if let Some(code) = self.code {
+            error.with_code(code);
+        }
+    }
+
+    /// Reports the current token as this separator mistyped, and consumes it.
+    fn replace_typo(&self, p: &mut Parser) {
+        p.unexpected(self.missing, None)
+            .with_label_message(eco_format!(
+                "help: use {} here",
+                self.kind.descriptive_name()
+            ));
     }
 }
 
@@ -150,20 +176,14 @@ impl Repeat {
                 && self.waiting_for_separator
             {
                 if p.at_set(separator.similar) && p.followed_on_line_by_none_of(outer) {
-                    p.unexpected(separator.missing, None)
-                        .with_label_message(eco_format!("help: use a {} here", separator.name()));
+                    separator.replace_typo(p);
                     self.waiting_for_separator = false;
                     continue;
                 }
                 if p.at_recovery_in(outer) {
                     return None;
                 }
-                let error = p
-                    .insert_error_before(separator.missing)
-                    .with_label_message("help: insert a comma here");
-                if let Some(code) = separator.code {
-                    error.with_code(code);
-                }
+                separator.insert_missing(p);
             }
 
             self.previous = Some(position);
