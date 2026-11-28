@@ -1098,6 +1098,22 @@ mod tests {
     }
 
     #[test]
+    fn a_closer_meant_for_the_group_around_still_ends_the_inner_one() {
+        let (items, errors) = module("fn f() {\n    foo({ let a = 1 ), 2);\n}\nfn g() {}");
+        assert_eq!(items, [SyntaxKind::FnItem, SyntaxKind::FnItem]);
+        let [(message, labels, _)] = errors.as_slice() else {
+            panic!("one error: {errors:?}");
+        };
+        assert_eq!(message, "unclosed delimiter");
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "unexpected closing delimiter `)`"),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
     fn a_skip_never_leaves_its_group() {
         // `if` without `(` skips to the next `{`, which lies in the next item.
         let (items, errors) = module("fn f() { if x } fn g() { 1 }");

@@ -1,7 +1,7 @@
 # Parser corpus baseline, compared by compose-syntax/tests/corpus.rs.
 # Regenerate with UPDATE_CORPUS_BASELINE=1 and review the diff.
 inputs 11321
-locality 24646 of 24821 untouched top-level items kept (99.3%)
+locality 24482 of 24638 untouched top-level items kept (99.4%)
 errors examples/assert.cmps 0
 errors examples/boxes.cmps 18
 errors examples/closure.cmps 8
@@ -60,7 +60,7 @@ errors probe/empty-argument 1
 errors probe/unclosed-index 1
 errors probe/lambda-missing-default 1
 errors probe/lambda-missing-rhs 1
-errors probe/block-closed-by-paren 3
+errors probe/block-closed-by-paren 1
 errors probe/missing-separator 1
 errors probe/missing-initializer 1
 errors probe/missing-initializer-alone 1
@@ -72,7 +72,7 @@ errors probe/match-parenthesized-pattern 1
 errors probe/destructuring-parenthesized-item 1
 errors probe/inner-brace-missing 1
 errors probe/condition-without-paren 2
-errors probe/block-closed-by-paren-in-item 3
+errors probe/block-closed-by-paren-in-item 1
 errors probe/bracket-for-brace 1
 errors probe/paren-for-pipe 2
 errors probe/function-brace-missing 1

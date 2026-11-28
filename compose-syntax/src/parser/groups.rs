@@ -5,10 +5,12 @@
 //! bound each group whatever its contents turn out to be (ADR 0038). `<` and `>` open
 //! no group, because `<` is also a comparison.
 //!
-//! Openers and closers are matched by nesting first. A closer that matches an opener
-//! further out closes that opener, and the groups between them are unclosed. A closer
-//! that matches no open opener ends no group. Openers still open at the end of the input
-//! are unclosed. When nesting leaves no group unclosed, that is the whole answer, so
+//! Openers and closers are matched by nesting first. A closer that does not match the
+//! innermost open group is its mistyped closer when the next closer at its level on its
+//! line matches the group around it and not the innermost group, as the `)` in
+//! `f({ a ), b)`. Otherwise a closer that matches an opener further out closes that
+//! opener, and the groups between them are unclosed, and a closer that matches no open
+//! opener ends no group. Openers still open at the end of the input are unclosed. When nesting leaves no group unclosed, that is the whole answer, so
 //! balanced delimiters never depend on indentation.
 //!
 //! Only around an unclosed group does indentation count, in three repairs:
@@ -202,6 +204,16 @@ fn match_nesting(tokens: &[Token]) -> Ends {
         if !is_closer(token.kind) {
             continue;
         }
+        if let [.., around, innermost] = open[..]
+            && closer_of(tokens[innermost].kind) != Some(token.kind)
+            && let Some(next) = next_closer_on_line(tokens, index)
+            && closer_of(tokens[around].kind) == Some(next)
+            && closer_of(tokens[innermost].kind) != Some(next)
+        {
+            ends[innermost] = Some((index, Closer::Mistyped));
+            open.pop();
+            continue;
+        }
         let Some(depth) = open
             .iter()
             .rposition(|&opener| closer_of(tokens[opener].kind) == Some(token.kind))
@@ -219,6 +231,26 @@ fn match_nesting(tokens: &[Token]) -> Ends {
         ends[opener] = Some((end_of_input, Closer::Missing));
     }
     ends
+}
+
+/// Returns the kind of the first closer after the token at `index` that is on the same
+/// line and closes no opener after `index`.
+fn next_closer_on_line(tokens: &[Token], index: usize) -> Option<SyntaxKind> {
+    let mut depth = 0usize;
+    for token in tokens[index + 1..]
+        .iter()
+        .take_while(|token| !token.line_start)
+    {
+        if closer_of(token.kind).is_some() {
+            depth += 1;
+        } else if is_closer(token.kind) {
+            match depth.checked_sub(1) {
+                Some(outer) => depth = outer,
+                None => return Some(token.kind),
+            }
+        }
+    }
+    None
 }
 
 /// Gives each unclosed group the closer of a group of its kind directly inside it whose
@@ -312,7 +344,7 @@ fn end_unclosed_at_dedent(tokens: &[Token], ends: &mut Ends) {
 fn take_mistyped_closers(tokens: &[Token], ends: &mut Ends) {
     let mut claimed = vec![false; tokens.len()];
     for (at, closer) in ends.iter().flatten() {
-        claimed[*at] |= *closer == Closer::Matching;
+        claimed[*at] |= *closer != Closer::Missing;
     }
     let stray = |claimed: &[bool], index: usize| is_closer(tokens[index].kind) && !claimed[index];
     for opener in (0..tokens.len()).rev() {
@@ -416,6 +448,52 @@ mod tests {
     fn a_closer_that_matches_no_open_group_ends_none() {
         assert_eq!(groups("{ a ) b }"), [("{ a ) b }", Closer::Matching)]);
         assert_eq!(groups(") a"), []);
+    }
+
+    #[test]
+    fn a_closer_followed_on_its_line_by_the_closer_of_the_group_around_is_mistyped() {
+        assert_eq!(
+            groups("foo({ let a = 1 + ), 2);"),
+            [
+                ("({ let a = 1 + ), 2)", Closer::Matching),
+                ("{ let a = 1 + )", Closer::Mistyped),
+            ]
+        );
+        assert_eq!(
+            groups("[a, (b ], c]"),
+            [
+                ("[a, (b ], c]", Closer::Matching),
+                ("(b ]", Closer::Mistyped)
+            ]
+        );
+        // Groups opened after the closer do not count.
+        assert_eq!(
+            groups("[ { a ) f(b) ]"),
+            [
+                ("[ { a ) f(b) ]", Closer::Matching),
+                ("{ a )", Closer::Mistyped),
+                ("(b)", Closer::Matching),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_closer_followed_on_its_line_by_the_innermost_closer_stays_stray() {
+        assert_eq!(
+            groups("[ { a ) }]"),
+            [
+                ("[ { a ) }]", Closer::Matching),
+                ("{ a ) }", Closer::Matching)
+            ]
+        );
+        // On another line, the next closer says nothing.
+        assert_eq!(
+            groups(
+                "( { a )
+)"
+            ),
+            [("( { a )", Closer::Matching), ("{ a", Closer::Missing)]
+        );
     }
 
     #[test]
@@ -545,40 +623,15 @@ mod tests {
     #[test]
     fn a_group_without_indented_contents_ignores_layout() {
         assert_eq!(
-            groups(
-                "{
-let a = 1;
-let b = 2;"
-            ),
-            [(
-                "{
-let a = 1;
-let b = 2;",
-                Closer::Missing
-            )]
+            groups("{\nlet a = 1;\nlet b = 2;"),
+            [("{\nlet a = 1;\nlet b = 2;", Closer::Missing)]
         );
         // Its closer is not taken as late either.
         assert_eq!(
-            groups(
-                "{
-    if x {
-    a
-}"
-            ),
+            groups("{\n    if x {\n    a\n}"),
             [
-                (
-                    "{
-    if x {
-    a
-}",
-                    Closer::Missing
-                ),
-                (
-                    "{
-    a
-}",
-                    Closer::Matching
-                ),
+                ("{\n    if x {\n    a\n}", Closer::Missing),
+                ("{\n    a\n}", Closer::Matching),
             ]
         );
     }
