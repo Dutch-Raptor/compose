@@ -114,7 +114,16 @@ impl Repeat {
     }
 
     /// Creates a list whose elements are separated by `separator`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `stop` contains the separator, since the list could then never consume
+    /// one.
     pub(crate) fn separated(stop: SyntaxSet, expected: &'static str, separator: Separator) -> Self {
+        assert!(
+            !stop.contains(separator.kind),
+            "a list's separator does not end the list"
+        );
         Self {
             separator: Some(separator),
             ..Self::new(stop, expected)
@@ -189,7 +198,7 @@ impl Repeat {
             p.skip_unexpected(self.expected_element_description);
             // The skipped token takes the element's place, so a separator after it is the
             // one between elements.
-            if self.at_separator(p) && !self.at_end(p) {
+            if self.at_separator(p) {
                 p.eat();
             }
             return Some(());
@@ -213,7 +222,7 @@ impl Repeat {
     /// Runs after [`close_previous`](Self::close_previous), which has already consumed the
     /// separator or mistyped separator that may stand between two elements.
     fn skip_empty_slots(&self, p: &mut Parser) {
-        while self.at_separator(p) && !p.at_set(self.stop) {
+        while self.at_separator(p) {
             p.expected(self.expected_element_description);
             p.eat();
         }
@@ -243,6 +252,8 @@ impl Repeat {
 mod tests {
     use std::ops::Range;
 
+    use super::{Repeat, Separator};
+    use crate::set::syntax_set;
     use crate::test_utils::test_parse;
 
     const MISSING_COMMA: &str = "expected a comma between array elements";
@@ -273,6 +284,16 @@ mod tests {
         range: Range<usize>,
     ) -> (String, Option<String>, Range<usize>) {
         (message.to_owned(), label.map(str::to_owned), range)
+    }
+
+    #[test]
+    #[should_panic(expected = "a list's separator does not end the list")]
+    fn a_separator_in_the_stop_set_is_rejected() {
+        let _ = Repeat::separated(
+            syntax_set!(Comma, RightBracket),
+            "an element",
+            Separator::comma("expected a comma"),
+        );
     }
 
     #[test]
