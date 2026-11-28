@@ -36,10 +36,8 @@ pub(crate) struct Repeat {
     ///
     /// The list owns them, so it never stops at one for a rule around it.
     anchors: SyntaxSet,
-    /// Parser position at which the previous element began.
+    /// Parser position at which the previous element began, or `None` before the first.
     previous: Option<usize>,
-    /// Whether an element began since the last separator.
-    waiting_for_separator: bool,
 }
 
 /// The separator of a list and how a missing one is reported.
@@ -112,7 +110,6 @@ impl Repeat {
             separator: None,
             anchors: SyntaxSet::new(),
             previous: None,
-            waiting_for_separator: false,
         }
     }
 
@@ -145,59 +142,95 @@ impl Repeat {
         // Tokens a rule around the list can use; separators of an enclosing list are not
         // reachable from inside this one.
         let outer = p.recovery().intersect(GROUP_KEEP).without(self.anchors);
-        loop {
-            if self.at_end(p) {
+        if self.at_end(p) {
+            return None;
+        }
+        self.close_previous(p, outer)?;
+        self.skip_empty_slots(p);
+        if self.at_end(p) {
+            return None;
+        }
+        Some(self.begin(p, outer))
+    }
+
+    /// Reports whether the list ends at the current token.
+    fn at_end(&self, p: &Parser) -> bool {
+        p.end() || p.at_set(self.stop)
+    }
+
+    /// Reports whether the current token is this list's separator.
+    fn at_separator(&self, p: &Parser) -> bool {
+        self.separator.is_some_and(|separator| p.at(separator.kind))
+    }
+
+    /// Handles the token after the previous element, or at the start of the list.
+    ///
+    /// Consumes at most one token: a separator, a mistyped separator, or a token the
+    /// previous element made no progress on. Returns `None` when a rule around the list can
+    /// use the token, which ends the list.
+    fn close_previous(&self, p: &mut Parser, outer: SyntaxSet) -> Option<()> {
+        let Some(previous) = self.previous else {
+            // A separator before the first element stands for a missing element.
+            if self.at_separator(p) {
+                p.expected(self.expected_element_description);
+                p.eat();
+            }
+            return Some(());
+        };
+        if self.at_separator(p) {
+            p.eat();
+            return Some(());
+        }
+        if previous == p.token.start {
+            // The previous element made no progress.
+            if p.at_recovery_in(outer) {
                 return None;
             }
+            p.skip_unexpected(self.expected_element_description);
+            return Some(());
+        }
+        let Some(separator) = self.separator else {
+            return Some(());
+        };
+        if p.at_set(separator.similar) && p.followed_on_line_by_none_of(outer) {
+            separator.replace_typo(p);
+            return Some(());
+        }
+        if p.at_recovery_in(outer) {
+            return None;
+        }
+        separator.insert_missing(p);
+        Some(())
+    }
 
-            let position = p.token.start;
-            if let Some(separator) = self.separator
-                && p.at(separator.kind)
-            {
-                if !self.waiting_for_separator {
-                    p.expected(self.expected_element_description);
-                }
-                p.eat();
-                self.waiting_for_separator = false;
-                continue;
-            }
-
-            if self.previous == Some(position) {
-                if p.at_recovery_in(outer) {
-                    return None;
-                }
-                p.skip_unexpected(self.expected_element_description);
-                // The skipped token already stands between the elements.
-                self.waiting_for_separator = false;
-                continue;
-            }
-
-            if let Some(separator) = self.separator
-                && self.waiting_for_separator
-            {
-                if p.at_set(separator.similar) && p.followed_on_line_by_none_of(outer) {
-                    separator.replace_typo(p);
-                    self.waiting_for_separator = false;
-                    continue;
-                }
-                if p.at_recovery_in(outer) {
-                    return None;
-                }
-                separator.insert_missing(p);
-            }
-
-            self.previous = Some(position);
-            self.waiting_for_separator = true;
-            let mut element = outer.union(self.stop).union(self.anchors);
-            if let Some(separator) = self.separator {
-                element = element.add(separator.kind);
-            }
-            return Some(p.recovering(element));
+    /// Consumes the separators at the current token, reporting each as a missing element.
+    ///
+    /// Runs after [`close_previous`](Self::close_previous), which has already consumed the
+    /// one separator that may stand between two elements.
+    fn skip_empty_slots(&self, p: &mut Parser) {
+        while self.at_separator(p) && !p.at_set(self.stop) {
+            p.expected(self.expected_element_description);
+            p.eat();
         }
     }
 
-    fn at_end(&mut self, p: &mut Parser<'_>) -> bool {
-        p.end() || p.at_set(self.stop)
+    /// Records the start of the next element and scopes the recovery set to it.
+    fn begin<'p, 's>(
+        &mut self,
+        p: &'p mut Parser<'s>,
+        outer: SyntaxSet,
+    ) -> impl DerefMut<Target = Parser<'s>> + use<'p, 's> {
+        let start = p.token.start;
+        assert!(
+            self.previous.is_none_or(|previous| previous < start),
+            "every list element starts after the previous one"
+        );
+        self.previous = Some(start);
+        let mut element = outer.union(self.stop).union(self.anchors);
+        if let Some(separator) = self.separator {
+            element = element.add(separator.kind);
+        }
+        p.recovering(element)
     }
 }
 
