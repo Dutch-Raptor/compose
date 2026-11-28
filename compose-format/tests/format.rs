@@ -200,6 +200,25 @@ fn nested_disabled_regions_and_construct_fallback() {
 }
 
 #[test]
+fn liberal_shapes_format_as_written() {
+    // Validation rejects these forms, but they parse without syntax errors (ADR 0037).
+    assert_eq!(
+        formatted(
+            "pub fn helper()->Int{1}
+pub let x=helper();
+let r=f(1,b=2);",
+            100
+        ),
+        "pub fn helper() -> Int {
+    1
+}
+pub let x = helper();
+let r = f(1, b = 2);
+"
+    );
+}
+
+#[test]
 fn invalid_input_is_rejected() {
     for text in [
         "fn broken( {",
