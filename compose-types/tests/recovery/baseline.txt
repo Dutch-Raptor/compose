@@ -1,7 +1,7 @@
 # Recovery corpus baseline, compared by compose-types/tests/recovery_corpus.rs.
 # Regenerate with UPDATE_RECOVERY_BASELINE=1 and review the diff.
 broken 1073
-follow-on 3206
+follow-on 3210
 validation 5
 cascades 307
   75 unresolved symbol _ (first in assert.cmps#delete@8)
@@ -71,4 +71,3 @@ probe/missing-field
 probe/broken-body
 probe/broken-condition
 probe/missing-let-pattern
-panic playground/interfaces.cmps#delete@72: assertion `left == right` failed: contradictory implementation overrides

@@ -1889,9 +1889,19 @@ impl Checker<'_, InterfaceCollector> {
         implementation: ImplBlock<'_>,
         header: &ImplementationHeader,
     ) {
+        // An inherent duplicate is reported when its member is collected; an interface
+        // implementation keeps the first override of each name.
+        let mut names = BTreeSet::new();
         for method in implementation.methods() {
             if method.try_body().is_none() {
                 self.error(method.span(), "implementation method requires a body");
+            }
+            let duplicate = header.interface.is_some()
+                && method
+                    .try_name()
+                    .is_some_and(|name| !names.insert(name.as_str().to_owned()));
+            if duplicate {
+                self.error(method.name().span(), "duplicate implementation member");
             }
             self.collect_method(
                 method,
@@ -1906,6 +1916,9 @@ impl Checker<'_, InterfaceCollector> {
             if let Some(symbol) = method.try_name().and_then(|n| self.function(n.span())) {
                 self.declarations
                     .extend_bounds(symbol, header.bounds.clone());
+                if duplicate {
+                    continue;
+                }
                 if let Some(index) = self.interface.implementation_at(implementation.span()) {
                     self.interface
                         .record_override(index, method.name().as_str().into(), symbol);

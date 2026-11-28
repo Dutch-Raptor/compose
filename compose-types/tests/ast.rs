@@ -2068,3 +2068,17 @@ fn an_extension_without_a_target_reports_only_its_syntax_errors() {
         );
     }
 }
+
+#[test]
+fn a_duplicate_method_in_an_interface_implementation_is_reported() {
+    let text = "interface S { fn a(self) -> Int; }
+class R {}
+impl S for R { fn a(self) -> Int { 1 } fn a(self) -> Int { 2 } }";
+    let report = check(text);
+    let messages: Vec<_> = report
+        .source_diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.message.to_string())
+        .collect();
+    assert_eq!(messages, ["duplicate implementation member"]);
+}
