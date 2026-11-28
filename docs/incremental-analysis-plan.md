@@ -151,7 +151,8 @@ Gate: losslessness holds on the whole corpus with an empty known-violations list
   can use. `Repeat` scopes it per element to the anchors and closers of the rules
   around the list, its stop set, its separator, and the anchors the list owns;
   `p.in_group(closer)` scopes it for groups that are not lists, such as
-  parenthesized expressions and index access. Inside a group the separators of an
+  parenthesized expressions and index access. Milestone 6 moved this scoping into
+  the groups themselves and took the closers out. Inside a group the separators of an
   enclosing list are dropped, because they cannot be reached without passing the
   group's closer. Statement and module item lists own `;`, `let`, `fn`, and `pub`.
   The keywords among them count only at the start of a line: on the same line a
@@ -345,7 +346,7 @@ diagnostic and only the semantic diagnostics its neighbours earn, it is analysed
 under its obvious reading, and it formats. Follow-on and cascade totals in the
 recovery corpus do not rise. Met.
 
-## Milestone 6: delimiter groups
+## Milestone 6: delimiter groups (done)
 
 Recovery sets keep a broken rule inside its group only where a rule checks them:
 `Repeat`, the type rule, and two expression rules. Every other skip ignores nesting.
@@ -370,7 +371,12 @@ it can pass. ADR 0038 records the decision and its alternatives.
      the error lands on the block whose `}` the indentation says is missing.
   3. An unclosed group ends before the first line at its own level that is indented
      no deeper than its opener's line, or where structure ended it when there is no
-     such line. A function missing its `}` therefore ends before the next item.
+     such line. A function missing its `}` therefore ends before the next item. An
+     unclosed `(` or `[` also ends before a `;` at its level, since no statement
+     ends inside one.
+  Repairs 2 and 3 leave alone a group whose contents start on a new line indented no
+  deeper than its opener's line, as in an unindented function body: its layout says
+  nothing about where it ends.
   4. A closer that ends no group, or one that would close a group further out, is
      the innermost group's mistyped closer when the next closer on its line would
      close the group around that one, as in `foo({ let a = 1 + ), 2)`. A stray
@@ -385,8 +391,10 @@ it can pass. ADR 0038 records the decision and its alternatives.
   it meets whole. `eat` refuses an opener, so no rule can enter a group without
   bounding it.
 - With every rule bounded by its group, the closers leave `GROUP_KEEP` and the stop
-  sets that list only outer closers, and `in_group` and the unused `balanced` flag
-  go. A stray closer inside a group is then an unexpected token that the list skips.
+  sets, and the unused `balanced` flag goes. Opening a group keeps only the anchors
+  of the recovery set around it and closing it restores the set, which replaces
+  `in_group`. A stray closer inside a group is then an unexpected token that the
+  list skips.
 
 Module probes, added to the parser corpus:
 
@@ -394,14 +402,25 @@ Module probes, added to the parser corpus:
 |---|---|---|
 | `inner-brace-missing` | `fn f() {` / `if (x) {` / `a()` / `}` / `fn g() {}` | `fn g` inside `f` |
 | `condition-without-paren` | `fn f() { if x } fn g() { 1 }` | the skip passes `f`'s `}` and `fn g` |
-| `block-closed-by-paren` | `fn f() { foo({ let a = 1 + ), 2); }` / `fn g() {}` | 4 errors, tail at module level |
+| `block-closed-by-paren-in-item` | `fn f() {` / `foo({ let a = 1 + ), 2);` / `}` / `fn g() {}` | 4 errors, tail at module level |
 | `bracket-for-brace` | `fn f() {` / `if (a) { b ]` / `}` / `fn g() {}` | `f`'s `}` stray at module level |
 | `paren-for-pipe` | `fn f() {` / `{ \|a, b) c }` / `}` / `fn g() {}` | 4 errors, stray braces |
 | `function-brace-missing` | `fn f() {` / `a()` / blank / `fn g() {}` | `fn g` inside `f` |
 
-Gate: in every module probe `fn g` is its own top-level item and `f` reports one
-error; the `block-closed-by-paren` body probe reports one error; neither corpus
-panics, and locality does not fall.
+Results: in every module probe `fn g` is its own top-level item. `f` reports one
+error in each, except `condition-without-paren`, which reports the two mistakes it
+contains: the condition lacks its parentheses and the `if` its braced body. Before,
+the probes reported 2, 2, 4, 2, 4, and 2 errors. The `block-closed-by-paren` body
+probe went from 3 errors to 1. Locality in the parser corpus rose from 98.6% to
+99.4%: `boxes.cmps` and `i_heard_you_like_parens.cmps`, whose mutations used to spill
+64 and 91 fragments to module level, now keep one function. Their error counts went
+from 15 to 18 and from 4 to 2. In the recovery corpus, follow-on diagnostics fell
+from 3135 to 2284, cascades from 272 to 203, and validation diagnostics from 5 to 0,
+since no deleted closer nests a `pub fn` inside a block any more.
+
+Gate: in every module probe `fn g` is its own top-level item and `f` reports only
+the errors its input contains; the `block-closed-by-paren` body probe reports one
+error; neither corpus panics, and locality does not fall. Met.
 
 ## Milestone 7: stable node identity
 

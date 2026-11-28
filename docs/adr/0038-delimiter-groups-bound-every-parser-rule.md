@@ -12,7 +12,9 @@ closer belongs. Inside a group the parser reads the token at that point as the e
 input, so no rule can consume past it, and only the rule that opened the group closes
 it. Balanced delimiters are matched by structure alone. Indentation is consulted only
 for a group that structure leaves unclosed, to decide where its missing closer
-belongs and which misplaced closer was meant for it.
+belongs and which misplaced closer was meant for it, and only when the group's
+contents are indented. An unclosed `(` or `[` also ends at a `;` at its level,
+since no statement ends inside one.
 
 ## Considered options
 
