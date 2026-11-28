@@ -2051,3 +2051,20 @@ fn generic_implementation_slots_match_nested_function_types() {
         "interface Call<T> { fn run(self,input:T) -> Int; } class Label{} impl<T> Call<fn(T)->T> for Label { fn run(self,input:fn(T)->T)->Int {1} } let result = Label{}.run({x=>x+1});",
     );
 }
+
+#[test]
+fn an_extension_without_a_target_reports_only_its_syntax_errors() {
+    for text in [
+        "extension H for { fn half(self) -> Int { 1 } }",
+        "extension H for",
+    ] {
+        let world = TestWorld::new(text);
+        let diagnostics = world.check_file().source_diagnostics();
+        assert!(!diagnostics.is_empty(), "{text}");
+        assert_eq!(
+            diagnostics.len(),
+            world.source.root_node().errors().len(),
+            "{text}: {diagnostics:?}"
+        );
+    }
+}

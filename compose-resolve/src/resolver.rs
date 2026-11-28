@@ -986,7 +986,12 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         scope.resolve_type_ref(extension.target());
         scope.resolve_where_bounds(extension.bounds());
         let target = extension.target().ident();
-        let Some(owner) = scope.symbols.expression(scope.expr_id(target.span())) else {
+        // A missing target is a placeholder outside the tree, so it names no owner.
+        let Some(owner) = scope
+            .expr_id_table
+            .get_expr_id(target.span())
+            .and_then(|id| scope.symbols.expression(id))
+        else {
             return;
         };
         scope.captures.push_self_type(owner);
