@@ -169,7 +169,9 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
         }
 
         trace_fn!("code", "loop at {:?}", p.current());
-        if p.at_set(MODULE_ITEMS) {
+        // `pub let` is a binding, not an item; validation rejects its `pub`.
+        let public_let = p.at(SyntaxKind::PubKW) && p.peek_at(SyntaxKind::LetKW);
+        if p.at_set(MODULE_ITEMS) && !public_let {
             items::item(p);
             continue;
         }

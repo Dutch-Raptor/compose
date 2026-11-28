@@ -1557,6 +1557,24 @@ fn a_public_block_local_item_is_reported_once_and_still_checked() {
 }
 
 #[test]
+fn a_public_let_is_reported_once_and_keeps_its_value() {
+    let text = "pub let x = 1; let y: Bool = x;";
+    let report = check(text);
+    let messages: Vec<_> = report
+        .source_diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.message.to_string())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "`let` bindings cannot be public",
+            "expected Bool, found Int"
+        ]
+    );
+}
+
+#[test]
 fn unknown_values_block_cascades_without_hiding_independent_errors() {
     let text = "let x = missing; let y = x; y(1); fn bad() -> Bool { 4 }";
     let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);

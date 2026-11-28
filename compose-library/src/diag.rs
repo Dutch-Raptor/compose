@@ -461,6 +461,18 @@ impl From<ValidationDiagnostic> for SourceDiagnostic {
                         .delete_node(&removal)
                         .build(),
                 ),
+            ValidationDiagnostic::PublicLet {
+                modifier,
+                removal,
+                binding,
+            } => Self::error(modifier, "`let` bindings cannot be public")
+                .with_label_message("`pub` is not allowed on a `let`")
+                .with_note("only module items can be public")
+                .with_fix(
+                    FixBuilder::new("remove `pub`", binding)
+                        .delete_node(&removal)
+                        .build(),
+                ),
         }
     }
 }

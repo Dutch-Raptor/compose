@@ -51,12 +51,8 @@ shape/public-block-item
   validation 14..17 block-local items cannot be public
   semantic 74..75 expected String, found Int
 shape/public-let
-  syntax 12..13 unclosed delimiter
-  syntax 14..17 expected a module item
-  semantic 22..23 unresolved symbol `x`
-  semantic 33..34 unresolved symbol `y`
-  semantic 36..39 unresolved symbol `Str`
-  semantic 42..43 unresolved symbol `x`
+  validation 14..17 `let` bindings cannot be public
+  semantic 42..43 expected String, found Int
 shape/named-argument-equals
   semantic 65..66 unresolved symbol `b`
   syntax 67..68 assignments are not allowed in expression contexts

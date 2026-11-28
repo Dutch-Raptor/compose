@@ -22,13 +22,22 @@ pub enum ValidationDiagnostic {
         /// The item that carries the modifier.
         item: Span,
     },
+    /// `pub` on a `let` binding, which no position allows: only module items can be public.
+    PublicLet {
+        /// The `pub` keyword.
+        modifier: Span,
+        /// The `pub` keyword and the whitespace after it, which removing `pub` deletes.
+        removal: Span,
+        /// The binding that carries the modifier.
+        binding: Span,
+    },
 }
 
 impl ValidationDiagnostic {
     /// The span the diagnostic is reported at.
     pub const fn span(&self) -> Span {
         match self {
-            Self::PublicBlockItem { modifier, .. } => *modifier,
+            Self::PublicBlockItem { modifier, .. } | Self::PublicLet { modifier, .. } => *modifier,
         }
     }
 }
@@ -40,16 +49,31 @@ pub fn validate(root: &SyntaxNode) -> Vec<ValidationDiagnostic> {
     diagnostics
 }
 
-/// Checks the children of `node` against the rules of the list they sit in, then
-/// descends into each, so diagnostics come out in source order.
+/// Checks each child of `node` against the rules for its own form and for the list it
+/// sits in, then descends into it, so diagnostics come out in source order.
 fn visit(node: &SyntaxNode, diagnostics: &mut Vec<ValidationDiagnostic>) {
     let statement_list = is_statement_list(node.kind());
     for child in node.children() {
-        if statement_list && let Some(diagnostic) = public_block_item(child) {
+        if let Some(diagnostic) = public_let(child) {
+            diagnostics.push(diagnostic);
+        } else if statement_list && let Some(diagnostic) = public_block_item(child) {
             diagnostics.push(diagnostic);
         }
         visit(child, diagnostics);
     }
+}
+
+/// Reports `pub` on `node` when it is a `let` binding, wherever the binding appears.
+fn public_let(node: &SyntaxNode) -> Option<ValidationDiagnostic> {
+    if node.kind() != SyntaxKind::LetBinding {
+        return None;
+    }
+    let (modifier, removal) = modifier_removal(node, SyntaxKind::PubKW)?;
+    Some(ValidationDiagnostic::PublicLet {
+        modifier,
+        removal,
+        binding: node.span(),
+    })
 }
 
 /// Whether nodes of `kind` hold a statement list, whose items are block-local.
@@ -145,6 +169,32 @@ mod tests {
             .collect();
         assert_eq!(starts.len(), 3);
         assert!(starts.is_sorted(), "{starts:?}");
+    }
+
+    #[test]
+    fn a_public_let_is_a_binding_reported_for_its_modifier() {
+        let text = "pub let x = 1;
+fn f() { pub let y = 2; y }";
+        let root = test_parse(text);
+        assert!(root.errors().is_empty(), "{:?}", root.errors());
+        let bindings: Vec<_> = root
+            .children()
+            .filter(|node| node.kind() == SyntaxKind::LetBinding)
+            .collect();
+        assert_eq!(bindings.len(), 1);
+        let diagnostics = validate(&root);
+        assert_eq!(diagnostics.len(), 2);
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| matches!(diagnostic, ValidationDiagnostic::PublicLet { .. }))
+        );
+    }
+
+    #[test]
+    fn a_public_let_at_module_level_stays_a_syntax_error() {
+        let root = test_parse_module("pub let x = 1;");
+        assert!(!root.errors().is_empty());
     }
 
     #[test]
