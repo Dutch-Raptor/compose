@@ -492,3 +492,26 @@ _Avoid_: OS path, canonical path
 One independent compilation context with its own sources and file identities. A host
 may run several sessions at once, and dropping one releases everything it owned.
 _Avoid_: Global compiler state
+
+## Diagnostics
+
+**Syntax error**:
+A mistake in the form of Compose source: the text does not match the grammar. It is
+reported where it was found, and the piece it spoils is Unknown to analysis.
+_Avoid_: Tree error, parser error
+
+**Liberal shape**:
+A form the grammar accepts although the language forbids it, because it has one obvious
+reading. It is read like the form it resembles and rejected by validation.
+_Avoid_: Lenient syntax, permissive parse
+
+**Validation diagnostic**:
+A report that well-formed Compose source is not allowed where it appears or with the
+modifiers it carries, found from the source's structure alone. Analysis continues under
+the obvious reading.
+_Avoid_: Lint, syntax error
+
+**Semantic diagnostic**:
+A report of a mistake that only names or types reveal, such as an unresolved name or a
+type mismatch.
+_Avoid_: Type error, for the whole class

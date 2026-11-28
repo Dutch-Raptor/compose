@@ -2,8 +2,9 @@
 
 This plan makes the syntax tree and the analysis built on it incremental: an edit
 reparses only the affected region, keeps the identity of everything it did not touch,
-and rechecks only the items whose inputs changed. It also moves context-dependent
-syntax checks out of the parser so the parser can accept every well-formed shape.
+and rechecks only the items whose inputs changed. It also moves checks of forbidden
+forms that have one obvious reading out of the parser, so analysis keeps reading them
+(ADR 0037).
 Each milestone must compile independently and end with correctness, documentation,
 and legibility passes. Behavior-preserving refactors land in separate commits from
 behavioral changes.
@@ -15,8 +16,9 @@ behavioral changes.
 - A syntax subtree is a function of its own text and the entry mode it was parsed
   under. Facts that depend on ancestors are computed outside the tree.
 - Broken input (a required piece is missing or skipped) becomes an error node and
-  an `Unknown` downstream. Well-formed input that is invalid in context parses to
-  its ordinary node kind and is reported by validation without tainting analysis.
+  an `Unknown` downstream. A liberal shape, a forbidden form with one obvious
+  reading, parses to its ordinary node kind and is reported by validation without
+  tainting analysis.
 - Identity, location, and order are separate. A `NodeId` identifies a node, the
   tree supplies location, and source order comes from the tree, never from
   comparing ids.
@@ -52,6 +54,16 @@ behavioral changes.
   body when it contained any error node.
 - `BTreeMap<ExprId, _>` iteration currently follows source order only because
   `ExprIdTable` allocates in preorder.
+- One collection already joins every diagnostic: `register_frontend_diagnostics`
+  records parser, linking, and resolver errors in the same `FileCheckResult` as type
+  diagnostics, the CLI and the LSP read only that result, and `is_valid()` is the
+  absence of errors in it.
+- The formatter declines only on syntax errors, and it refuses any output whose
+  tokens differ from the input's, so it formats every tree without syntax errors as
+  written.
+- `tree-sitter-compose` is a tolerant editor grammar whose items include loose
+  tokens, so it already accepts `pub` and `let` anywhere and `self` in any parameter
+  list. Nothing compares it with `compose-syntax`.
 
 ## Milestone 0: parser termination guarantee (done)
 
@@ -241,23 +253,72 @@ cascades.
 
 ## Milestone 5: liberal shapes and validation
 
-- One diagnostic collection per snapshot joins tree errors, validation
-  diagnostics, and semantic diagnostics. `is_valid()` is the absence of errors, and
-  the CLI and LSP both read from it.
-- A validation walk over the tree, with parent context, reports well-formed but
-  invalid shapes. It never mutates the tree, and its diagnostics do not taint
-  analysis. Rules needing scope or semantics live in resolve or types instead.
-- Shapes to accept, in order: `pub` on a block-local item (the language rules make
-  it an error; a search found no existing diagnostic for it, so confirm where it
-  is enforced today), a receiver on a free function, then the placement of
-  assignment, `break`, `continue`, and `return`. Statements at module level wait
-  until resolve and types define a reading for them.
-- The formatter keeps declining files with tree errors only, so liberally parsed
-  code still formats. Decide whether `tree-sitter-compose` widens too.
+ADR 0037 records the approach: a forbidden form with one obvious reading parses to its
+ordinary node and is rejected by validation, so analysis keeps reading it.
 
-Gate: for each shape, it parses to the ordinary node kind, produces exactly one
-validation diagnostic, adds no error to the tree, is analysed under its
-obvious reading, and formats.
+A shape joins the list only when it passes three tests, and the list cites how:
+
+1. It has one obvious reading, which analysis uses unchanged.
+2. Widening the grammar to accept it changes the parse of no input that parses today.
+3. Rejecting it in the parser costs something measurable: cascading diagnostics in
+   the recovery corpus, or lost structure.
+
+Validation:
+
+- `compose-syntax` gains `validate(root) -> Vec<ValidationDiagnostic>`, a walk over the
+  tree with parent context that never mutates it. `ValidationDiagnostic` is a typed
+  enum, separate from `SyntaxError`, whose variants record the spans a rule needs.
+- `compose-library` renders each variant to a `SourceDiagnostic`, next to the
+  `SyntaxError` conversion. Wording, labels, and fixes live there.
+- `register_frontend_diagnostics` records them as errors and never as causes, so
+  `is_valid()` is false while analysis continues under the obvious reading. Rules
+  that need scope or types stay in resolve or types.
+
+Shapes, in order:
+
+1. `pub` on a block-local item, `PublicBlockItem`: "block-local items cannot be
+   public", with a fix that removes `pub`. An item is block-local when it sits in a
+   statement list: a function body, a block, or the top of a body snippet. Methods,
+   interface members, and class fields are not block-local. Today such an item
+   parses and nothing reports it; no stage enforces the rule.
+2. `pub let` anywhere, `PublicLet`: "`let` bindings cannot be public; only module
+   items can", with the same fix. Today `item()` reports "expected a module item",
+   and the binding's value is lost to analysis. `code()` and `item()` widen so `pub
+   let` reaches `let_binding`, which already accepts `pub`.
+3. A named argument written with `=`, `NamedArgumentEquals`: `f(a = 1)` with a bare
+   identifier before `=` parses as the `Named` argument `a: 1`, with a fix that
+   replaces `=` by `:`, and the call is checked as `f(a: 1)`. Today it is an
+   assignment in an expression context, and the broken argument list suppresses the
+   call's arity check. `f(x.y = 1)` and `f((a = 1))` stay syntax errors.
+
+Outside the list:
+
+- `self` outside a method stays a syntax error, in free functions, nested functions,
+  and lambdas alike, but reports "only methods can take `self`" at the `self` token
+  instead of "type annotations are required here".
+- `break`, `continue`, and `return` already parse anywhere a statement can, and the
+  checker reports their placement from its flow context, which also types their
+  result. They stay there.
+- Assignment in any other expression position stays a syntax error: its reading is
+  not obvious.
+- `let` at module level stays "expected a module item" until the language has
+  module-level values such as `static` or `const`; its reading belongs to that
+  design.
+
+Measurement: the recovery corpus gains `SHAPE_PROBES`, one per shape, which are
+checked whether or not they have syntax errors. The baseline lists every diagnostic of
+each shape probe, tagged as syntax, validation, or semantic. Validation diagnostics are
+counted apart from follow-on diagnostics in the corpus totals. Syntax tests pin each
+shape's tree and the variant `validate` returns.
+
+Steps, each its own commit: validation with `PublicBlockItem`, which needs no parser
+change; `pub let`; named arguments with `=`; the `self` message; recording results.
+
+Gate: for each shape, it parses to the ordinary node kind with no syntax error,
+`validate` returns exactly its variant, its probe reports that one validation
+diagnostic and only the semantic diagnostics its neighbours earn, it is analysed
+under its obvious reading, and it formats. Follow-on and cascade totals in the
+recovery corpus do not rise.
 
 ## Milestone 6: stable node identity
 
@@ -358,6 +419,19 @@ diagnostics that changed. Add id retirement and cache eviction. Add a reverse
 dependents index only if measurement shows it is needed. Compare latency with the
 Milestone 1 baseline.
 
+## Parser recovery follow-ups
+
+Broken input that no milestone yet reads well. These are recovery work, not liberal
+shapes, because the input is not well-formed:
+
+- `foo({ let a = 1 + ), 2);`, where `)` is a typo for `}`, needs delimiter matching
+  from a token-tree lexer (Milestone 3).
+- An unterminated string runs to the end of the file; the lexer should end it at the
+  line break and hand the parser a string token that carries the error (Milestone 3).
+- A broken module item whose remains are read as statements, and a parameter
+  missing its `:`, as in `fn f(a Int)`, are among the cascades left after
+  Milestone 4.
+
 ## Dependencies between milestones
 
 Milestones 0 through 5 run in order. Milestone 6 needs Milestone 2. Milestone 7
@@ -369,8 +443,8 @@ is last.
 
 - Which nodes are reparse boundaries beyond function bodies and blocks, and whether
   balanced groups from a token-tree lexer become the boundary later.
-- The list of liberal shapes, and the reading of statements at module level.
-- Whether the shared diagnostic type lives in `compose-syntax` or a new crate.
+- Whether a shared diagnostic type lives in `compose-syntax` or a new crate.
+  Milestone 5 does not need one: validation renders into `SourceDiagnostic`.
 - Granularity of `ImplIndex` and `ExtensionActivation`: package-wide hash first, a
   (type, name) index only if measurements justify it.
 - Whether to build the read-recording layer in-house or adopt an existing
@@ -385,4 +459,5 @@ is last.
 - Package-wide implementation hashing invalidates many bodies on any implementation
   change until it is narrowed.
 - Parser changes from Milestones 3 and 6 overlap; keep them in separate commits.
-- `tree-sitter-compose` and the formatter must follow any liberal shape.
+- A liberal shape without a validation rule is accepted silently, as `pub` on a
+  block-local item is today. Each shape lands in one commit with its rule and probe.
