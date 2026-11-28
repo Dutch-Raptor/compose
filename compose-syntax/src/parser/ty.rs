@@ -35,7 +35,7 @@ pub fn parse_type(p: &mut Parser) {
             p.expect(SyntaxKind::Ident);
             // A token no rule around the type can use is part of the broken type.
             if !p.at_set(TYPE_FOLLOW) && !p.at_recovery() {
-                p.eat();
+                p.skip();
             }
             p.wrap(m, SyntaxKind::MissingType);
         }
@@ -44,12 +44,12 @@ pub fn parse_type(p: &mut Parser) {
 
 fn parse_type_with_parens(p: &mut Parser<'_>) {
     let m = p.marker();
-    p.assert(SyntaxKind::LeftParen);
-    if !p.at(SyntaxKind::RightParen) {
+    let group = p.open(SyntaxKind::LeftParen);
+    if !p.end() {
         p.insert_error_before("only the unit type () is supported in parentheses");
         p.recover_until(TERMINATOR);
     }
-    p.expect_closing_delimiter(m, SyntaxKind::RightParen);
+    p.close(group);
     p.wrap(m, SyntaxKind::UnitType);
 }
 
@@ -58,7 +58,7 @@ fn parse_fn_type(p: &mut Parser) {
     p.expect(SyntaxKind::FnKW);
 
     let parameters = p.marker();
-    p.expect(SyntaxKind::LeftParen);
+    let group = p.expect_open(SyntaxKind::LeftParen);
     let mut parameter_types = Repeat::separated(
         syntax_set!(RightParen),
         "a parameter type",
@@ -80,7 +80,9 @@ fn parse_fn_type(p: &mut Parser) {
         parse_type(p);
         p.wrap(parameter, SyntaxKind::FunctionTypeParameter);
     }
-    p.expect_closing_delimiter(parameters, SyntaxKind::RightParen);
+    if let Some(group) = group {
+        p.close(group);
+    }
     p.wrap(parameters, SyntaxKind::FunctionTypeParameters);
     if p.expect(SyntaxKind::ThinArrow) {
         parse_type(p);
@@ -152,7 +154,7 @@ pub fn parse_type_args(p: &mut Parser) {
             parse_type(p);
         }
     }
-    p.expect_closing_delimiter(m, SyntaxKind::Gt);
+    p.expect_closing_angle(m);
 
     p.wrap(m, SyntaxKind::TypeArgs);
 }
@@ -194,7 +196,7 @@ pub fn parse_type_params(p: &mut Parser, bounds: Bounds) {
     while let Some(p) = &mut params.next(p) {
         type_param(p, bounds);
     }
-    p.expect_closing_delimiter(m, SyntaxKind::Gt);
+    p.expect_closing_angle(m);
 
     p.wrap(m, SyntaxKind::TypeParams);
 }
@@ -204,7 +206,7 @@ fn type_param(p: &mut Parser<'_>, bounds: Bounds) {
     // `expect` never consumes on failure, so skip the offending token; otherwise the caller's
     // loop would see the same token forever and emit an error per iteration.
     if !p.expect(SyntaxKind::Ident) && !p.current().is_terminator() {
-        p.eat();
+        p.skip();
     }
 
     if !p.at(SyntaxKind::Colon) && bounds.is_required() {

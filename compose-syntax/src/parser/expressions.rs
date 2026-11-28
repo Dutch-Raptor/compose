@@ -7,11 +7,11 @@ use crate::parser::control_flow::{conditional, for_loop, while_loop};
 use crate::parser::funcs::lambda;
 use crate::parser::pattern::{match_expr, pattern};
 use crate::parser::{ExprContext, funcs, statements};
-use crate::parser::{Marker, Parser, Repeat, Separator};
+use crate::parser::{Parser, Repeat, Separator};
 use crate::precedence::{Precedence, PrecedenceTrait};
 use crate::scanner::Delimiter;
 use crate::set::{SyntaxSet, UNARY_OP, syntax_set};
-use crate::{Label, ast, set};
+use crate::{Label, Span, ast, set};
 use compose_error_codes::{
     E0001_UNCLOSED_DELIMITER, E0002_INVALID_ASSIGNMENT, E0008_EXPECTED_EXPRESSION,
 };
@@ -115,15 +115,16 @@ pub fn code_expr_prec(p: &mut Parser, ctx: ExprContext, min_prec: Precedence) {
         }
 
         // Handle index access `a[2]`
-        if p.eat_if(SyntaxKind::LeftBracket) {
+        if p.at(SyntaxKind::LeftBracket) {
             if Precedence::Index < min_prec {
                 break;
             }
+            let group = p.open(SyntaxKind::LeftBracket);
             {
                 let p = &mut p.in_group(SyntaxKind::RightBracket);
                 code_expression(p);
-                p.expect(SyntaxKind::RightBracket);
             }
+            p.close(group);
             p.wrap(m, SyntaxKind::IndexAccess);
             continue;
         }
@@ -243,8 +244,8 @@ fn primary_expr(p: &mut Parser, ctx: ExprContext) {
         SyntaxKind::WhileKW => while_loop(p),
         SyntaxKind::ForKW => for_loop(p),
         SyntaxKind::LeftParen if p.peek_at(SyntaxKind::RightParen) => {
-            p.assert(SyntaxKind::LeftParen);
-            p.assert(SyntaxKind::RightParen);
+            let group = p.open(SyntaxKind::LeftParen);
+            p.close(group);
             p.wrap(m, SyntaxKind::Unit)
         }
         SyntaxKind::LeftParen => parenthesized(p),
@@ -357,9 +358,7 @@ fn import(p: &mut Parser) {
         p.insert_error_here("expected an identifier after `as`");
     }
 
-    if p.at(SyntaxKind::LeftBrace) {
-        let items_marker = p.marker();
-        p.assert(SyntaxKind::LeftBrace);
+    if let Some(group) = p.open_if(SyntaxKind::LeftBrace) {
         let mut items = Repeat::separated(
             syntax_set!(RightBrace),
             "an import item",
@@ -369,7 +368,7 @@ fn import(p: &mut Parser) {
             import_item(p);
         }
 
-        p.expect_closing_delimiter(items_marker, SyntaxKind::RightBrace);
+        p.close(group);
     }
 
     p.wrap(m, SyntaxKind::ModuleImport);
@@ -390,7 +389,7 @@ fn import_item(p: &mut Parser) {
 fn array(p: &mut Parser) {
     let m = p.marker();
 
-    p.assert(SyntaxKind::LeftBracket);
+    let group = p.open(SyntaxKind::LeftBracket);
 
     let mut elements = Repeat::separated(
         syntax_set!(RightBracket),
@@ -404,7 +403,7 @@ fn array(p: &mut Parser) {
         }
     }
 
-    p.expect_closing_delimiter(m, SyntaxKind::RightBracket);
+    p.close(group);
 
     p.wrap(m, SyntaxKind::Array)
 }
@@ -412,17 +411,13 @@ fn array(p: &mut Parser) {
 pub fn block(p: &mut Parser) {
     trace_fn!("parse_block");
     let m = p.marker();
-    if !p.expect(SyntaxKind::LeftBrace) {
+    let Some(group) = p.expect_open(SyntaxKind::LeftBrace) else {
         p.wrap(m, SyntaxKind::CodeBlock);
         return;
-    }
+    };
 
     statements::code(p, syntax_set!(End, RightBrace, RightParen, RightBracket));
-
-    // A wrong closer belongs to this block unless a rule around it is waiting for it.
-    if !p.expect_closing_delimiter(m, SyntaxKind::RightBrace) && !p.at_recovery() {
-        p.eat();
-    }
+    p.close(group);
 
     p.wrap(m, SyntaxKind::CodeBlock)
 }
@@ -438,23 +433,19 @@ fn err_expected_expression(p: &mut Parser, recover_set: Option<SyntaxSet>) {
 fn parenthesized(p: &mut Parser) {
     trace_fn!("parse_parenthesized");
     let m = p.marker();
-    p.assert(SyntaxKind::LeftParen);
-    let p = &mut p.in_group(SyntaxKind::RightParen);
-    // A token that starts no expression is reported by the expression rule.
-    code_expr_prec(p, ExprContext::Expr, Precedence::Lowest);
-
-    if !p.expect_closing_delimiter(m, SyntaxKind::RightParen) {
-        // Skip to the closer or to a token a rule around the group can use.
-        let recover = p.recovery().add(SyntaxKind::LineBreak);
-        p.recover_until(recover);
-        p.eat_if(SyntaxKind::RightParen);
+    let group = p.open(SyntaxKind::LeftParen);
+    {
+        let p = &mut p.in_group(SyntaxKind::RightParen);
+        // A token that starts no expression is reported by the expression rule.
+        code_expr_prec(p, ExprContext::Expr, Precedence::Lowest);
     }
+    p.close(group);
     p.wrap(m, SyntaxKind::Parenthesized);
 }
 
 pub(in crate::parser) fn err_unclosed_delim(
     p: &mut Parser,
-    open_marker: Marker,
+    open_span: Span,
     expected_closing: SyntaxKind,
 ) {
     let closing_delim_label = if p.current().is_closing_delimiter() {
@@ -473,7 +464,6 @@ pub(in crate::parser) fn err_unclosed_delim(
     };
 
     let closing_span = p.current_span();
-    let open_span = p[open_marker].span();
 
     let err = p
         .insert_error_at(open_span, "unclosed delimiter")

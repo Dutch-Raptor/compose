@@ -1,34 +1,30 @@
 # Recovery corpus baseline, compared by compose-types/tests/recovery_corpus.rs.
 # Regenerate with UPDATE_RECOVERY_BASELINE=1 and review the diff.
 broken 1073
-follow-on 3135
-validation 5
-cascades 272
-  70 unresolved symbol _ (first in assert.cmps#delete@8)
-  30 cannot infer type (first in playground/generics.cmps#truncate@150)
-  18 cannot infer 2 types at this definition (first in scratch.cmps#delete@54)
+follow-on 2375
+validation 0
+cascades 203
+  55 unresolved symbol _ (first in assert.cmps#delete@8)
+  22 cannot infer type (first in playground/generics.cmps#truncate@150)
   17 method does not match its interface signature (first in general_interfaces.cmps#delete@84)
+  14 cannot infer 2 types at this definition (first in playground/generics.cmps#delete@160)
   13 unsupported type, type arguments, or captured generic parameter (first in assert.cmps#truncate@20)
-  12 method is not declared by this interface (first in general_interfaces.cmps#delete-line@4)
-  11 unknown field _ (first in general_interfaces.cmps#delete@28)
-  9 implementation method requires a body (first in general_interfaces.cmps#delete-line@4)
   8 only simple local bindings are supported (first in main.cmps#delete@36)
-  7 Self is only available in an impl (first in general_interfaces.cmps#delete@42)
-  7 expected an expression (first in type_inference/valid/08_lambda_inference.cmps#delete@28)
-  7 missing interface method _ (first in general_interfaces.cmps#delete@84)
-  7 unsupported associated member (first in playground/tour.cmps#delete@78)
+  8 unsupported associated member (first in playground/tour.cmps#delete@78)
+  7 implementation method requires a body (first in output_callables.cmps#delete@14)
+  6 missing interface method _ (first in general_interfaces.cmps#truncate@84)
+  5 Self is only available in an impl (first in general_interfaces.cmps#delete-line@6)
   5 expected Int, found T (first in probe/wrong-operand)
-  4 bound must name an interface (first in assert.cmps#delete@18)
-  4 cannot infer 3 types at this definition (first in scratch.cmps#truncate@102)
-  4 duplicate field _ (first in type_inference/valid/08_lambda_inference.cmps#delete@28)
   4 extension method requires a body (first in type_inference/valid/10_interface_inference.cmps#delete@78)
-  4 unknown or ambiguous method _ (first in general_interfaces.cmps#delete-line@4)
-  3 unknown field (first in general_interfaces.cmps#delete-line@10)
+  4 unknown field _ (first in general_interfaces.cmps#delete@28)
+  3 cannot infer 3 types at this definition (first in scratch.cmps#truncate@102)
+  3 method is not declared by this interface (first in output_callables.cmps#delete@14)
   2 T does not implement PartialEq<Unknown> (first in assert.cmps#delete@12)
-  2 expected (), found T (first in general_interfaces.cmps#delete@238)
-  2 expected String, found Vec<T> (first in type_inference/valid/10_interface_inference.cmps#delete@66)
+  2 bound must name an interface (first in assert.cmps#delete@18)
   2 expected a type, but found local variable _ (first in type_inference/valid/06_nested_functions.cmps#delete@18)
   2 only positional value parameters are supported (first in type_inference/valid/10_interface_inference.cmps#delete@24)
+  2 unknown field (first in playground/interfaces.cmps#truncate@252)
+  2 unknown or ambiguous method _ (first in playground/interfaces.cmps#delete@12)
   2 unsupported value or capture of an enclosing local (first in scratch.cmps#delete@126)
   1 T does not implement Display (first in playground/interfaces.cmps#delete@180)
   1 T does not implement Into<Unknown> (first in general_interfaces.cmps#delete@224)
@@ -38,7 +34,6 @@ cascades 272
   1 duplicate parameter _ (first in type_inference/valid/04_function_values.cmps#delete@4)
   1 expected 1 arguments, found 2 (first in playground/functions.cmps#delete@153)
   1 expected 2 arguments, found 1 (first in playground/functions.cmps#delete@153)
-  1 expected FromStr, found T (first in type_inference/valid/10_interface_inference.cmps#delete-line@2)
   1 expected Vec<Bool>, found fn() -> Vec<Unknown> (first in type_inference/valid/03_generic_functions.cmps#truncate@30)
   1 expected root::Fahrenheit, found root::Celsius (first in playground/generics.cmps#truncate@200)
   1 expected root::Rect, found fn(Int) -> root::Rect (first in playground/tour.cmps#truncate@78)

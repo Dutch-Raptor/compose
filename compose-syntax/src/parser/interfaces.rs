@@ -23,8 +23,7 @@ pub fn interface_decl(p: &mut Parser) {
 
     crate::parser::ty::where_bounds(p);
 
-    let body = p.marker();
-    p.expect(SyntaxKind::LeftBrace);
+    let body = p.expect_open(SyntaxKind::LeftBrace);
     let mut members = Repeat::new(TERMINATOR, "an interface member");
     while let Some(p) = &mut members.next(p) {
         if p.at(SyntaxKind::TypeKW) {
@@ -42,7 +41,9 @@ pub fn interface_decl(p: &mut Parser) {
 
         p.unexpected("expected an interface method or associated type", None);
     }
-    p.expect_closing_delimiter(body, SyntaxKind::RightBrace);
+    if let Some(body) = body {
+        p.close(body);
+    }
     p.wrap(start, SyntaxKind::InterfaceDecl);
 }
 

@@ -75,44 +75,24 @@ const PROBES: &[(&str, &str)] = &[
 const MODULE_PROBES: &[(&str, &str)] = &[
     (
         "inner-brace-missing",
-        "fn f() {
-    if (x) {
-        a()
-        b()
-}
-fn g() {}
-",
+        "fn f() {\n    if (x) {\n        a();\n        b();\n}\nfn g() {}\n",
     ),
-    ("condition-without-paren", "fn f() { if x } fn g() { 1 }
-"),
+    ("condition-without-paren", "fn f() { if x } fn g() { 1 }\n"),
     (
         "block-closed-by-paren-in-item",
-        "fn f() {
-    foo({ let a = 1 + ), 2);
-}
-fn g() {}
-",
+        "fn f() {\n    foo({ let a = 1 + ), 2);\n}\nfn g() {}\n",
     ),
     (
         "bracket-for-brace",
-        "fn f() {
-    if (a) { b ]
-}
-fn g() {}
-",
+        "fn f() {\n    if (a) { b ]\n}\nfn g() {}\n",
     ),
-    ("paren-for-pipe", "fn f() {
-    { |a, b) c }
-}
-fn g() {}
-"),
+    (
+        "paren-for-pipe",
+        "fn f() {\n    { |a, b) c }\n}\nfn g() {}\n",
+    ),
     (
         "function-brace-missing",
-        "fn f() {
-    a()
-
-fn g() {}
-",
+        "fn f() {\n    a();\n\nfn g() {}\n",
     ),
 ];
 

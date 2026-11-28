@@ -29,10 +29,9 @@ pub fn impl_block(p: &mut Parser) {
     }
     where_bounds(p);
 
-    let body = p.marker();
-    if !p.expect(SyntaxKind::LeftBrace) {
+    let Some(body) = p.expect_open(SyntaxKind::LeftBrace) else {
         return;
-    }
+    };
     let expected = if is_interface_impl {
         "expected a function or associated type"
     } else {
@@ -57,7 +56,7 @@ pub fn impl_block(p: &mut Parser) {
 
         p.unexpected(expected, None);
     }
-    p.expect_closing_delimiter(body, SyntaxKind::RightBrace);
+    p.close(body);
 
     p.wrap(implementation, SyntaxKind::ImplBlock);
 }
@@ -74,10 +73,9 @@ fn associated_type(p: &mut Parser<'_>) {
 
 /// Parses a braced list of methods, reporting any other member with `expected`.
 pub(super) fn method_block(p: &mut Parser, implementation: ImplementedFn, expected: &'static str) {
-    let body = p.marker();
-    if !p.expect(SyntaxKind::LeftBrace) {
+    let Some(body) = p.expect_open(SyntaxKind::LeftBrace) else {
         return;
-    }
+    };
     let mut methods = Repeat::new(TERMINATOR, "a method");
     while let Some(p) = &mut methods.next(p) {
         if p.at(SyntaxKind::FnKW) || p.at(SyntaxKind::PubKW) || p.at(SyntaxKind::ConcreteKW) {
@@ -86,7 +84,7 @@ pub(super) fn method_block(p: &mut Parser, implementation: ImplementedFn, expect
         }
         p.unexpected(expected, None);
     }
-    p.expect_closing_delimiter(body, SyntaxKind::RightBrace);
+    p.close(body);
 }
 
 #[cfg(test)]

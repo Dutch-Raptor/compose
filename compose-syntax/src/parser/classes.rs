@@ -17,11 +17,10 @@ pub fn class_decl(p: &mut Parser) {
         parse_type_params(p, Bounds::Optional);
     }
 
-    let body = p.marker();
-    if !p.expect(SyntaxKind::LeftBrace) {
+    let Some(body) = p.expect_open(SyntaxKind::LeftBrace) else {
         p.wrap(class, SyntaxKind::ClassDecl);
         return;
-    }
+    };
 
     let mut fields = Repeat::separated(
         syntax_set!(RightBrace),
@@ -33,7 +32,7 @@ pub fn class_decl(p: &mut Parser) {
         class_field(p);
     }
 
-    p.expect_closing_delimiter(body, SyntaxKind::RightBrace);
+    p.close(body);
     p.wrap(class, SyntaxKind::ClassDecl);
 }
 
@@ -49,8 +48,7 @@ fn class_field(p: &mut Parser) {
 
 /// Parses the field body following a class-literal type expression.
 pub fn class_literal(p: &mut Parser) {
-    let body = p.marker();
-    p.assert(SyntaxKind::LeftBrace);
+    let body = p.open(SyntaxKind::LeftBrace);
 
     let mut fields = Repeat::separated(
         syntax_set!(RightBrace),
@@ -71,7 +69,7 @@ pub fn class_literal(p: &mut Parser) {
         p.wrap(field, SyntaxKind::ClassLiteralField);
     }
 
-    p.expect_closing_delimiter(body, SyntaxKind::RightBrace);
+    p.close(body);
 }
 
 #[cfg(test)]

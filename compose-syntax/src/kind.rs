@@ -463,21 +463,6 @@ impl SyntaxKind {
         )
     }
 
-    /// Returns whether an absent expected token changes delimiter balancing.
-    pub(crate) fn is_grouping(&self) -> bool {
-        matches!(
-            self,
-            Self::LeftParen
-                | Self::LeftBrace
-                | Self::LeftBracket
-                | Self::RightBrace
-                | Self::RightParen
-                | Self::RightBracket
-                | Self::Pipe
-                | Self::Gt
-                | Self::Lt
-        )
-    }
     /// Returns whether this lexer token is reserved and cannot be an identifier.
     pub(crate) fn is_keyword(&self) -> bool {
         matches!(

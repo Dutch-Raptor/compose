@@ -20,8 +20,7 @@ pub fn match_expr(p: &mut Parser) {
     let m = p.marker();
     p.assert(SyntaxKind::MatchKW);
 
-    let wrapped = p.eat_if(SyntaxKind::LeftParen);
-    if !wrapped {
+    let Some(subject) = p.open_if(SyntaxKind::LeftParen) else {
         p.insert_error_here("condition expressions require parentheses")
             .with_label_message("Expected an opening `(` before the condition");
 
@@ -29,13 +28,12 @@ pub fn match_expr(p: &mut Parser) {
 
         // Preserve the arm block instead of consuming it as part of the subject.
         return;
-    }
+    };
 
     code_expression(p);
-    p.expect_closing_delimiter(m, SyntaxKind::RightParen);
+    p.close(subject);
 
-    let open_marker = p.marker();
-    p.expect(SyntaxKind::LeftBrace);
+    let arms_group = p.expect_open(SyntaxKind::LeftBrace);
 
     let mut arms = Repeat::separated(
         syntax_set!(RightBrace),
@@ -68,9 +66,9 @@ pub fn match_expr(p: &mut Parser) {
             p.insert_error_here("expected `=>` in match arm")
                 .with_label_message("expected `=>` here");
 
-            if !p.at_set(set::EXPR) {
+            if !p.at_set(set::EXPR) && !p.end() {
                 // No expression can own this token, so consume it to guarantee progress.
-                p.eat();
+                p.skip();
             }
             continue;
         }
@@ -80,7 +78,9 @@ pub fn match_expr(p: &mut Parser) {
         p.wrap(arm_m, SyntaxKind::MatchArm);
     }
 
-    p.expect_closing_delimiter(open_marker, SyntaxKind::RightBrace);
+    if let Some(arms_group) = arms_group {
+        p.close(arms_group);
+    }
 
     p.wrap(m, SyntaxKind::MatchExpression)
 }
@@ -134,8 +134,8 @@ pub(crate) fn pattern<'s>(
         SyntaxKind::Int | SyntaxKind::Float | SyntaxKind::Str | SyntaxKind::Bool => p.eat(),
         SyntaxKind::LeftParen if p.peek_at(SyntaxKind::RightParen) => {
             let m = p.marker();
-            p.assert(SyntaxKind::LeftParen);
-            p.assert(SyntaxKind::RightParen);
+            let group = p.open(SyntaxKind::LeftParen);
+            p.close(group);
             p.wrap(m, SyntaxKind::Unit);
         }
 
@@ -151,7 +151,7 @@ pub(crate) fn pattern<'s>(
 fn destructure_map<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
     trace_fn!("parse_destructure_map");
     let m = p.marker();
-    p.assert(SyntaxKind::LeftBrace);
+    let group = p.open(SyntaxKind::LeftBrace);
 
     let mut sink = false;
     let mut items = Repeat::separated(
@@ -166,7 +166,7 @@ fn destructure_map<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
         }
     }
 
-    p.expect_closing_delimiter(m, SyntaxKind::RightBrace);
+    p.close(group);
 
     p.wrap(m, SyntaxKind::Destructuring);
 }
@@ -176,7 +176,7 @@ fn destructure_array<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
     trace_fn!("parse_destructure_array");
 
     let m = p.marker();
-    p.assert(SyntaxKind::LeftBracket);
+    let group = p.open(SyntaxKind::LeftBracket);
 
     let mut sink = false;
     let mut items = Repeat::separated(
@@ -191,7 +191,7 @@ fn destructure_array<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
         }
     }
 
-    p.expect_closing_delimiter(m, SyntaxKind::RightBracket);
+    p.close(group);
 
     p.wrap(m, SyntaxKind::Destructuring);
 }
@@ -248,7 +248,7 @@ fn pattern_leaf<'s>(
     } else if p.at(SyntaxKind::LeftParen) {
         // Parenthesized patterns do not exist; consume the group so the rule around the
         // pattern continues after it.
-        p.unexpected_group("expected a pattern");
+        p.unexpected("expected a pattern", None);
         return;
     } else if !p.at_set(set::PATTERN_LEAF) {
         p.insert_error_here("expected a pattern");

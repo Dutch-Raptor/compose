@@ -69,11 +69,11 @@ fn module_decl(p: &mut Parser) {
     p.expect(SyntaxKind::Ident);
     if p.at(SyntaxKind::LeftBrace) {
         let open = p.marker();
-        p.assert(SyntaxKind::LeftBrace);
+        let group = p.open(SyntaxKind::LeftBrace);
 
         module_contents(p, syntax_set!(RightBrace));
 
-        p.expect_closing_delimiter(open, SyntaxKind::RightBrace);
+        p.close(group);
         p.wrap(open, SyntaxKind::ModuleContents);
     } else {
         p.expect(SyntaxKind::Semicolon);
@@ -166,7 +166,7 @@ fn import_group_end(p: &Parser<'_>) -> bool {
 /// Parses a grouped import at the supplied tree depth, including its braces.
 fn use_tree_group(p: &mut Parser<'_>, depth: usize) {
     let m = p.marker();
-    p.assert(SyntaxKind::LeftBrace);
+    let group = p.open(SyntaxKind::LeftBrace);
 
     let mut trees = Repeat::separated(
         IMPORT_GROUP_END,
@@ -178,7 +178,7 @@ fn use_tree_group(p: &mut Parser<'_>, depth: usize) {
         use_tree(p, depth);
     }
 
-    p.expect_closing_delimiter(m, SyntaxKind::RightBrace);
+    p.close(group);
     p.wrap(m, SyntaxKind::UseTreeGroup);
 }
 

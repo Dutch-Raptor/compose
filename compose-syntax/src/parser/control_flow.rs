@@ -67,9 +67,9 @@ pub fn for_loop(p: &mut Parser) {
     let m = p.marker();
     p.assert(SyntaxKind::ForKW);
 
-    let wrapped = p.eat_if(SyntaxKind::LeftParen);
+    let wrapped = p.open_if(SyntaxKind::LeftParen);
 
-    if !wrapped {
+    if wrapped.is_none() {
         p.insert_error_here("for loop patterns require parentheses")
             .with_label_message("Expected an opening `(` after the `for` keyword");
     }
@@ -80,8 +80,8 @@ pub fn for_loop(p: &mut Parser) {
 
     code_expression(p);
 
-    if wrapped {
-        p.expect_closing_delimiter(m, SyntaxKind::RightParen);
+    if let Some(group) = wrapped {
+        p.close(group);
     }
 
     parse_control_flow_block(p, ControlFlow::For);
@@ -94,8 +94,7 @@ fn condition(p: &mut Parser) {
     trace_fn!("parse_condition");
     let m = p.marker();
 
-    let wrapped = p.eat_if(SyntaxKind::LeftParen);
-    if !wrapped {
+    let Some(group) = p.open_if(SyntaxKind::LeftParen) else {
         p.insert_error_here("condition expressions require parentheses")
             .with_label_message("Expected an opening `(` before the condition");
 
@@ -106,11 +105,11 @@ fn condition(p: &mut Parser) {
         // the condition node so its error stands for the missing condition.
         p.wrap(m, SyntaxKind::Condition);
         return;
-    }
+    };
 
     code_expression(p);
 
-    p.expect_closing_delimiter(m, SyntaxKind::RightParen);
+    p.close(group);
 
     p.wrap(m, SyntaxKind::Condition);
 }
@@ -128,7 +127,7 @@ enum ControlFlow {
 fn parse_control_flow_block(p: &mut Parser, flow: ControlFlow) -> bool {
     trace_fn!("parse_control_flow_block");
     let open_delim = p.marker();
-    if !p.eat_if(SyntaxKind::LeftBrace) {
+    let Some(group) = p.open_if(SyntaxKind::LeftBrace) else {
         err_missing_braces(p, flow);
 
         if !p.at_set(set::STMT) {
@@ -144,9 +143,9 @@ fn parse_control_flow_block(p: &mut Parser, flow: ControlFlow) -> bool {
         p.eat_if(SyntaxKind::Semicolon);
         p.wrap(open_delim, SyntaxKind::CodeBlock);
         return true;
-    }
+    };
     code(p, syntax_set!(RightBrace));
-    p.expect_closing_delimiter(open_delim, SyntaxKind::RightBrace);
+    p.close(group);
     p.wrap(open_delim, SyntaxKind::CodeBlock);
 
     true

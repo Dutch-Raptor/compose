@@ -69,6 +69,8 @@ impl Delimiter {
 pub struct Scanner<'a> {
     lexer: Lexer<'a>,
     delimiters: Vec<Delimiter>,
+    /// Byte offset at which the scan ends as if at the end of input, if any.
+    limit: Option<usize>,
 }
 
 /// Predicate decision used by [`Scanner::scan_until`].
@@ -81,20 +83,20 @@ pub enum ScanResult {
     BreakScan,
 }
 
-impl ScanResult {
-    /// Converts true to [`Self::Match`] and false to [`Self::Continue`].
-    pub fn from_bool(b: bool) -> Self {
-        if b { Self::Match } else { Self::Continue }
-    }
-}
-
 impl<'a> Scanner<'a> {
     /// Wraps a lexer with an initially empty delimiter stack.
     pub fn new(lexer: Lexer<'a>) -> Self {
         Self {
             lexer,
             delimiters: Vec::new(),
+            limit: None,
         }
+    }
+
+    /// Ends the scan at the token that starts at or after byte offset `limit`.
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
     }
 
     /// Positions the scanner at a UTF-8 byte offset in the lexer's source.
@@ -122,9 +124,23 @@ impl<'a> Scanner<'a> {
     }
 
     /// Peeks whether the next raw lexer token has `syntax_kind`.
+    ///
+    /// A token at or after the limit is the end of input.
     pub fn at(&self, syntax_kind: SyntaxKind) -> bool {
-        let (kind, _) = self.lexer.clone().next();
+        let mut lexer = self.lexer.clone();
+        let start = lexer.cursor();
+        let (kind, _) = lexer.next();
+        let kind = if self.is_past_limit(start) {
+            SyntaxKind::End
+        } else {
+            kind
+        };
         kind == syntax_kind
+    }
+
+    /// Reports whether a token starting at byte offset `start` lies at or after the limit.
+    fn is_past_limit(&self, start: usize) -> bool {
+        self.limit.is_some_and(|limit| start >= limit)
     }
 
     /// Reports whether `expected_kind` occurs at the current delimiter depth.
@@ -160,18 +176,6 @@ impl<'a> Scanner<'a> {
         })
     }
 
-    /// Scans through the current group and returns its corresponding closer.
-    ///
-    /// # Panics
-    ///
-    /// Debug builds panic when no opening delimiter has been entered.
-    pub fn matching_closing_delim(&mut self) -> Result<Option<SyntaxNode>, EcoString> {
-        let current_level = self.delimiters.len();
-        debug_assert!(current_level > 0, "open a delimiter before calling this");
-        let exit_level = current_level - 1;
-        self.scan_until(|delim_stack, _| ScanResult::from_bool(delim_stack.len() == exit_level))
-    }
-
     /// Scans non-trivia tokens until `predicate` matches or requests a stop.
     ///
     /// The predicate observes the delimiter stack after processing each token.
@@ -190,15 +194,17 @@ impl<'a> Scanner<'a> {
     }
 
     /// Returns the next non-trivia token while validating delimiter balance.
+    ///
+    /// Returns `None` at the end of input or at the limit.
     pub fn next(&mut self) -> Result<Option<SyntaxNode>, EcoString> {
-        let (mut kind, mut node) = self.lexer.next();
         loop {
+            let start = self.lexer.cursor();
+            let (kind, node) = self.lexer.next();
             if kind.is_trivia() {
-                (kind, node) = self.lexer.next();
                 continue;
             }
 
-            if kind == SyntaxKind::End {
+            if kind == SyntaxKind::End || self.is_past_limit(start) {
                 return Ok(None);
             }
 
@@ -280,13 +286,19 @@ mod tests {
     }
 
     #[test]
-    fn closing_delim() {
-        let mut s = from_str("a, b, c, { () } d, e, (abc = fed) => ) ... a b c d e f g h");
-        s.enter(Delimiter::LeftParen);
-        let closing_delim = s.matching_closing_delim().unwrap().unwrap();
-        assert_eq!(closing_delim.kind(), SyntaxKind::RightParen);
-        // check it is the right `)`
-        assert_eq!(s.next().unwrap().unwrap().kind(), SyntaxKind::Ellipsis);
-        assert_eq!(s.next().unwrap().unwrap().kind(), SyntaxKind::Ident);
+    fn a_limit_ends_the_scan_like_the_end_of_input() {
+        let code = "a => b} c => d";
+        let limit = code.find('}').expect("the code has a closer");
+        let mut s = from_str(code).with_limit(limit);
+        assert!(
+            !s.clone()
+                .level_contains_kind(SyntaxKind::RightBrace)
+                .unwrap()
+        );
+        for _ in 0..3 {
+            assert!(s.next().unwrap().is_some());
+        }
+        assert!(s.at(SyntaxKind::End));
+        assert!(s.next().unwrap().is_none());
     }
 }

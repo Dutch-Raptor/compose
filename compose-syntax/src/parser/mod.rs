@@ -8,6 +8,7 @@ mod control_flow;
 mod expressions;
 mod extensions;
 mod funcs;
+mod groups;
 mod implementations;
 mod interfaces;
 mod items;
@@ -23,6 +24,7 @@ pub(crate) use repeat::{Repeat, Separator};
 use crate::file::FileId;
 use crate::kind::SyntaxKind;
 use crate::node::{SyntaxErrorSeverity, SyntaxNode};
+use crate::parser::groups::{Closer, GroupEnd, Groups, closer_of};
 use crate::parser::items::module_contents;
 use crate::scanner::Scanner;
 use crate::set::{SyntaxSet, syntax_set};
@@ -140,6 +142,11 @@ impl Index<Marker> for Parser<'_> {
 ///   on demand, deferring costly semantic interpretation until needed.
 /// - **Forward recovery:** Invalid tokens are retained or skipped to explicit
 ///   recovery boundaries without rewinding already-produced syntax.
+/// - **Bounded groups:** A rule enters a `(`, `[`, or `{` group with [`Parser::open`]
+///   and leaves it with [`Parser::close`]. Inside, the token where the group ends reads
+///   as [`SyntaxKind::End`], so no rule or skip inside a group can consume past it.
+///   Where each group ends is decided before parsing, by its delimiters and, only when
+///   they do not balance, by indentation (ADR 0038).
 ///
 /// # Fields
 ///
@@ -197,6 +204,35 @@ pub struct Parser<'s> {
     /// list stops instead of skipping it. [`Repeat`] scopes it per element; see
     /// [`Parser::recovering`].
     recovery: SyntaxSet,
+
+    /// Where every delimiter group of the input ends.
+    groups: Groups,
+
+    /// The groups the parser is inside, innermost last.
+    ///
+    /// The token at the innermost group's end reads as [`SyntaxKind::End`].
+    open_groups: Vec<OpenGroup>,
+}
+
+/// A delimiter group the parser has entered and not yet left.
+#[derive(Debug)]
+struct OpenGroup {
+    /// The opener's span, which an unclosed-delimiter error points at.
+    opener: Span,
+    /// The closer that matches the opener.
+    closer: SyntaxKind,
+    end: GroupEnd,
+}
+
+/// A delimiter group a rule has entered with [`Parser::open`].
+///
+/// The rule closes it with [`Parser::close`], which is the only way to leave the group:
+/// inside it the parser reads the token at the group's end as the end of input.
+#[must_use = "the rule that opens a group closes it with `Parser::close`"]
+#[derive(Debug)]
+pub(crate) struct Group {
+    /// Number of groups open once this one was entered.
+    depth: usize,
 }
 
 // Error related methods
@@ -343,20 +379,27 @@ impl<'s> Parser<'s> {
         self.insert_error_here(eco_format!("expected {expected}, got {kind:?}"));
     }
 
-    /// Emits a custom error message for an unexpected token and optionally recovers.
+    /// Reports the current token as unexpected with `message`, consumes it, and optionally
+    /// recovers.
     ///
-    /// If `recover_set` is provided, the parser will skip tokens until it finds a token
-    /// in the recovery set or reaches EOF. Returns the inserted [SyntaxError].
+    /// An opener is consumed with its whole group. If `recover_set` is provided, the parser
+    /// then skips tokens until it finds a token in the recovery set or reaches the end of
+    /// input. At the end of input nothing is consumed and the error is inserted there.
+    /// Returns the inserted [SyntaxError].
     pub(crate) fn unexpected(
         &mut self,
         message: impl Into<EcoString>,
         recover_set: Option<SyntaxSet>,
     ) -> &mut SyntaxError {
         let message = match message.into() {
-            message if message.is_empty() => eco_format!("unexpected token {:?}", self.token.kind),
+            message if message.is_empty() => eco_format!("unexpected token {:?}", self.current()),
             message => message,
         };
         trace_log!("error_unexpected: {}", message);
+        if self.end() {
+            // Nothing is left to consume; the error marks where a token was expected.
+            return self.insert_error_here(message);
+        }
         self.errors_reported += 1;
 
         // An error already reported at this position stands for this one too; the token is
@@ -368,7 +411,7 @@ impl<'s> Parser<'s> {
                 existing.with_note(message.clone());
             }
             self.merged_error = SyntaxError::new(message, self.token.node.span());
-            self.eat();
+            self.skip();
             if let Some(recover_set) = recover_set {
                 self.recover_until(recover_set);
             }
@@ -379,7 +422,7 @@ impl<'s> Parser<'s> {
 
         let err_marker = self.marker();
 
-        self.eat();
+        self.skip();
 
         if let Some(recover_set) = recover_set {
             self.recover_until(recover_set);
@@ -426,31 +469,14 @@ impl<'s> Parser<'s> {
         self.at_set(set) && (!self.at_set(crate::set::LINE_ANCHORS) || self.had_leading_newline())
     }
 
-    /// Reports the current opening delimiter as unexpected and consumes its whole group.
-    ///
-    /// Without a matching closer only the opener is consumed.
-    pub(crate) fn unexpected_group(&mut self, message: impl Into<EcoString>) {
-        let closer = {
-            let mut scanner = self.scanner();
-            match scanner.next() {
-                Ok(Some(_)) => scanner.matching_closing_delim().ok().flatten(),
-                _ => None,
-            }
-        };
-        self.unexpected(message, None);
-        if let Some(closer) = closer {
-            self.recover_until_node(&closer);
-            self.eat_if(closer.kind());
-        }
-    }
-
     /// Consumes the current token, which no element of a repeating rule can start with.
     ///
     /// The token becomes an `expected …` error unless an error is already reported at
-    /// this position, in which case it is consumed as it is.
+    /// this position, in which case it is consumed as it is. An opener is consumed with
+    /// its whole group.
     pub(crate) fn skip_unexpected(&mut self, expected: &str) {
         if self.last_error_at == Some(self.token.start) {
-            self.eat();
+            self.skip();
         } else {
             let kind = self.current();
             self.unexpected(eco_format!("expected {expected}, got {kind:?}"), None);
@@ -464,7 +490,7 @@ impl<'s> Parser<'s> {
         let at = self.at(kind);
         if at {
             self.eat();
-        } else if kind == SyntaxKind::Ident && self.token.kind.is_keyword() {
+        } else if kind == SyntaxKind::Ident && self.current().is_keyword() {
             self.current_expected(&format!("{kind:?}"));
         } else {
             self.expected(&format!("{kind:?}"));
@@ -479,67 +505,187 @@ impl<'s> Parser<'s> {
             || (recover_set.contains(SyntaxKind::LineBreak) && self.had_leading_newline())
     }
 
-    /// Skips tokens until a token in the `recovery_set` is found or EOF is reached.
+    /// Skips tokens until a token in the `recovery_set` is found or the end of input is
+    /// reached.
     ///
+    /// Groups are skipped whole, so no token inside a group the skip meets stops it.
     /// Used in combination with error reporting for safe continuation.
-    ///
-    /// ### Behaviour
-    ///
-    /// Stops advancing when the current token is in the recovery set or at EOF.
     pub(crate) fn recover_until(&mut self, recovery_set: SyntaxSet) {
         while !self.can_recover_with(recovery_set) && !self.end() {
-            self.eat();
+            self.skip();
         }
     }
 
-    /// skips tokens until the given node, based on its span
-    pub(crate) fn recover_until_node(&mut self, node: &SyntaxNode) {
-        while !self.end() {
-            if self.token.node.span() == node.span() {
-                break;
-            }
-            self.eat();
-        }
-    }
-
-    /// Tries to consume a closing delimiter like `}` or `)` or reports a matching open delimiter as unclosed.
+    /// Consumes the `>` that closes the angle brackets opened at `open_marker`, or reports
+    /// them unclosed.
     ///
-    /// This is used for detecting unbalanced groupings.
-    /// If the current token is a closing delimiter, it is consumed; otherwise, an error is inserted
-    /// pointing to the `open_marker` as the source of the unclosed delimiter.
-    ///
-    /// When the node at `open_marker` is not the opening delimiter, the opener itself was
-    /// missing and has already been reported, so no second error is added. An error already
-    /// reported at the current position gains a note instead.
-    #[track_caller]
-    pub(crate) fn expect_closing_delimiter(
-        &mut self,
-        open_marker: Marker,
-        expected_closing: SyntaxKind,
-    ) -> bool {
-        debug_assert!(expected_closing.is_grouping());
-        if self.eat_if(expected_closing) {
+    /// Angle brackets open no delimiter group, because `<` is also a comparison, so their
+    /// rules find the `>` themselves. When the node at `open_marker` is not `<`, the
+    /// opener itself was missing and has already been reported, so no second error is
+    /// added. An error already reported at the current position gains a note instead.
+    pub(crate) fn expect_closing_angle(&mut self, open_marker: Marker) -> bool {
+        if self.eat_if(SyntaxKind::Gt) {
             return true;
         }
 
-        let opener = self.nodes.get(open_marker.0).map(SyntaxNode::kind);
-        if opener != expected_closing.matching_delimiter() {
+        if self.nodes.get(open_marker.0).map(SyntaxNode::kind) != Some(SyntaxKind::Lt) {
             return false;
         }
 
+        let opener = self[open_marker].span();
+        self.report_unclosed(opener, SyntaxKind::Gt);
+        false
+    }
+
+    /// Reports the group opened at `opener` as missing its `closer`, at the current
+    /// position.
+    ///
+    /// An error already reported at the current position gains a note instead.
+    fn report_unclosed(&mut self, opener: Span, closer: SyntaxKind) {
         if self.last_error_at == Some(self.token.start)
             && let Some(existing) = self.error_here_mut()
         {
             existing.with_note(eco_format!(
                 "expected {} to close the group opened earlier",
-                expected_closing.descriptive_name()
+                closer.descriptive_name()
             ));
-            return false;
+            return;
         }
 
-        err_unclosed_delim(self, open_marker, expected_closing);
+        err_unclosed_delim(self, opener, closer);
+    }
+}
 
-        false
+// Delimiter groups
+impl Parser<'_> {
+    /// Consumes the current token, which must be `opener`, and enters its group.
+    ///
+    /// Until the returned group is closed, the token at the group's end reads as the end
+    /// of input, so no rule inside the group can consume past it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the current token is not `opener`.
+    #[track_caller]
+    pub(crate) fn open(&mut self, opener: SyntaxKind) -> Group {
+        assert_eq!(self.current(), opener, "a group opens at its opener");
+        self.enter_group()
+    }
+
+    /// Enters the group of `opener` if the current token is one.
+    pub(crate) fn open_if(&mut self, opener: SyntaxKind) -> Option<Group> {
+        self.at(opener).then(|| self.open(opener))
+    }
+
+    /// Enters the group of `opener`, or reports `opener` missing as
+    /// [`expect`](Self::expect) does.
+    pub(crate) fn expect_open(&mut self, opener: SyntaxKind) -> Option<Group> {
+        if self.at(opener) {
+            return Some(self.open(opener));
+        }
+        self.expect(opener);
+        None
+    }
+
+    /// Leaves `group` at its end and consumes its closer.
+    ///
+    /// Tokens the rules inside left before the end are reported once and consumed. A
+    /// group whose closer is missing is reported as unclosed. A closer of another kind
+    /// written in its place is reported the same way and kept in the group. Returns
+    /// whether the group's own closer was written.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `group` is not the innermost open group.
+    #[track_caller]
+    pub(crate) fn close(&mut self, group: Group) -> bool {
+        assert_eq!(
+            group.depth,
+            self.open_groups.len(),
+            "a rule closes the innermost group, which it opened"
+        );
+        let closer = self.open_groups.last().expect("the group is open").closer;
+        if !self.end() {
+            let found = self.current();
+            self.unexpected(
+                eco_format!("expected {}, got {found:?}", closer.descriptive_name()),
+                Some(syntax_set!(End)),
+            );
+        }
+
+        let group = self.open_groups.pop().expect("the group is open");
+        match group.end.closer {
+            Closer::Matching => {
+                self.bump();
+                true
+            }
+            Closer::Mistyped => {
+                // The error labels the mistyped closer, which the group keeps.
+                self.report_unclosed(group.opener, group.closer);
+                self.bump();
+                false
+            }
+            Closer::Missing => {
+                self.report_unclosed(group.opener, group.closer);
+                false
+            }
+        }
+    }
+
+    /// Consumes the opener at the current token and enters its group.
+    fn enter_group(&mut self) -> Group {
+        let closer = closer_of(self.token.kind).expect("the current token opens a group");
+        let group = OpenGroup {
+            opener: self.token.node.span(),
+            closer,
+            end: self.groups.end_of(self.token.start),
+        };
+        self.bump();
+        self.open_groups.push(group);
+        Group {
+            depth: self.open_groups.len(),
+        }
+    }
+
+    /// Reports whether the current token is at the end of the innermost open group.
+    fn at_group_end(&self) -> bool {
+        self.is_past_group(self.token.start)
+    }
+
+    /// Reports whether a token starting at byte offset `start` lies at or after the end of
+    /// the innermost open group.
+    fn is_past_group(&self, start: usize) -> bool {
+        self.open_groups
+            .last()
+            .is_some_and(|group| start >= group.end.at)
+    }
+
+    /// Consumes the current token, or the whole group when it is an opener.
+    ///
+    /// A skipped group is consumed with its closer, and nothing inside it is reported.
+    ///
+    /// # Panics
+    ///
+    /// Panics at the end of input or of the innermost open group.
+    #[track_caller]
+    pub(crate) fn skip(&mut self) {
+        assert!(!self.end(), "no rule consumes the end of its input");
+        let depth = self.open_groups.len();
+        loop {
+            if self.open_groups.len() > depth && self.at_group_end() {
+                let group = self.open_groups.pop().expect("a skipped group is open");
+                if group.end.closer != Closer::Missing {
+                    self.bump();
+                }
+            } else if closer_of(self.token.kind).is_some() {
+                let _ = self.enter_group();
+            } else {
+                self.bump();
+            }
+            if self.open_groups.len() == depth {
+                return;
+            }
+        }
     }
 }
 
@@ -547,6 +693,7 @@ impl<'s> Parser<'s> {
     pub(crate) fn new(text: &'s str, offset: usize, file_id: FileId) -> Self {
         let mut lexer = Lexer::new(text, file_id);
         lexer.jump(offset);
+        let groups = Groups::new(text, lexer.clone());
 
         let mut nodes = vec![];
         let token = Self::lex(&mut lexer, &mut nodes);
@@ -561,24 +708,42 @@ impl<'s> Parser<'s> {
             merged_error: SyntaxError::new("", Span::detached()),
             errors_reported: 0,
             recovery: syntax_set!(End),
+            groups,
+            open_groups: Vec::new(),
         };
         parser.count_nodes(parser.token.n_trivia + 1);
         parser
     }
 
+    /// Returns a scanner over the tokens from the current one to the end of the innermost
+    /// open group.
     pub fn scanner(&self) -> Scanner<'s> {
-        Scanner::new(self.lexer.clone()).with_offset(self.token.start)
+        let scanner = Scanner::new(self.lexer.clone()).with_offset(self.token.start);
+        match self.open_groups.last() {
+            Some(group) => scanner.with_limit(group.end.at),
+            None => scanner,
+        }
     }
 
     /// Wraps everything parsed into one root node of `kind`.
     fn finish_into(self, kind: SyntaxKind) -> SyntaxNode {
         assert!(self.end());
+        assert!(
+            self.open_groups.is_empty(),
+            "every rule closes the groups it opens"
+        );
         SyntaxNode::inner(kind, self.nodes)
     }
 
+    /// Returns the kind of the current token, or [`SyntaxKind::End`] at the end of the
+    /// innermost open group.
     #[inline]
     pub(crate) fn current(&self) -> SyntaxKind {
-        self.token.kind
+        if self.at_group_end() {
+            SyntaxKind::End
+        } else {
+            self.token.kind
+        }
     }
 
     pub(crate) fn last_text(&self) -> &'s str {
@@ -611,7 +776,7 @@ impl<'s> Parser<'s> {
     }
 
     pub(crate) fn current_ident(&self) -> Option<&'s str> {
-        (self.token.kind == SyntaxKind::Ident).then(|| self.current_text())
+        (self.current() == SyntaxKind::Ident).then(|| self.current_text())
     }
 
     #[inline]
@@ -628,11 +793,16 @@ impl<'s> Parser<'s> {
         self.lexer.cursor()
     }
 
-    // Peeks the token kind after current
+    /// Returns the kind of the token after the current one, or [`SyntaxKind::End`] when
+    /// it lies at or after the end of the innermost open group.
     fn peek(&self) -> SyntaxKind {
         let mut lexer = self.lexer.clone();
         loop {
+            let start = lexer.cursor();
             let (kind, _) = lexer.next();
+            if self.is_past_group(start) {
+                return SyntaxKind::End;
+            }
             if !kind.is_trivia() {
                 return kind;
             }
@@ -646,12 +816,14 @@ impl<'s> Parser<'s> {
     /// Returns whether the token after the current one is on the same line and not in
     /// `set`.
     ///
-    /// The end of input counts as on another line.
+    /// The end of input, and the end of the innermost open group, count as on another
+    /// line.
     pub(crate) fn followed_on_line_by_none_of(&self, set: SyntaxSet) -> bool {
         let mut lexer = self.lexer.clone();
         loop {
+            let start = lexer.cursor();
             let (kind, _) = lexer.next();
-            if lexer.newline() || kind == SyntaxKind::End {
+            if lexer.newline() || kind == SyntaxKind::End || self.is_past_group(start) {
                 return false;
             }
             if !kind.is_trivia() {
@@ -692,7 +864,24 @@ impl<'s> Parser<'s> {
         self.token.newline
     }
 
+    /// Consumes the current token.
+    ///
+    /// # Panics
+    ///
+    /// Panics at the end of input or of the innermost open group, which no rule consumes,
+    /// and at an opener, whose group a rule enters with [`open`](Self::open).
+    #[track_caller]
     pub(crate) fn eat(&mut self) {
+        assert!(!self.end(), "no rule consumes the end of its input");
+        assert!(
+            closer_of(self.token.kind).is_none(),
+            "a rule enters a group through `open`"
+        );
+        self.bump();
+    }
+
+    /// Consumes the current token, whatever it is.
+    fn bump(&mut self) {
         self.nodes.push(std::mem::take(&mut self.token.node));
         self.token = Self::lex(&mut self.lexer, &mut self.nodes);
         self.count_nodes(self.token.n_trivia + 1);
@@ -823,6 +1012,138 @@ mod tests {
 
     fn kinds(nodes: &[SyntaxNode]) -> Vec<SyntaxKind> {
         nodes.iter().map(SyntaxNode::kind).collect()
+    }
+
+    /// An error's message, labels, and source text.
+    type Reported<'a> = (String, Vec<String>, &'a str);
+
+    /// Parses `code` as a module and returns its top-level items and its errors.
+    fn module(code: &str) -> (Vec<SyntaxKind>, Vec<Reported<'_>>) {
+        let tree = crate::test_utils::test_parse_module(code);
+        let items = tree
+            .children()
+            .map(SyntaxNode::kind)
+            .filter(|kind| !kind.is_trivia())
+            .collect();
+        let errors = tree
+            .errors()
+            .into_iter()
+            .map(|error| {
+                let range = error.span.range().expect("a parse error has a source span");
+                let labels = error
+                    .labels
+                    .iter()
+                    .map(|label| label.message.to_string())
+                    .chain(error.label_message.as_ref().map(ToString::to_string))
+                    .collect();
+                (error.message.to_string(), labels, &code[range])
+            })
+            .collect();
+        (items, errors)
+    }
+
+    #[test]
+    fn a_broken_group_stays_inside_its_item() {
+        let inputs = [
+            "fn f() {\n    if (x) {\n        a();\n}\nfn g() {}",
+            "fn f() { if x } fn g() { 1 }",
+            "fn f() {\n    foo({ let a = 1 + ), 2);\n}\nfn g() {}",
+            "fn f() {\n    if (a) { b ]\n}\nfn g() {}",
+            "fn f() {\n    { |a, b) c }\n}\nfn g() {}",
+            "fn f() {\n    a();\n\nfn g() {}",
+            "fn f() {\n    use root::{a,\n    let b = 4;\n}\nfn g() {}",
+        ];
+        for input in inputs {
+            let (items, errors) = module(input);
+            assert_eq!(items, [SyntaxKind::FnItem, SyntaxKind::FnItem], "{input}");
+            assert!(!errors.is_empty(), "{input}");
+        }
+    }
+
+    #[test]
+    fn balanced_delimiters_parse_whatever_their_indentation() {
+        let (items, errors) = module("fn f() {\nif (x) {\na();\n        }\n}\nfn g() {}");
+        assert_eq!(items, [SyntaxKind::FnItem, SyntaxKind::FnItem]);
+        assert_eq!(errors, []);
+    }
+
+    #[test]
+    fn a_missing_closer_is_reported_on_the_group_the_indentation_shows() {
+        let code = "fn f() {\n    if (x) {\n        a();\n}\nfn g() {}";
+        let errors = crate::test_utils::test_parse_module(code).errors();
+        let [error] = errors.as_slice() else {
+            panic!("one error: {errors:?}");
+        };
+        assert_eq!(error.message, "unclosed delimiter");
+        let if_body = code
+            .find("{\n        a")
+            .expect("the code has an `if` body");
+        assert_eq!(error.span.range(), Some(if_body..if_body + 1));
+    }
+
+    #[test]
+    fn a_mistyped_closer_ends_its_group_with_one_error() {
+        let (items, errors) = module("fn f() {\n    if (a) { b ]\n}\nfn g() {}");
+        assert_eq!(items, [SyntaxKind::FnItem, SyntaxKind::FnItem]);
+        let [(message, labels, _)] = errors.as_slice() else {
+            panic!("one error: {errors:?}");
+        };
+        assert_eq!(message, "unclosed delimiter");
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "unexpected closing delimiter `]`"),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn a_skip_never_leaves_its_group() {
+        // `if` without `(` skips to the next `{`, which lies in the next item.
+        let (items, errors) = module("fn f() { if x } fn g() { 1 }");
+        assert_eq!(items, [SyntaxKind::FnItem, SyntaxKind::FnItem]);
+        assert!(
+            errors.iter().all(|(_, _, text)| !text.contains('g')),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn an_unclosed_parenthesis_ends_before_a_semicolon() {
+        let tree = crate::test_utils::test_parse("foo(1, 2;\nlet y = 2;");
+        assert_eq!(tree.errors().len(), 1);
+        assert!(
+            tree.children()
+                .any(|node| node.kind() == SyntaxKind::LetBinding)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a rule enters a group through `open`")]
+    fn eating_an_opener_is_rejected() {
+        let mut p = Parser::new("(a)", 0, test_file_id());
+        p.eat();
+    }
+
+    #[test]
+    #[should_panic(expected = "a rule closes the innermost group, which it opened")]
+    fn closing_an_outer_group_first_is_rejected() {
+        let mut p = Parser::new("([a])", 0, test_file_id());
+        let outer = p.open(SyntaxKind::LeftParen);
+        let _inner = p.open(SyntaxKind::LeftBracket);
+        p.close(outer);
+    }
+
+    #[test]
+    fn a_group_reads_its_end_as_the_end_of_input() {
+        let mut p = Parser::new("(a) b", 0, test_file_id());
+        let group = p.open(SyntaxKind::LeftParen);
+        assert_eq!(p.peek(), SyntaxKind::End);
+        p.eat();
+        assert!(p.end());
+        assert!(p.scanner().next().unwrap().is_none());
+        assert!(p.close(group));
+        assert_eq!(p.current(), SyntaxKind::Ident);
     }
 
     #[test]

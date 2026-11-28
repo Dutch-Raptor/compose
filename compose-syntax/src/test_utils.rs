@@ -570,7 +570,7 @@ impl NodesTester {
 /// compose_syntax::test_utils::assert_parse_tree!(
 ///     r#"
 ///     f(a, b, c
-///     1 + 2
+///         1 + 2
 ///     "#,
 ///     FuncCall [
 ///         Ident("f")

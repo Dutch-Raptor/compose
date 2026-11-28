@@ -63,10 +63,10 @@ pub fn fn_item(p: &mut Parser, receivers: Receivers, implementation: Implemented
     }
 
     let params_start_m = p.marker();
-    if !p.expect(SyntaxKind::LeftParen) {
+    let Some(params_group) = p.expect_open(SyntaxKind::LeftParen) else {
         p.wrap(m, SyntaxKind::FnItem);
         return;
-    }
+    };
 
     let mut seen = HashSet::new();
     let separator = Separator::comma("expected a comma between the function arguments")
@@ -88,7 +88,7 @@ pub fn fn_item(p: &mut Parser, receivers: Receivers, implementation: Implemented
         let _ = param(p, &mut seen, TypeAnnotations::Required);
     }
 
-    p.expect_closing_delimiter(params_start_m, SyntaxKind::RightParen);
+    p.close(params_group);
 
     p.wrap(params_start_m, SyntaxKind::Params);
 
@@ -123,7 +123,7 @@ pub fn args(p: &mut Parser) {
     );
     let m = p.marker();
 
-    if p.eat_if(SyntaxKind::LeftParen) {
+    if let Some(group) = p.open_if(SyntaxKind::LeftParen) {
         let mut args = Repeat::separated(
             syntax_set!(RightParen),
             "an argument",
@@ -134,7 +134,7 @@ pub fn args(p: &mut Parser) {
             arg(p);
         }
 
-        p.expect_closing_delimiter(m, SyntaxKind::RightParen);
+        p.close(group);
     }
 
     if p.at(SyntaxKind::LeftBrace) {
@@ -156,7 +156,7 @@ pub(crate) fn lambda(p: &mut Parser) {
     trace_fn!("parse_lambda");
     let m = p.marker();
 
-    p.assert(SyntaxKind::LeftBrace);
+    let group = p.open(SyntaxKind::LeftBrace);
 
     if p.at(SyntaxKind::Pipe) {
         p.insert_error_here(
@@ -183,13 +183,13 @@ pub(crate) fn lambda(p: &mut Parser) {
 
     p.expect(SyntaxKind::Arrow);
 
-    if p.at(SyntaxKind::RightBrace) {
+    if p.end() {
         p.insert_error_here("lambda body cannot be empty");
     }
 
     code(p, syntax_set!(RightBrace));
 
-    p.expect_closing_delimiter(m, SyntaxKind::RightBrace);
+    p.close(group);
 
     p.wrap(m, SyntaxKind::Lambda)
 }
@@ -444,7 +444,7 @@ mod tests {
         assert_parse_tree!(
             r#"
             f(a, b, c
-            1 + 2
+                1 + 2
             "#,
             FuncCall [
                 Ident("f")
@@ -460,6 +460,29 @@ mod tests {
                     Error(E0001_UNCLOSED_DELIMITER)
                 ]
             ]
+        );
+    }
+
+    #[test]
+    fn an_unclosed_argument_list_ends_before_a_line_at_its_indentation() {
+        assert_parse_tree!(
+            r#"
+            f(a, b, c
+            1 + 2
+            "#,
+            FuncCall [
+                Ident("f")
+                Args [
+                    LeftParen
+                    Ident("a")
+                    Comma
+                    Ident("b")
+                    Comma
+                    Ident("c")
+                    Error(E0001_UNCLOSED_DELIMITER)
+                ]
+            ]
+            Binary [ Int("1") Plus Int("2") ]
         );
     }
 
