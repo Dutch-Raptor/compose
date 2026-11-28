@@ -270,7 +270,7 @@ impl SyntaxKind {
     }
 
     /// Returns a user-facing description for parser diagnostics.
-    pub(crate) fn descriptive_name(&self) -> &'static str {
+    pub(crate) const fn descriptive_name(&self) -> &'static str {
         match self {
             SyntaxKind::Amp => "&",
             SyntaxKind::AmpAmp => "&&",

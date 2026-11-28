@@ -3,6 +3,7 @@
 use std::ops::DerefMut;
 
 use compose_error_codes::ErrorCode;
+use ecow::eco_format;
 
 use crate::kind::SyntaxKind;
 use crate::parser::Parser;
@@ -27,7 +28,7 @@ pub(crate) struct Repeat {
     /// Tokens at which the list stops; the end of input always stops it.
     stop: SyntaxSet,
     /// What an element is, for errors about missing or unexpected elements.
-    expected: &'static str,
+    expected_element_description: &'static str,
     /// The token between elements, if the list has one.
     separator: Option<Separator>,
     /// Tokens the list's own elements start with that rules inside an element must not
@@ -38,7 +39,7 @@ pub(crate) struct Repeat {
     /// Parser position at which the previous element began.
     previous: Option<usize>,
     /// Whether an element began since the last separator.
-    pending: bool,
+    waiting_for_separator: bool,
 }
 
 /// The separator of a list and how a missing one is reported.
@@ -55,8 +56,6 @@ pub(crate) struct Separator {
 
 impl Separator {
     /// A `,` separator, reported as `missing` when absent; `;` and `.` count as typos for it.
-    ///
-    /// Only commas separate lists today, so the error labels name the comma.
     pub(crate) const fn comma(missing: &'static str) -> Self {
         Self {
             kind: SyntaxKind::Comma,
@@ -71,18 +70,23 @@ impl Separator {
         self.code = Some(code);
         self
     }
+
+    /// Returns the descriptive name of the separator kind
+    pub(crate) const fn name(&self) -> &'static str {
+        self.kind.descriptive_name()
+    }
 }
 
 impl Repeat {
     /// Creates a list without separators that stops at `stop`.
-    pub(crate) fn new(stop: SyntaxSet, expected: &'static str) -> Self {
+    pub(crate) fn new(stop: SyntaxSet, expected_element_description: &'static str) -> Self {
         Self {
             stop,
-            expected,
+            expected_element_description,
             separator: None,
             anchors: SyntaxSet::new(),
             previous: None,
-            pending: false,
+            waiting_for_separator: false,
         }
     }
 
@@ -116,7 +120,7 @@ impl Repeat {
         // reachable from inside this one.
         let outer = p.recovery().intersect(GROUP_KEEP).without(self.anchors);
         loop {
-            if p.end() || p.at_set(self.stop) {
+            if self.at_end(p) {
                 return None;
             }
 
@@ -124,11 +128,11 @@ impl Repeat {
             if let Some(separator) = self.separator
                 && p.at(separator.kind)
             {
-                if !self.pending {
-                    p.expected(self.expected);
+                if !self.waiting_for_separator {
+                    p.expected(self.expected_element_description);
                 }
                 p.eat();
-                self.pending = false;
+                self.waiting_for_separator = false;
                 continue;
             }
 
@@ -136,19 +140,19 @@ impl Repeat {
                 if p.at_recovery_in(outer) {
                     return None;
                 }
-                p.skip_unexpected(self.expected);
+                p.skip_unexpected(self.expected_element_description);
                 // The skipped token already stands between the elements.
-                self.pending = false;
+                self.waiting_for_separator = false;
                 continue;
             }
 
             if let Some(separator) = self.separator
-                && self.pending
+                && self.waiting_for_separator
             {
                 if p.at_set(separator.similar) && p.followed_on_line_by_none_of(outer) {
                     p.unexpected(separator.missing, None)
-                        .with_label_message("help: use a comma here");
-                    self.pending = false;
+                        .with_label_message(eco_format!("help: use a {} here", separator.name()));
+                    self.waiting_for_separator = false;
                     continue;
                 }
                 if p.at_recovery_in(outer) {
@@ -163,12 +167,16 @@ impl Repeat {
             }
 
             self.previous = Some(position);
-            self.pending = true;
+            self.waiting_for_separator = true;
             let mut element = outer.union(self.stop).union(self.anchors);
             if let Some(separator) = self.separator {
                 element = element.add(separator.kind);
             }
             return Some(p.recovering(element));
         }
+    }
+
+    fn at_end(&mut self, p: &mut Parser<'_>) -> bool {
+        p.end() || p.at_set(self.stop)
     }
 }
