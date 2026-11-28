@@ -33,6 +33,7 @@ mod span;
 /// Assertion and inspection helpers for syntax-focused tests.
 #[cfg(any(test, feature = "testing"))]
 pub mod test_utils;
+mod validate;
 mod vfs;
 
 pub use file::{FileId, FileTable, VirtualPath};
@@ -51,4 +52,5 @@ pub use parser::{parse, parse_body};
 pub use patch::{Patch, PatchEngine};
 pub use source::Source;
 pub use span::Span;
+pub use validate::{ValidationDiagnostic, validate};
 pub use vfs::{EntryKind, NoFiles, Vfs};

@@ -1537,6 +1537,26 @@ fn malformed_bodies_do_not_block_readable_signatures_or_other_functions() {
 }
 
 #[test]
+fn a_public_block_local_item_is_reported_once_and_still_checked() {
+    let text = "pub fn helper() -> Int { 1 } let x = helper(); let y: Bool = x;";
+    let report = check(text);
+    let messages: Vec<_> = report
+        .source_diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.message.to_string())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "block-local items cannot be public",
+            "expected Bool, found Int"
+        ]
+    );
+    assert!(!report.is_valid());
+    assert_eq!(expression_type(&report, text, "helper()"), Type::Int);
+}
+
+#[test]
 fn unknown_values_block_cascades_without_hiding_independent_errors() {
     let text = "let x = missing; let y = x; y(1); fn bad() -> Bool { 4 }";
     let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);

@@ -9,7 +9,8 @@ pub use compose_codespan_reporting;
 use compose_codespan_reporting::term::termcolor::{NoColor, WriteColor};
 use compose_codespan_reporting::{diagnostic, term};
 use compose_syntax::{
-    FileId, Fix, FixDisplay, Label, LabelType, PatchEngine, Span, SyntaxError, SyntaxErrorSeverity,
+    FileId, Fix, FixBuilder, FixDisplay, Label, LabelType, PatchEngine, Span, SyntaxError,
+    SyntaxErrorSeverity, ValidationDiagnostic,
 };
 use ecow::{EcoVec, eco_vec};
 use std::fmt::{Display, Formatter};
@@ -440,6 +441,26 @@ impl From<SyntaxError> for SourceDiagnostic {
             notes: error.notes,
             code: error.code,
             fixes: error.fixes,
+        }
+    }
+}
+
+/// Renders a liberal shape's validation diagnostic with its wording and fixes.
+impl From<ValidationDiagnostic> for SourceDiagnostic {
+    fn from(diagnostic: ValidationDiagnostic) -> Self {
+        match diagnostic {
+            ValidationDiagnostic::PublicBlockItem {
+                modifier,
+                removal,
+                item,
+            } => Self::error(modifier, "block-local items cannot be public")
+                .with_label_message("`pub` has no effect inside a block")
+                .with_note("only module items can be public")
+                .with_fix(
+                    FixBuilder::new("remove `pub`", item)
+                        .delete_node(&removal)
+                        .build(),
+                ),
         }
     }
 }

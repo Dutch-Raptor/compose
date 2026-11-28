@@ -6,6 +6,10 @@
 //! checked in full. A diagnostic that is not a syntax error and lies inside a statement
 //! that contains one is a cascade: analysis reported the broken statement a second time.
 //!
+//! Validation diagnostics, which report liberal shapes, are counted on their own rather
+//! than as follow-on diagnostics. Shape probes, one per liberal shape, are checked whether
+//! or not they have a syntax error, and list every diagnostic they report.
+//!
 //! The run must not panic, and its report must equal `tests/recovery/baseline.txt`.
 //! Regenerate the baseline with `UPDATE_RECOVERY_BASELINE=1` and review the diff.
 
@@ -15,7 +19,7 @@ use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use compose_library::diag::{DiagnosticPolicy, FileError, FileResult};
+use compose_library::diag::{DiagnosticPolicy, FileError, FileResult, SourceDiagnostic};
 use compose_library::{Library, World};
 use compose_syntax::{FileId, Lexer, LinkedNode, Source, SyntaxKind};
 use compose_types::check_file;
@@ -47,6 +51,27 @@ const PROBES: &[(&str, &str)] = &[
     ("missing-let-pattern", "let = 4;\nlet y = 2;"),
 ];
 
+/// Function bodies that each hold one liberal shape among statements that use it.
+const SHAPE_PROBES: &[(&str, &str)] = &[
+    (
+        "public-block-item",
+        "pub fn helper() -> Int { 1 }
+let x = helper();
+let y: Str = x;",
+    ),
+    (
+        "public-let",
+        "pub let x = 1;
+let y: Str = x;",
+    ),
+    (
+        "named-argument-equals",
+        "fn f(a: Int, b: Int) -> Int { a + b }
+let r = f(1, b = 2);
+let s: Str = r;",
+    ),
+];
+
 /// Mutations generated per kind and source, spread evenly over the source.
 const MUTATIONS_PER_KIND: usize = 24;
 
@@ -61,8 +86,10 @@ struct Input {
 struct Report {
     /// Inputs that parsed with at least one syntax error.
     broken: usize,
-    /// Diagnostics other than syntax errors across those inputs.
+    /// Diagnostics other than syntax and validation diagnostics across those inputs.
     follow_on: usize,
+    /// Validation diagnostics across those inputs.
+    validation: usize,
     /// The follow-on diagnostics that lie inside a broken statement.
     cascades: usize,
     /// How often each cascade message occurs, with quoted names and types elided, and the
@@ -70,6 +97,8 @@ struct Report {
     cascade_messages: std::collections::BTreeMap<String, (usize, String)>,
     /// Each probe's follow-on diagnostics, marked when they are cascades.
     probes: Vec<(String, Vec<String>)>,
+    /// Each shape probe's diagnostics, marked as syntax, validation, or semantic.
+    shapes: Vec<(String, Vec<String>)>,
     /// Inputs whose check panicked, with the panic message.
     panics: Vec<(String, String)>,
 }
@@ -97,15 +126,17 @@ fn recovery_corpus_matches_the_recorded_baseline() {
     );
 }
 
-/// Returns the probes, then the clean examples and their mutations.
+/// Returns the shape probes and probes, then the clean examples and their mutations.
 fn corpus(library: &Library) -> Vec<Input> {
-    let mut inputs: Vec<Input> = PROBES
-        .iter()
-        .map(|(name, text)| Input {
-            name: format!("probe/{name}"),
-            text: as_body(text),
-        })
-        .collect();
+    let shapes = SHAPE_PROBES.iter().map(|(name, text)| Input {
+        name: format!("shape/{name}"),
+        text: as_body(text),
+    });
+    let probes = PROBES.iter().map(|(name, text)| Input {
+        name: format!("probe/{name}"),
+        text: as_body(text),
+    });
+    let mut inputs: Vec<Input> = shapes.chain(probes).collect();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
     let mut files = Vec::new();
     collect_programs(&root, &mut files);
@@ -168,11 +199,13 @@ fn run(library: &Library, inputs: &[Input]) -> Report {
     for input in inputs {
         let world = MemoryWorld::new(library, &input.text);
         let root = world.source.root_node();
-        let syntax = root.errors().len();
-        if syntax == 0 {
+        let shape = input.name.starts_with("shape/");
+        if !shape && root.errors().is_empty() {
             continue;
         }
-        report.broken += 1;
+        if !shape {
+            report.broken += 1;
+        }
         let result = match panic::catch_unwind(AssertUnwindSafe(|| check_file(&world))) {
             Ok(result) => result.expect("in-memory source"),
             Err(payload) => {
@@ -187,15 +220,41 @@ fn run(library: &Library, inputs: &[Input]) -> Report {
         };
         let broken = broken_statements(&world.source);
         let syntax_spans: Vec<_> = root.errors().into_iter().map(|e| e.span).collect();
+        let validation: Vec<SourceDiagnostic> = compose_syntax::validate(root)
+            .into_iter()
+            .map(SourceDiagnostic::from)
+            .collect();
+        if shape {
+            let messages = result
+                .source_diagnostics()
+                .iter()
+                .map(|diagnostic| {
+                    let kind = if syntax_spans.contains(&diagnostic.span) {
+                        "syntax"
+                    } else if is_validation(&validation, diagnostic) {
+                        "validation"
+                    } else {
+                        "semantic"
+                    };
+                    format!("{kind} {} {}", at(diagnostic), diagnostic.message)
+                })
+                .collect();
+            report.shapes.push((input.name.clone(), messages));
+            continue;
+        }
         let mut messages = Vec::new();
         for diagnostic in result.source_diagnostics() {
             if syntax_spans.contains(&diagnostic.span) {
                 continue;
             }
+            if is_validation(&validation, &diagnostic) {
+                report.validation += 1;
+                continue;
+            }
             report.follow_on += 1;
-            let range = diagnostic.span.range();
-            let cascade = range
-                .clone()
+            let cascade = diagnostic
+                .span
+                .range()
                 .is_some_and(|range| broken.iter().any(|statement| contains(statement, &range)));
             report.cascades += usize::from(cascade);
             if cascade {
@@ -205,12 +264,8 @@ fn run(library: &Library, inputs: &[Input]) -> Report {
                     .or_insert_with(|| (0, input.name.clone()))
                     .0 += 1;
             }
-            let at = range.map_or_else(
-                || "detached".to_owned(),
-                |r| format!("{}..{}", r.start, r.end),
-            );
             let kind = if cascade { "cascade" } else { "follow-on" };
-            messages.push(format!("{kind} {at} {}", diagnostic.message));
+            messages.push(format!("{kind} {} {}", at(&diagnostic), diagnostic.message));
         }
         if input.name.starts_with("probe/") {
             report.probes.push((input.name.clone(), messages));
@@ -218,6 +273,21 @@ fn run(library: &Library, inputs: &[Input]) -> Report {
     }
     panic::set_hook(hook);
     report
+}
+
+/// Whether `diagnostic` is the rendering of one of the input's validation diagnostics.
+fn is_validation(validation: &[SourceDiagnostic], diagnostic: &SourceDiagnostic) -> bool {
+    validation
+        .iter()
+        .any(|v| v.span == diagnostic.span && v.message == diagnostic.message)
+}
+
+/// Renders where `diagnostic` is reported, as a byte range or `detached`.
+fn at(diagnostic: &SourceDiagnostic) -> String {
+    diagnostic.span.range().map_or_else(
+        || "detached".to_owned(),
+        |r| format!("{}..{}", r.start, r.end),
+    )
 }
 
 /// Replaces each backquoted name in `message` with `_`, so messages group by shape.
@@ -334,13 +404,14 @@ impl Report {
         out.push_str("# Regenerate with UPDATE_RECOVERY_BASELINE=1 and review the diff.\n");
         writeln!(out, "broken {}", self.broken).unwrap();
         writeln!(out, "follow-on {}", self.follow_on).unwrap();
+        writeln!(out, "validation {}", self.validation).unwrap();
         writeln!(out, "cascades {}", self.cascades).unwrap();
         let mut messages: Vec<_> = self.cascade_messages.iter().collect();
         messages.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
         for (message, (count, example)) in messages {
             writeln!(out, "  {count} {message} (first in {example})").unwrap();
         }
-        for (name, messages) in &self.probes {
+        for (name, messages) in self.shapes.iter().chain(&self.probes) {
             writeln!(out, "{name}").unwrap();
             for message in messages {
                 writeln!(out, "  {message}").unwrap();

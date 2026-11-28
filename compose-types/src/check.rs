@@ -2419,7 +2419,8 @@ impl CheckInput {
 ///
 /// The checker keeps all frontend failures in one identity-indexed store. Root
 /// causes are also associated with expression IDs so later body checking can
-/// suppress diagnostics that merely cascade from an earlier failure.
+/// suppress diagnostics that merely cascade from an earlier failure. Validation
+/// diagnostics are recorded too, but never as root causes.
 fn register_frontend_diagnostics(
     checker: &mut Checker<'_, InterfaceCollector>,
     input: &CheckInput,
@@ -2437,6 +2438,15 @@ fn register_frontend_diagnostics(
         if let Some(id) = ids.get_expr_id(span) {
             checker.diagnostics.associate_root(id, cause);
         }
+    }
+    // A liberal shape is analysed under its obvious reading, so its diagnostic is
+    // never the root cause of an unknown.
+    for diagnostic in input
+        .sources
+        .iter()
+        .flat_map(|source| compose_syntax::validate(source.root_node()))
+    {
+        checker.diagnostics.record(diagnostic.into());
     }
 
     if !linked_program {
