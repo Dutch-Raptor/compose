@@ -175,11 +175,12 @@ impl<'a> TypeParam<'a> {
 
 node! { struct Bound }
 
-
 node! { struct BoundRequirement }
 impl<'a> BoundRequirement<'a> {
     pub fn is_concrete(self) -> bool {
-        self.0.children().any(|n| n.kind() == SyntaxKind::ConcreteKW)
+        self.0
+            .children()
+            .any(|n| n.kind() == SyntaxKind::ConcreteKW)
     }
 
     pub fn ty(self) -> Type<'a> {

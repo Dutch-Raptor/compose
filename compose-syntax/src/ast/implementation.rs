@@ -184,12 +184,10 @@ impl<'a> Bound<'a> {
 
     /// Each `concrete` qualifier belongs to the applied interface it precedes.
     pub fn requirements(self) -> impl Iterator<Item = BoundRequirement<'a>> {
-        self.parameter
-            .bounds()
-            .map(|requirement| BoundRequirement {
-                interface: requirement.ty(),
-                is_concrete: requirement.is_concrete(),
-            })
+        self.parameter.bounds().map(|requirement| BoundRequirement {
+            interface: requirement.ty(),
+            is_concrete: requirement.is_concrete(),
+        })
     }
 }
 

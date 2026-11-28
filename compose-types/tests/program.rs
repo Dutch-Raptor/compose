@@ -33,10 +33,7 @@ impl Fixture {
     }
 
     const fn program(report: &FileCheckResult) -> &ProgramResolution {
-        report
-            .source()
-            .resolution()
-            .program()
+        report.source().resolution().program()
     }
 
     fn symbol_at_marker(
