@@ -1,14 +1,14 @@
 # Recovery corpus baseline, compared by compose-types/tests/recovery_corpus.rs.
 # Regenerate with UPDATE_RECOVERY_BASELINE=1 and review the diff.
 broken 1073
-follow-on 3170
+follow-on 3135
 validation 5
-cascades 281
-  74 unresolved symbol _ (first in assert.cmps#delete@8)
+cascades 272
+  70 unresolved symbol _ (first in assert.cmps#delete@8)
   30 cannot infer type (first in playground/generics.cmps#truncate@150)
   18 cannot infer 2 types at this definition (first in scratch.cmps#delete@54)
-  18 unsupported type, type arguments, or captured generic parameter (first in assert.cmps#truncate@20)
   17 method does not match its interface signature (first in general_interfaces.cmps#delete@84)
+  13 unsupported type, type arguments, or captured generic parameter (first in assert.cmps#truncate@20)
   12 method is not declared by this interface (first in general_interfaces.cmps#delete-line@4)
   11 unknown field _ (first in general_interfaces.cmps#delete@28)
   9 implementation method requires a body (first in general_interfaces.cmps#delete-line@4)

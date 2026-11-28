@@ -134,8 +134,9 @@ pub fn parse_type_args(p: &mut Parser) {
     p.expect(SyntaxKind::Lt);
 
     let mut seen_binding = false;
+    // No type starts with `{`, so one ends the list and is left to the body it opens.
     let mut arguments = Repeat::separated(
-        syntax_set!(Gt),
+        syntax_set!(Gt, LeftBrace),
         "a type argument",
         Separator::comma("expected a comma between the type arguments")
             .with_code(&E0009_ARGS_MISSING_COMMAS),
@@ -311,6 +312,7 @@ mod tests {
             "fn f<T>(a: T) where T: { }",
             "fn f() { let x: = 1; }",
             "fn f() { let g = { x: => x }; }",
+            "fn f() -> Vec<Int { 1 }",
         ] {
             let root = crate::test_utils::test_parse_module(text);
             assert_eq!(root.errors().len(), 1, "{text}: {:#?}", root.errors());
