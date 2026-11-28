@@ -916,7 +916,8 @@ impl ProgramIndex {
                     item.try_name()
                         .map(|name| (name, item.is_public(), DeclarationKind::Interface))
                 } else if let Some(item) = node.cast::<ExtensionDecl<'_>>() {
-                    Some((item.name(), item.is_public(), DeclarationKind::Extension))
+                    item.try_name()
+                        .map(|name| (name, item.is_public(), DeclarationKind::Extension))
                 } else {
                     None
                 };
