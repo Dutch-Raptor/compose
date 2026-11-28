@@ -293,7 +293,10 @@ impl FileId {
         self.try_path().expect("file id is not live")
     }
 
-    /// Returns the path, or `None` when the identity has been released.
+    /// Returns the path, or `None` when no live identity has this number.
+    ///
+    /// A released number is reused, so after release this may return the path of
+    /// whichever identity took the number next.
     pub fn try_path(&self) -> Option<Arc<VirtualPath>> {
         // Contention does not mean the identifier is absent. Diagnostics may
         // resolve paths while another thread interns a source file.
@@ -334,6 +337,15 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    /// Asserts that `id` no longer names `path`.
+    ///
+    /// Tests on other threads may already have reused the released number, so the
+    /// identity can name another path, but never its own.
+    #[track_caller]
+    fn assert_released(id: FileId, path: &str) {
+        assert_ne!(id.try_path().as_deref(), Some(&VirtualPath::new(path)));
+    }
 
     #[test]
     fn concurrent_interning_preserves_unique_paths_and_shared_identity() {
@@ -392,8 +404,8 @@ mod tests {
         let fresh = table.fresh(path);
         assert_ne!(fresh, id);
         drop(table);
-        assert!(id.try_path().is_none());
-        assert!(fresh.try_path().is_none());
+        assert_released(id, path);
+        assert_released(fresh, path);
     }
 
     #[test]
@@ -409,7 +421,7 @@ mod tests {
         drop(second);
         assert_eq!(*id.path(), VirtualPath::new(path));
         drop(copy);
-        assert!(id.try_path().is_none());
+        assert_released(id, path);
     }
 
     #[test]
@@ -420,7 +432,7 @@ mod tests {
         drop(table);
         assert_eq!(*id.path(), VirtualPath::new("kept-by-its-source.cmps"));
         drop(source);
-        assert!(id.try_path().is_none());
+        assert_released(id, "kept-by-its-source.cmps");
     }
 
     #[test]
