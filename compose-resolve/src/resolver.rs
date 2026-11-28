@@ -23,7 +23,7 @@ use compose_syntax::ast::{
     Arg, AstNode, ClassDecl, Conditional, Expr, ExtensionDecl, FnItem, ForLoop, Ident, ImplBlock,
     InterfaceDecl, Lambda, MatchExpression, ParamKind, Pattern, Statement, WhileLoop,
 };
-use compose_syntax::{Label, Span};
+use compose_syntax::{Label, Span, SyntaxKind, SyntaxNode};
 use compose_typeinfo::SymbolId;
 use compose_utils::{defer, trace_fn, trace_log};
 use ecow::eco_format;
@@ -566,20 +566,11 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 self_.resolve_expression(bin.rhs());
             }
             Expr::CodeBlock(code) => {
-                let imports: Vec<_> = code.imports().collect();
                 let mut self_ = self.new_lexical_guard(ScopeSource::expr(
                     self.modules.current(),
                     self.expr_id(code.span()),
                 ));
-                self_.resolve_code(
-                    code.items().collect(),
-                    code.classes().collect(),
-                    code.interfaces().collect(),
-                    code.extensions().collect(),
-                    code.implementations().collect(),
-                    code.statements().collect(),
-                    &imports,
-                );
+                self_.resolve_code(&code.to_untyped().children().collect::<Vec<_>>());
             }
             Expr::FuncCall(call) => {
                 for arg in call.args().items() {
@@ -762,16 +753,13 @@ impl<'a, 'w> NameResolver<'a, 'w> {
                 }
             }
         }
-        let imports: Vec<_> = lambda.imports().collect();
-        self.resolve_code(
-            lambda.items().collect(),
-            lambda.classes().collect(),
-            lambda.interfaces().collect(),
-            lambda.extensions().collect(),
-            lambda.implementations().collect(),
-            lambda.statements().collect(),
-            &imports,
-        );
+        // The lambda's statement list follows its `=>`.
+        let entries: Vec<_> = lambda
+            .to_untyped()
+            .children()
+            .skip_while(|node| node.kind() != SyntaxKind::Arrow)
+            .collect();
+        self.resolve_code(&entries);
         self.captures.exit_lambda();
         self.scopes.exit_lexical();
     }
@@ -870,21 +858,24 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
     }
 
-    fn resolve_code(
-        &mut self,
-        items: Vec<FnItem<'_>>,
-        classes: Vec<ClassDecl<'_>>,
-        interfaces: Vec<compose_syntax::ast::InterfaceDecl<'_>>,
-        extensions: Vec<ExtensionDecl<'_>>,
-        implementations: Vec<ImplBlock<'_>>,
-        statements: Vec<Statement<'_>>,
-        imports: &[compose_syntax::ast::UseDecl<'_>],
-    ) {
+    /// Resolves one statement list from its `entries`: declares its items, binds its
+    /// imports, then resolves the items' contents and the statements in order.
+    fn resolve_code(&mut self, entries: &[&SyntaxNode]) {
+        fn all<'a, T: AstNode<'a>>(entries: &[&'a SyntaxNode]) -> Vec<T> {
+            entries.iter().filter_map(|&node| node.cast()).collect()
+        }
+        let items: Vec<FnItem<'_>> = all(entries);
+        let classes: Vec<ClassDecl<'_>> = all(entries);
+        let interfaces: Vec<InterfaceDecl<'_>> = all(entries);
+        let extensions: Vec<ExtensionDecl<'_>> = all(entries);
+        let implementations: Vec<ImplBlock<'_>> = all(entries);
+        let statements: Vec<Statement<'_>> = all(entries);
+        let imports: Vec<compose_syntax::ast::UseDecl<'_>> = all(entries);
         self.declare_fn_items(&items);
         self.declare_classes(&classes);
         self.declare_interfaces(&interfaces);
         self.declare_extensions(&extensions);
-        self.resolve_imports(imports);
+        self.resolve_imports(&imports);
         for interface in interfaces {
             // A nameless interface declared no symbol to resolve its members against.
             if interface.try_name().is_some() {
@@ -1055,16 +1046,7 @@ impl<'a, 'w> NameResolver<'a, 'w> {
         }
 
         if let Some(body) = item.try_body() {
-            let imports: Vec<_> = body.imports().collect();
-            self_.resolve_code(
-                body.items().collect(),
-                body.classes().collect(),
-                body.interfaces().collect(),
-                body.extensions().collect(),
-                body.implementations().collect(),
-                body.statements().collect(),
-                &imports,
-            );
+            self_.resolve_code(&body.to_untyped().children().collect::<Vec<_>>());
         }
         self_.captures.exit_named_function();
     }

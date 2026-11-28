@@ -471,17 +471,8 @@ impl NameResolver<'_, '_> {
         self.scopes
             .enter_frame(ScopeSource::module(self.modules.current()));
         self.scopes.cover_module_body(module.body);
-        let body = module.body_node();
-        let imports: Vec<_> = body.children().filter_map(SyntaxNode::cast).collect();
-        self.resolve_code(
-            body.children().filter_map(SyntaxNode::cast).collect(),
-            body.children().filter_map(SyntaxNode::cast).collect(),
-            body.children().filter_map(SyntaxNode::cast).collect(),
-            body.children().filter_map(SyntaxNode::cast).collect(),
-            body.children().filter_map(SyntaxNode::cast).collect(),
-            body.children().filter_map(SyntaxNode::cast).collect(),
-            &imports,
-        );
+        let entries: Vec<_> = module.body_node().children().collect();
+        self.resolve_code(&entries);
         self.scopes.exit_frame();
     }
 
