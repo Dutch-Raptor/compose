@@ -9,8 +9,9 @@
 use compose_syntax::Source;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-/// Renders Compose source as a `<pre class="compose"><code>` block in which
-/// every highlighted token is a `<span class="hl-TAG">` element, plus
+/// Renders Compose source as a highlighted `<pre class="compose"><code>` block.
+///
+/// Every highlighted token is a `<span class="hl-TAG">` element, plus
 /// `hl-declaration` where the token declares a name. The output ends with a
 /// newline, and all source text is HTML-escaped.
 #[must_use]
@@ -39,7 +40,7 @@ pub fn highlight_html(text: &str) -> String {
 /// Renders Markdown as an HTML fragment.
 ///
 /// Fences whose language is `compose` render as [`highlight_html`] does; every
-/// other fence and all prose render as CommonMark with tables, strikethrough,
+/// other fence and all prose render as `CommonMark` with tables, strikethrough,
 /// and footnotes. Raw HTML in the input passes through unchanged, so the input
 /// must be trusted.
 #[must_use]

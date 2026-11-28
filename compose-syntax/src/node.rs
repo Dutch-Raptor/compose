@@ -162,7 +162,7 @@ impl SyntaxNode {
     pub(crate) fn expected(&mut self, expected: impl Into<EcoString>) {
         let kind = self.kind();
         let expected = expected.into();
-        self.convert_to_error(format!("expected {}, found {:?}", &expected, kind));
+        self.convert_to_error(format!("expected {expected}, found {kind:?}"));
         trace_log!("expected {}, found {:?}", &expected, kind);
     }
 

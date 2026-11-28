@@ -413,7 +413,10 @@ mod tests {
             bounds: vec![(u, T::App(from.clone(), vec![t]), EvidenceMode::Concrete)],
         };
         let reserved = T::App(into.clone(), vec![T::Param(TypeParameterId::fresh())]);
-        assert!(reserved_conflicts([reserved.clone()], std::slice::from_ref(&blanket)).is_empty());
+        assert_eq!(
+            reserved_conflicts([reserved.clone()], std::slice::from_ref(&blanket)),
+            Vec::new()
+        );
         let forbidden = InterfaceImplementation {
             target: T::Str,
             interface: T::App(from.clone(), vec![T::App(into.clone(), vec![T::Str])]),
@@ -428,6 +431,9 @@ mod tests {
             interface: T::App(from, vec![T::App(into, vec![T::Int])]),
             bounds: vec![],
         };
-        assert!(reserved_conflicts([reserved], &[blanket, legal]).is_empty());
+        assert_eq!(
+            reserved_conflicts([reserved], &[blanket, legal]),
+            Vec::new()
+        );
     }
 }

@@ -379,12 +379,12 @@ impl<'a> Formatter<'a> {
         if collect(nodes, &mut significant) && significant.len() >= 3 && significant.len() % 2 == 1
         {
             let mut continuation = Vec::new();
-            for pair in significant[1..].chunks_exact(2) {
+            for [operator, operand] in significant[1..].as_chunks::<2>().0 {
                 continuation.extend([
                     Doc::Line(" "),
-                    self.node(pair[0]),
+                    self.node(operator),
                     Doc::text(" "),
-                    self.node(pair[1]),
+                    self.node(operand),
                 ]);
             }
             return Doc::concat([self.node(significant[0]), Doc::concat(continuation).nest()])

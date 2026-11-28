@@ -128,7 +128,7 @@ impl Comparison for Map {
 
 impl Trace for Map {
     fn visit_refs(&self, f: &mut dyn FnMut(UntypedRef)) {
-        for (_, value) in self.values.iter() {
+        for value in self.values.values() {
             value.visit_refs(f);
         }
     }

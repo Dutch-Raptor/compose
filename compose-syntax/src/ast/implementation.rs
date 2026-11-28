@@ -193,8 +193,6 @@ impl<'a> Bound<'a> {
 
 #[cfg(test)]
 mod tests {
-    use itertools::concat;
-
     use crate::Source;
 
     #[test]

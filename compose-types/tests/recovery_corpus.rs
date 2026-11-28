@@ -306,7 +306,7 @@ fn elide_quoted(message: &str) -> String {
 }
 
 /// Returns whether `outer` covers `inner`, treating an empty `inner` at either end as inside.
-fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
+const fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
 
@@ -402,24 +402,25 @@ impl Report {
             "# Recovery corpus baseline, compared by compose-types/tests/recovery_corpus.rs.\n",
         );
         out.push_str("# Regenerate with UPDATE_RECOVERY_BASELINE=1 and review the diff.\n");
-        writeln!(out, "broken {}", self.broken).unwrap();
-        writeln!(out, "follow-on {}", self.follow_on).unwrap();
-        writeln!(out, "validation {}", self.validation).unwrap();
-        writeln!(out, "cascades {}", self.cascades).unwrap();
+        writeln!(out, "broken {}", self.broken).expect("a String accepts writes");
+        writeln!(out, "follow-on {}", self.follow_on).expect("a String accepts writes");
+        writeln!(out, "validation {}", self.validation).expect("a String accepts writes");
+        writeln!(out, "cascades {}", self.cascades).expect("a String accepts writes");
         let mut messages: Vec<_> = self.cascade_messages.iter().collect();
         messages.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
         for (message, (count, example)) in messages {
-            writeln!(out, "  {count} {message} (first in {example})").unwrap();
+            writeln!(out, "  {count} {message} (first in {example})")
+                .expect("a String accepts writes");
         }
         for (name, messages) in self.shapes.iter().chain(&self.probes) {
-            writeln!(out, "{name}").unwrap();
+            writeln!(out, "{name}").expect("a String accepts writes");
             for message in messages {
-                writeln!(out, "  {message}").unwrap();
+                writeln!(out, "  {message}").expect("a String accepts writes");
             }
         }
         for (name, message) in &self.panics {
             let first = message.lines().next().unwrap_or_default();
-            writeln!(out, "panic {name}: {first}").unwrap();
+            writeln!(out, "panic {name}: {first}").expect("a String accepts writes");
         }
         out
     }

@@ -50,7 +50,7 @@ fn concrete_bound_code_action_inserts_the_qualifier_and_clears_the_error() {
             server.receiver.iter(),
             |message| server.sender.send(message),
         )
-        .unwrap()
+        .unwrap();
     });
     request(
         &client,

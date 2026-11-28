@@ -85,25 +85,23 @@ impl CheckedCalls {
                     .map(|symbol| symbols.canonical(*symbol))
                     .and_then(|symbol| symbols.function_id(symbol));
                 let target = Self::target(report, normalized, selected);
-                let type_arguments = selected
-                    .map(|function| {
-                        let signature = report
-                            .function(function)
-                            .expect("valid call declaration must have a signature")
-                            .signature;
-                        signature
-                            .type_parameters
-                            .iter()
-                            .map(|parameter| {
-                                body.instantiations()
-                                    .get(&normalized.instantiation)
-                                    .and_then(|substitutions| substitutions.get(parameter))
-                                    .expect("valid generic call must have each substitution")
-                                    .clone()
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let type_arguments = selected.map_or_default(|function| {
+                    let signature = report
+                        .function(function)
+                        .expect("valid call declaration must have a signature")
+                        .signature;
+                    signature
+                        .type_parameters
+                        .iter()
+                        .map(|parameter| {
+                            body.instantiations()
+                                .get(&normalized.instantiation)
+                                .and_then(|substitutions| substitutions.get(parameter))
+                                .expect("valid generic call must have each substitution")
+                                .clone()
+                        })
+                        .collect()
+                });
                 let evidence = Self::evidence(report, body, normalized, selected);
                 calls.insert(
                     *id,

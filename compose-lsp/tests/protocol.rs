@@ -42,7 +42,7 @@ impl Client {
                 server.receiver.iter(),
                 |message| server.sender.send(message),
             )
-            .expect("server session")
+            .expect("server session");
         });
         let mut client = Self {
             connection: client,
@@ -161,12 +161,7 @@ fn formatting_uses_unsaved_unicode_crlf_buffers_and_is_a_noop_after_application(
     let mut client = Client::new();
     let source = "fn main(){\r\nlet café=\"😀\";absent();}";
     let diagnostics = client.open(&uri, source);
-    assert!(
-        !diagnostics["diagnostics"]
-            .as_array()
-            .expect("diagnostics")
-            .is_empty()
-    );
+    assert_ne!(diagnostics["diagnostics"], json!([]));
     let edits = client.request("textDocument/formatting", formatting(&uri));
     assert_eq!(edits.as_array().expect("edits").len(), 1);
     assert_eq!(
@@ -673,7 +668,7 @@ fn rename_uses_utf16_ranges_and_current_versions_with_both_edit_formats() {
             "start": {"line": 2, "character": 4}, "end": {"line": 2, "character": 8}
         }, "placeholder": "café"})
         );
-        let mut params = position.clone();
+        let mut params = position;
         params["newName"] = json!("renamed");
         let edit = client.request("textDocument/rename", params.clone());
         let edits = if versioned {

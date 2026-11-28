@@ -42,7 +42,6 @@ pub struct Function {
 
 impl Function {
     /// Returns every function-local value identity in block and operation order.
-    #[must_use]
     pub fn value_ids(&self) -> impl ExactSizeIterator<Item = ValueId> {
         let count = self
             .blocks

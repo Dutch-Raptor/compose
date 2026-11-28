@@ -23,13 +23,10 @@ compose_utils::define_id! {
 ///
 /// Fixtures never touch the disk; distinct directories keep their sources'
 /// identities apart within the process.
-fn fixture_boundary() -> std::io::Result<PathBuf> {
+fn fixture_boundary() -> PathBuf {
     static IDS: compose_utils::id::AtomicIdAllocator<FixtureId> =
         compose_utils::id::AtomicIdAllocator::new();
-    Ok(PathBuf::from(format!(
-        "/compose-fixture-{}",
-        IDS.allocate()
-    )))
+    PathBuf::from(format!("/compose-fixture-{}", IDS.allocate()))
 }
 
 /// Creates the empty in-memory store fixture sources are installed into.
@@ -559,7 +556,7 @@ impl TestWorldBuilder {
         if self.files.contains_key(&entry_name) {
             return Err(std::io::Error::other("duplicate entry file"));
         }
-        let boundary = fixture_boundary()?;
+        let boundary = fixture_boundary();
         let project = Project {
             boundary: boundary.clone(),
             manifest: None,
@@ -1010,11 +1007,10 @@ mod tests {
             .entrypoint("main.comp", module("let n = 1;"))
             .build()
             .expect("module fixture should build");
-        assert!(!module.syntax_errors().is_empty());
-        assert!(
-            TestWorld::from_body("let n = 1;")
-                .syntax_errors()
-                .is_empty()
+        assert_ne!(module.syntax_errors(), Vec::new());
+        assert_eq!(
+            TestWorld::from_body("let n = 1;").syntax_errors(),
+            Vec::new()
         );
         for text in ["{ let n = 1;", "} fn escaped() {}", "let n = ("] {
             let world = TestWorld::from_body(text);
@@ -1026,10 +1022,9 @@ mod tests {
                     .all(|d| world.authored_span(d.span).is_some())
             );
         }
-        assert!(
-            TestWorld::from_body("// final comment")
-                .syntax_errors()
-                .is_empty()
+        assert_eq!(
+            TestWorld::from_body("// final comment").syntax_errors(),
+            Vec::new()
         );
     }
 
@@ -1153,10 +1148,9 @@ mod tests {
                     .is_err()
             );
         }
-        assert!(
-            TestWorld::from_body("let xs = [[1], [2]];")
-                .syntax_errors()
-                .is_empty()
+        assert_eq!(
+            TestWorld::from_body("let xs = [[1], [2]];").syntax_errors(),
+            Vec::new()
         );
     }
 
@@ -1167,7 +1161,7 @@ mod tests {
             .file("unreferenced.cmps", "let broken = (")
             .build()
             .expect("unreferenced malformed source should not prevent fixture construction");
-        assert!(world.syntax_errors().is_empty());
+        assert_eq!(world.syntax_errors(), Vec::new());
         assert_eq!(world.graph.len(), 1);
     }
 }

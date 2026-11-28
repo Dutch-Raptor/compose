@@ -1267,6 +1267,10 @@ fn extension_parameters_may_be_connected_to_the_target_by_predicates() {
 }
 
 #[test]
+#[expect(
+    clippy::panic,
+    reason = "a missing diagnostic fails the test with every diagnostic shown"
+)]
 fn extension_parameters_must_constrain_the_target() {
     for (source, parameter) in [
         (
@@ -1306,12 +1310,11 @@ fn extension_parameters_must_constrain_the_target() {
         let report = check(source);
         assert!(!report.is_valid(), "accepted {source}");
         let diagnostics = report.source_diagnostics();
-        let diagnostic = diagnostics
-            .iter()
-            .find(|diagnostic| {
-                diagnostic.message == format!("type parameter `{parameter}` is unconstrained")
-            })
-            .unwrap_or_else(|| panic!("{diagnostics:?}"));
+        let Some(diagnostic) = diagnostics.iter().find(|diagnostic| {
+            diagnostic.message == format!("type parameter `{parameter}` is unconstrained")
+        }) else {
+            panic!("{diagnostics:?}");
+        };
         assert_eq!(
             diagnostic.label_message.as_deref(),
             Some("not connected to the extension target")
@@ -1327,6 +1330,10 @@ fn extension_parameters_must_constrain_the_target() {
 }
 
 #[test]
+#[expect(
+    clippy::panic,
+    reason = "a missing diagnostic fails the test with every diagnostic shown"
+)]
 fn implementation_parameters_must_connect_to_the_header() {
     assert_valid(
         r#"
@@ -1373,12 +1380,11 @@ fn implementation_parameters_must_connect_to_the_header() {
         let report = check(source);
         assert!(!report.is_valid(), "accepted {source}");
         let diagnostics = report.source_diagnostics();
-        let diagnostic = diagnostics
-            .iter()
-            .find(|diagnostic| {
-                diagnostic.message == format!("type parameter `{parameter}` is unconstrained")
-            })
-            .unwrap_or_else(|| panic!("{diagnostics:?}"));
+        let Some(diagnostic) = diagnostics.iter().find(|diagnostic| {
+            diagnostic.message == format!("type parameter `{parameter}` is unconstrained")
+        }) else {
+            panic!("{diagnostics:?}");
+        };
         assert_eq!(
             diagnostic.label_message.as_deref(),
             Some("not connected to the implementation header")
@@ -1880,11 +1886,11 @@ fn empty_existential_advisory_is_suppressible_and_concrete_bounds_are_quiet() {
             .any(|warning| warning.code.is_some_and(|code| code.code == "W0002"))
     );
     world.policy.suppressed_warnings.push("W0002".into());
-    assert!(world.check_file().messages().warnings().is_empty());
+    assert_eq!(*world.check_file().messages().warnings(), Vec::new());
     let report = check(
         "interface Named { fn name(self) -> String; } fn accept<T>(x:T) where T: concrete Named {}",
     );
-    assert!(report.messages().warnings().is_empty());
+    assert_eq!(*report.messages().warnings(), Vec::new());
 }
 
 #[test]

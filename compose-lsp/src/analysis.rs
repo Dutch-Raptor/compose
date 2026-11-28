@@ -1407,7 +1407,7 @@ mod tests {
             result,
             "fn main() { class Label { count: Int } class Other { value: Int } let value = 1; let label = Label{count: value}; let other = Other{value}; label.count; other.value; }"
         );
-        assert!(document(&result).diagnostics(false).is_empty());
+        assert_eq!(document(&result).diagnostics(false), Vec::new());
         assert_eq!(renamed(text, "value; other.value", "count"), result);
     }
 
@@ -1419,17 +1419,17 @@ mod tests {
             result,
             "fn main() { class Label {} impl Label { fn inspect(self) -> Int { 1 } } class Other {} impl Other { fn read(self) -> Int { 2 } } let label = Label{}; label.inspect(); Label::inspect(label); let other = Other{}; other.read(); }"
         );
-        assert!(document(&result).diagnostics(false).is_empty());
+        assert_eq!(document(&result).diagnostics(false), Vec::new());
         assert_eq!(renamed(text, "read(); Label", "inspect"), result);
     }
 
     #[test]
     fn interface_method_rename_coordinates_contract_implementations_and_dispatch() {
         let text = "fn main() { interface Named { fn name(self) -> String; } class A {} class B {} impl Named for A { fn name(self) -> String { \"a\" } } impl Named for B { fn name(self) -> String { \"b\" } } fn inspect<T>(x:T) where T: Named { x.name(); } let a = A{}; a.name(); let erased: Named = a; erased.name(); }";
-        assert!(document(text).diagnostics(false).is_empty());
+        assert_eq!(document(text).diagnostics(false), Vec::new());
         let result = renamed(text, "name(self)", "label");
         assert_eq!(result, text.replace("name(", "label("));
-        assert!(document(&result).diagnostics(false).is_empty());
+        assert_eq!(document(&result).diagnostics(false), Vec::new());
         assert_eq!(
             renamed(text, "name(self) -> String { \"a\"", "label"),
             result

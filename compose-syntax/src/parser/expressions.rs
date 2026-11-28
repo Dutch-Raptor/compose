@@ -455,21 +455,20 @@ pub(in crate::parser) fn err_unclosed_delim(
     open_marker: Marker,
     expected_closing: SyntaxKind,
 ) {
-    let closing_delim_label;
-    if p.current().is_closing_delimiter() {
-        closing_delim_label = Some(eco_format!(
+    let closing_delim_label = if p.current().is_closing_delimiter() {
+        Some(eco_format!(
             "unexpected closing delimiter `{}`",
             p.current().descriptive_name()
-        ));
+        ))
     } else if p.end() {
-        closing_delim_label = None;
+        None
     } else {
-        closing_delim_label = Some(eco_format!(
+        Some(eco_format!(
             "expected closing `{}`, but found `{}`",
             expected_closing.descriptive_name(),
             p.current_text()
-        ));
-    }
+        ))
+    };
 
     let closing_span = p.current_span();
     let open_span = p[open_marker].span();

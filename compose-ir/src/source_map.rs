@@ -57,7 +57,6 @@ impl SourceMap {
     }
 
     /// Iterates over provenance entries in stable identity order.
-    #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (SourceId, &SourceOrigin)> {
         self.origins
             .iter()

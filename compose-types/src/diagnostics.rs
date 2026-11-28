@@ -292,8 +292,7 @@ impl TypeDiagnostic {
         {
             let paths = inferred
                 .as_ref()
-                .map(|ty| ty.unknown_paths(|u| u.causes.contains(&self.id)))
-                .unwrap_or_default();
+                .map_or_default(|ty| ty.unknown_paths(|u| u.causes.contains(&self.id)));
             if let Some(ty) = inferred.as_ref().filter(|_| !paths.is_empty()) {
                 let mut hole_names = std::collections::BTreeMap::new();
                 for path in &paths {

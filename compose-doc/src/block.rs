@@ -305,7 +305,7 @@ mod tests {
         let header =
             parse_block_header("compose error(E0001, E0002)").expect("failed to parse header");
         assert_eq!(header.expected_errors, vec!["E0001", "E0002"]);
-        assert!(header.expected_warnings.is_empty());
+        assert_eq!(header.expected_warnings, Vec::<String>::new());
         assert!(!header.stdout);
         assert_eq!(header.lang, "compose");
     }
@@ -316,6 +316,6 @@ mod tests {
             parse_block_header("output warn(E0001, E0002) stdout").expect("failed to parse header");
         assert_eq!(header.expected_warnings, vec!["E0001", "E0002"]);
         assert!(header.stdout);
-        assert!(header.expected_errors.is_empty());
+        assert_eq!(header.expected_errors, Vec::<String>::new());
     }
 }

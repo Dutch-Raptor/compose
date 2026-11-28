@@ -45,14 +45,6 @@ impl ImplementedFn {
     fn implementation_required(self) -> bool {
         self == ImplementedFn::Required
     }
-
-    pub fn from_is_interface(is_interface: bool) -> Self {
-        if is_interface {
-            ImplementedFn::Optional
-        } else {
-            ImplementedFn::Required
-        }
-    }
 }
 
 pub fn fn_item(p: &mut Parser, receivers: Receivers, implementation: ImplementedFn) {

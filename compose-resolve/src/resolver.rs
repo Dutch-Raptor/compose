@@ -1297,7 +1297,7 @@ mod tests {
     #[test]
     fn associated_type_declaration_without_a_name_recovers() {
         let world = TestWorld::from_body("interface Iterator { type ; }");
-        assert!(!world.syntax_errors().is_empty());
+        assert_ne!(world.syntax_errors(), Vec::new());
         let source = world.entrypoint_src();
         let mut ids = ExprIdTable::new();
         ids.visit_node(source.root_node());

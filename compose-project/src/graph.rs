@@ -107,7 +107,6 @@ impl ModuleGraph {
     }
 
     /// Iterates over module identities and nodes in declaration order.
-    #[must_use]
     pub fn modules(&self) -> impl ExactSizeIterator<Item = (ModuleId, &ModuleNode)> {
         self.modules
             .iter()
