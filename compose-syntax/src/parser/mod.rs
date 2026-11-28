@@ -146,7 +146,6 @@ impl Index<Marker> for Parser<'_> {
 /// - `text`: The original source text being parsed.
 /// - `lexer`: The tokenizer that produces a stream of tokens from the input text.
 /// - `token`: The current token the parser is examining.
-/// - `balanced`: Internal state used for delimiter tracking (e.g., braces, parentheses).
 /// - `nodes`: The flat list of syntax nodes making up the CST. Includes nested
 ///   structures via `SyntaxNode::Inner` and error recovery via `SyntaxNode::Error`.
 #[derive(Debug)]
@@ -159,9 +158,6 @@ pub struct Parser<'s> {
 
     /// The current token being examined by the parser.
     pub(crate) token: Token,
-
-    /// Tracks whether the parser is currently inside a balanced region (e.g., matching braces).
-    balanced: bool,
 
     /// The list of syntax nodes produced during parsing.
     ///
@@ -356,7 +352,6 @@ impl<'s> Parser<'s> {
         message: impl Into<EcoString>,
         recover_set: Option<SyntaxSet>,
     ) -> &mut SyntaxError {
-        self.balanced &= !self.token.kind.is_grouping();
         let message = match message.into() {
             message if message.is_empty() => eco_format!("unexpected token {:?}", self.token.kind),
             message => message,
@@ -472,7 +467,6 @@ impl<'s> Parser<'s> {
         } else if kind == SyntaxKind::Ident && self.token.kind.is_keyword() {
             self.current_expected(&format!("{kind:?}"));
         } else {
-            self.balanced &= !kind.is_grouping();
             self.expected(&format!("{kind:?}"));
         }
         at
@@ -561,7 +555,6 @@ impl<'s> Parser<'s> {
             text,
             lexer,
             token,
-            balanced: true,
             nodes,
             nodes_created: 0,
             last_error_at: None,

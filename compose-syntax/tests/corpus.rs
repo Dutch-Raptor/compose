@@ -68,6 +68,54 @@ const PROBES: &[(&str, &str)] = &[
     ("destructuring-parenthesized-item", "let [(a)] = b"),
 ];
 
+/// Broken modules whose delimiter recovery the parser milestones track.
+///
+/// Each one breaks a delimiter inside `f` and is followed by `fn g`, which should stay
+/// its own item.
+const MODULE_PROBES: &[(&str, &str)] = &[
+    (
+        "inner-brace-missing",
+        "fn f() {
+    if (x) {
+        a()
+        b()
+}
+fn g() {}
+",
+    ),
+    ("condition-without-paren", "fn f() { if x } fn g() { 1 }
+"),
+    (
+        "block-closed-by-paren-in-item",
+        "fn f() {
+    foo({ let a = 1 + ), 2);
+}
+fn g() {}
+",
+    ),
+    (
+        "bracket-for-brace",
+        "fn f() {
+    if (a) { b ]
+}
+fn g() {}
+",
+    ),
+    ("paren-for-pipe", "fn f() {
+    { |a, b) c }
+}
+fn g() {}
+"),
+    (
+        "function-brace-missing",
+        "fn f() {
+    a()
+
+fn g() {}
+",
+    ),
+];
+
 /// Tokens inserted by the insertion mutation, chosen by position so each is exercised.
 const INSERTED: &[&str] = &[
     "(", ")", "{", "}", "[", "]", ",", ";", "let", "=", "+", "|", "fn", ".", ":", "=>",
@@ -151,7 +199,7 @@ fn corpus_matches_the_recorded_baseline() {
     }
 }
 
-/// Returns every example program, then every probe, in a stable order.
+/// Returns every example program, then every body probe and module probe, in a stable order.
 fn corpus() -> Vec<Source> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
@@ -174,7 +222,12 @@ fn corpus() -> Vec<Source> {
         text: (*text).to_owned(),
         grammar: Grammar::Body,
     });
-    examples.chain(probes).collect()
+    let module_probes = MODULE_PROBES.iter().map(|(name, text)| Source {
+        name: format!("probe/{name}"),
+        text: (*text).to_owned(),
+        grammar: Grammar::Module,
+    });
+    examples.chain(probes).chain(module_probes).collect()
 }
 
 /// Appends every Compose program under `dir` to `files`.
