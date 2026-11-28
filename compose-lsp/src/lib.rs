@@ -130,7 +130,7 @@ impl Session {
     #[must_use]
     pub fn exit_status(&self) -> Option<std::result::Result<(), &str>> {
         match &self.phase {
-            Phase::Exited(status) => Some(status.as_ref().map(|()| ()).map_err(String::as_str)),
+            Phase::Exited(status) => Some(status.as_ref().copied().map_err(String::as_str)),
             _ => None,
         }
     }
@@ -334,7 +334,7 @@ impl Server {
             let document = self
                 .workspace
                 .document(uri.clone(), version, text, &self.library)?;
-            self.publish(outbox, &document)?;
+            self.publish(outbox, &document);
             self.documents.insert(uri, document);
         }
         Ok(())
@@ -382,16 +382,9 @@ impl Server {
                     )
                 })
             }
-            "textDocument/references" => parse::<ReferenceParams>(request.params).map(|params| {
-                json!(
-                    self.documents
-                        .get(&params.text_document_position.text_document.uri)
-                        .map_or_else(Vec::new, |document| document.references(
-                            params.text_document_position.position,
-                            params.context.include_declaration
-                        ))
-                )
-            }),
+            "textDocument/references" => {
+                parse::<ReferenceParams>(request.params).map(|params| self.references(&params))
+            }
             "textDocument/prepareRename" => parse::<TextDocumentPositionParams>(request.params)
                 .map(|params| {
                     json!(
@@ -423,23 +416,9 @@ impl Server {
                     )
                 })
             }
-            "textDocument/codeAction" => parse::<CodeActionParams>(request.params).map(|params| {
-                if params.context.only.as_ref().is_some_and(|kinds| {
-                    !kinds
-                        .iter()
-                        .any(|kind| kind.as_str().is_empty() || kind == &CodeActionKind::QUICKFIX)
-                }) {
-                    return json!([]);
-                }
-                json!(self.documents.get(&params.text_document.uri).map_or_else(
-                    Vec::new,
-                    |document| document.code_actions(
-                        params.range,
-                        self.client.versioned_edits,
-                        self.client.related_information
-                    )
-                ))
-            }),
+            "textDocument/codeAction" => {
+                parse::<CodeActionParams>(request.params).map(|params| self.code_actions(&params))
+            }
             _ => {
                 return Response::new_err(
                     request.id,
@@ -460,6 +439,39 @@ impl Server {
                 error.to_string(),
             ),
         }
+    }
+
+    /// Lists the references to the symbol at a position in an open document.
+    fn references(&self, params: &ReferenceParams) -> Value {
+        json!(
+            self.documents
+                .get(&params.text_document_position.text_document.uri)
+                .map_or_else(Vec::new, |document| document.references(
+                    params.text_document_position.position,
+                    params.context.include_declaration
+                ))
+        )
+    }
+
+    /// Lists the quick fixes in a range of an open document, or none when the client
+    /// asked only for kinds other than quick fixes.
+    fn code_actions(&self, params: &CodeActionParams) -> Value {
+        if params.context.only.as_ref().is_some_and(|kinds| {
+            !kinds
+                .iter()
+                .any(|kind| kind.as_str().is_empty() || kind == &CodeActionKind::QUICKFIX)
+        }) {
+            return json!([]);
+        }
+        json!(
+            self.documents
+                .get(&params.text_document.uri)
+                .map_or_else(Vec::new, |document| document.code_actions(
+                    params.range,
+                    self.client.versioned_edits,
+                    self.client.related_information
+                ))
+        )
     }
 
     /// Formats an open document and returns at most one whole-document edit.
@@ -580,7 +592,7 @@ impl Server {
                 Self::send_diagnostics(
                     outbox,
                     PublishDiagnosticsParams::new(document.uri.clone(), vec![], None),
-                )?;
+                );
             }
             buffers.push((uri, document.version, document.text.clone()));
         }
@@ -596,7 +608,7 @@ impl Server {
             let document = self
                 .workspace
                 .document(uri.clone(), version, text, &self.library)?;
-            self.publish(outbox, &document)?;
+            self.publish(outbox, &document);
             self.documents.insert(uri, document);
         }
         Ok(())
@@ -618,7 +630,7 @@ impl Server {
                     text.text,
                     &self.library,
                 )?;
-                self.publish(outbox, &document)?;
+                self.publish(outbox, &document);
                 self.documents.insert(text.uri.clone(), document);
                 self.refresh_program_documents(outbox, &text.uri)?;
             }
@@ -650,7 +662,7 @@ impl Server {
                     text,
                     &self.library,
                 )?;
-                self.publish(outbox, &document)?;
+                self.publish(outbox, &document);
                 self.documents
                     .insert(params.text_document.uri.clone(), document);
                 self.refresh_program_documents(outbox, &params.text_document.uri)?;
@@ -662,7 +674,7 @@ impl Server {
                 Self::send_diagnostics(
                     outbox,
                     PublishDiagnosticsParams::new(params.text_document.uri.clone(), vec![], None),
-                )?;
+                );
                 self.refresh_program_documents(outbox, &params.text_document.uri)?;
             }
             // No work is queued: cancellation and optional client notifications
@@ -673,7 +685,7 @@ impl Server {
     }
 
     /// Publishes the current diagnostics for one checked document.
-    fn publish(&self, outbox: &mut Outbox, document: &Document) -> Result<()> {
+    fn publish(&self, outbox: &mut Outbox, document: &Document) {
         Self::send_diagnostics(
             outbox,
             PublishDiagnosticsParams::new(
@@ -681,18 +693,17 @@ impl Server {
                 document.diagnostics(self.client.related_information),
                 Some(document.version),
             ),
-        )
+        );
     }
 
     /// Queues a diagnostics notification for the host to send.
-    fn send_diagnostics(outbox: &mut Outbox, params: PublishDiagnosticsParams) -> Result<()> {
+    fn send_diagnostics(outbox: &mut Outbox, params: PublishDiagnosticsParams) {
         outbox
             .messages
             .push(Message::Notification(Notification::new(
                 "textDocument/publishDiagnostics".into(),
                 params,
             )));
-        Ok(())
     }
 }
 
