@@ -165,9 +165,9 @@ impl Repeat {
 
     /// Handles the token after the previous element, or at the start of the list.
     ///
-    /// Consumes at most one token: a separator, a mistyped separator, or a token the
-    /// previous element made no progress on. Returns `None` when a rule around the list can
-    /// use the token, which ends the list.
+    /// Consumes a separator, a mistyped separator, or a token the previous element made no
+    /// progress on together with a separator after it. Returns `None` when a rule around the
+    /// list can use the token, which ends the list.
     fn close_previous(&self, p: &mut Parser, outer: SyntaxSet) -> Option<()> {
         let Some(previous) = self.previous else {
             // A separator before the first element stands for a missing element.
@@ -187,6 +187,11 @@ impl Repeat {
                 return None;
             }
             p.skip_unexpected(self.expected_element_description);
+            // The skipped token takes the element's place, so a separator after it is the
+            // one between elements.
+            if self.at_separator(p) && !self.at_end(p) {
+                p.eat();
+            }
             return Some(());
         }
         let Some(separator) = self.separator else {
@@ -206,7 +211,7 @@ impl Repeat {
     /// Consumes the separators at the current token, reporting each as a missing element.
     ///
     /// Runs after [`close_previous`](Self::close_previous), which has already consumed the
-    /// one separator that may stand between two elements.
+    /// separator or mistyped separator that may stand between two elements.
     fn skip_empty_slots(&self, p: &mut Parser) {
         while self.at_separator(p) && !p.at_set(self.stop) {
             p.expected(self.expected_element_description);
@@ -334,19 +339,21 @@ mod tests {
     }
 
     #[test]
-    fn a_separator_after_a_skipped_token_reports_a_missing_element() {
+    fn a_separator_after_a_skipped_token_separates_it_from_the_next_element() {
         assert_eq!(
             errors("[a ?, b]"),
-            [
-                error(MISSING_COMMA, Some("help: insert `,` here"), 2..2),
-                error("expected an array element, got Comma", None, 4..5),
-            ]
+            [error(MISSING_COMMA, Some("help: insert `,` here"), 2..2)]
         );
         assert_eq!(
             errors("[a, ?, b]"),
+            [error("expected an array element, got Question", None, 4..5)]
+        );
+        // Only the first separator after the skipped token stands between elements.
+        assert_eq!(
+            errors("[a, ?,, b]"),
             [
                 error("expected an array element, got Question", None, 4..5),
-                error("expected an array element, got Comma", None, 5..6),
+                error("expected an array element, got Comma", None, 6..7),
             ]
         );
     }
