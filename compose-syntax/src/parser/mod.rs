@@ -537,7 +537,7 @@ impl<'s> Parser<'s> {
             && let Some(existing) = self.error_here_mut()
         {
             existing.with_note(eco_format!(
-                "expected `{}` to close the group opened earlier",
+                "expected {} to close the group opened earlier",
                 expected_closing.descriptive_name()
             ));
             return false;

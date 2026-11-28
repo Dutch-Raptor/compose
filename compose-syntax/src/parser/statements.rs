@@ -116,7 +116,7 @@ pub fn let_binding(p: &mut Parser) {
 
         err.with_code(&E0003_EXPECTED_BINDING_AFTER_LET)
             .with_label_message(eco_format!(
-                "expected a pattern but found `{}`",
+                "expected a pattern but found {}",
                 got.descriptive_name()
             ))
             .with_hint(eco_format!(
@@ -215,7 +215,7 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
             let found = p.current().descriptive_name();
             p.insert_error_here("expected a semicolon after a statement")
                 .with_code(&E0006_UNTERMINATED_STATEMENT)
-                .with_label_message(eco_format!("expected `;`, found `{found}`"));
+                .with_label_message(eco_format!("expected `;`, found {found}"));
         }
     }
 }

@@ -169,7 +169,9 @@ fn err_assign_in_expr_context(p: &mut Parser) {
         "Not at an assignment"
     );
     let current = p.current();
-    let op = current.descriptive_name();
+    let op = current
+        .fixed_text()
+        .expect("an assignment operator is written as fixed text");
     let is_eq = current == SyntaxKind::Eq;
     let lhs_text = p.last_text().to_owned();
 
@@ -457,14 +459,14 @@ pub(in crate::parser) fn err_unclosed_delim(
 ) {
     let closing_delim_label = if p.current().is_closing_delimiter() {
         Some(eco_format!(
-            "unexpected closing delimiter `{}`",
+            "unexpected closing delimiter {}",
             p.current().descriptive_name()
         ))
     } else if p.end() {
         None
     } else {
         Some(eco_format!(
-            "expected closing `{}`, but found `{}`",
+            "expected closing {}, but found `{}`",
             expected_closing.descriptive_name(),
             p.current_text()
         ))
@@ -478,7 +480,7 @@ pub(in crate::parser) fn err_unclosed_delim(
         .with_code(&E0001_UNCLOSED_DELIMITER)
         // label on the opening delimiter
         .with_label_message(eco_format!(
-            "unclosed `{}` starts here",
+            "unclosed {} starts here",
             expected_closing
                 .matching_delimiter()
                 .unwrap()
@@ -486,7 +488,7 @@ pub(in crate::parser) fn err_unclosed_delim(
         ))
         // trailing note
         .with_note(eco_format!(
-            "expected `{}` to match the opening delimiter",
+            "expected {} to match the opening delimiter",
             expected_closing.descriptive_name()
         ));
 
