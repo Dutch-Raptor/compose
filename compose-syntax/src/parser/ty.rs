@@ -2,9 +2,16 @@
 
 use crate::SyntaxKind;
 use crate::parser::{Parser, Repeat, Separator};
-use crate::set::{TERMINATOR, syntax_set};
+use crate::set::{STATEMENT_ANCHORS, SyntaxSet, TERMINATOR, syntax_set};
 use compose_error_codes::E0009_ARGS_MISSING_COMMAS;
 use compose_utils::trace_fn;
+
+/// Tokens that end a type or follow one, such as a body's `{` or a default's `=`.
+///
+/// A missing type leaves them for the rule that needs them.
+const TYPE_FOLLOW: SyntaxSet = TERMINATOR.union(STATEMENT_ANCHORS).union(syntax_set![
+    LeftBrace, Eq, Comma, WhereKW, Arrow, ThinArrow, ForKW, Plus
+]);
 
 /// Parses one type expression, including function and nominal applications.
 pub fn parse_type(p: &mut Parser) {
@@ -26,7 +33,8 @@ pub fn parse_type(p: &mut Parser) {
         SyntaxKind::Lt => parse_projection_type(p),
         _ => {
             p.expect(SyntaxKind::Ident);
-            if !p.current().is_terminator() {
+            // A token no rule around the type can use is part of the broken type.
+            if !p.at_set(TYPE_FOLLOW) && !p.at_recovery() {
                 p.eat();
             }
             p.wrap(m, SyntaxKind::MissingType);
@@ -290,6 +298,29 @@ mod tests {
         collect_type_kinds(&missing, &mut kinds);
         assert_eq!(kinds, [SyntaxKind::MissingType]);
         assert!(!missing.errors().is_empty());
+    }
+
+    #[test]
+    fn a_missing_type_leaves_what_follows_it_to_the_enclosing_rule() {
+        for text in [
+            "extension H for { fn half(self) -> Int { 1 } }",
+            "impl Shape for { fn area(self) -> Int { 1 } }",
+            "fn f() -> { 1 }",
+            "fn f(a: , b: Int) {}",
+            "fn f(a: = 1) {}",
+            "fn f<T>(a: T) where T: { }",
+            "fn f() { let x: = 1; }",
+            "fn f() { let g = { x: => x }; }",
+        ] {
+            let root = crate::test_utils::test_parse_module(text);
+            assert_eq!(root.errors().len(), 1, "{text}: {:#?}", root.errors());
+        }
+    }
+
+    #[test]
+    fn a_missing_type_consumes_a_token_nothing_else_can_use() {
+        let root = crate::test_utils::test_parse_module("fn f() { let x: 5 = 1; }");
+        assert_eq!(root.errors().len(), 1, "{:#?}", root.errors());
     }
 
     #[test]
