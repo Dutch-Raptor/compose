@@ -54,9 +54,8 @@ shape/public-let
   validation 14..17 `let` bindings cannot be public
   semantic 42..43 expected String, found Int
 shape/named-argument-equals
-  semantic 65..66 unresolved symbol `b`
-  syntax 67..68 assignments are not allowed in expression contexts
-  semantic 86..87 expected String, found Int
+  validation 71..72 named arguments use `:`, not `=`
+  semantic 90..91 expected String, found Int
 probe/missing-rhs
 probe/missing-rhs-typed-use
   follow-on 39..40 expected String, found Int

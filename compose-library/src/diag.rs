@@ -461,6 +461,16 @@ impl From<ValidationDiagnostic> for SourceDiagnostic {
                         .delete_node(&removal)
                         .build(),
                 ),
+            ValidationDiagnostic::NamedArgumentEquals {
+                separator,
+                replacement,
+            } => Self::error(separator, "named arguments use `:`, not `=`")
+                .with_label_message("expected `:` here")
+                .with_fix(
+                    FixBuilder::new("write `:`", separator)
+                        .replace_node(&replacement, ":")
+                        .build(),
+                ),
             ValidationDiagnostic::PublicLet {
                 modifier,
                 removal,

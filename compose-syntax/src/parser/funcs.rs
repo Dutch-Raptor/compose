@@ -215,9 +215,16 @@ fn arg(p: &mut Parser) {
     had_modifiers |= p.eat_if(SyntaxKind::MutKW);
 
     let m = p.marker();
-    expressions::code_expression(p);
+    // `name = value` reads as the named argument `name: value`; validation reports the
+    // `=`. Any other assignment stays an assignment in an expression context.
+    let equals = p.at(SyntaxKind::Ident) && p.peek_at(SyntaxKind::Eq);
+    if equals {
+        p.eat();
+    } else {
+        expressions::code_expression(p);
+    }
 
-    if p.eat_if(SyntaxKind::Colon) {
+    if p.eat_if(SyntaxKind::Colon) || (equals && p.eat_if(SyntaxKind::Eq)) {
         if p[m].kind() != SyntaxKind::Ident {
             p.expected_at(m, "identifier");
         }

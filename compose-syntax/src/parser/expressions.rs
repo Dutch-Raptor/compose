@@ -606,17 +606,18 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_assignment_in_expression_context() {
+    fn a_name_assigned_in_an_argument_list_parses_as_a_named_argument() {
         assert_parse_tree!(
             "foo(v = 1);",
             FuncCall [
                 Ident("foo")
                 Args [
                     LeftParen
-                    Ident("v")
-                    Error(E0002_INVALID_ASSIGNMENT)
-                    Eq
-                    Int("1")
+                    Named [
+                        Ident("v")
+                        Eq
+                        Int("1")
+                    ]
                     RightParen
                 ]
             ]

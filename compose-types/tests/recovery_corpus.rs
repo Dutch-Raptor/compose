@@ -66,7 +66,7 @@ let y: Str = x;",
     ),
     (
         "named-argument-equals",
-        "fn f(a: Int, b: Int) -> Int { a + b }
+        "fn f(a: Int, b: Int = 0) -> Int { a + b }
 let r = f(1, b = 2);
 let s: Str = r;",
     ),

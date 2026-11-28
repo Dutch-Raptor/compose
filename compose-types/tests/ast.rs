@@ -1575,6 +1575,25 @@ fn a_public_let_is_reported_once_and_keeps_its_value() {
 }
 
 #[test]
+fn a_named_argument_written_with_equals_is_checked_as_named() {
+    let text = "fn f(a: Int, b: Int = 0) -> Int { a + b } let r = f(1, b = true); let s: Bool = r;";
+    let report = check(text);
+    let messages: Vec<_> = report
+        .source_diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.message.to_string())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "expected Int, found Bool",
+            "named arguments use `:`, not `=`",
+            "expected Bool, found Int"
+        ]
+    );
+}
+
+#[test]
 fn unknown_values_block_cascades_without_hiding_independent_errors() {
     let text = "let x = missing; let y = x; y(1); fn bad() -> Bool { 4 }";
     let report = check_recovering(text, compose_test_support::Stage::Resolve, &["E0011"]);

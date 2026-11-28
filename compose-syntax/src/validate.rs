@@ -31,6 +31,13 @@ pub enum ValidationDiagnostic {
         /// The binding that carries the modifier.
         binding: Span,
     },
+    /// A named argument written `name = value` instead of `name: value`.
+    NamedArgumentEquals {
+        /// The `=` separator.
+        separator: Span,
+        /// The `=` and the whitespace before it, which writing `:` replaces.
+        replacement: Span,
+    },
 }
 
 impl ValidationDiagnostic {
@@ -38,6 +45,7 @@ impl ValidationDiagnostic {
     pub const fn span(&self) -> Span {
         match self {
             Self::PublicBlockItem { modifier, .. } | Self::PublicLet { modifier, .. } => *modifier,
+            Self::NamedArgumentEquals { separator, .. } => *separator,
         }
     }
 }
@@ -55,6 +63,10 @@ fn visit(node: &SyntaxNode, diagnostics: &mut Vec<ValidationDiagnostic>) {
     let statement_list = is_statement_list(node.kind());
     for child in node.children() {
         if let Some(diagnostic) = public_let(child) {
+            diagnostics.push(diagnostic);
+        } else if node.kind() == SyntaxKind::Args
+            && let Some(diagnostic) = named_argument_equals(child)
+        {
             diagnostics.push(diagnostic);
         } else if statement_list && let Some(diagnostic) = public_block_item(child) {
             diagnostics.push(diagnostic);
@@ -107,6 +119,29 @@ fn public_block_item(entry: &SyntaxNode) -> Option<ValidationDiagnostic> {
         modifier,
         removal,
         item: entry.span(),
+    })
+}
+
+/// Reports `=` as the separator of `argument` when it is a named argument.
+///
+/// A parameter default also uses `=`, but parameters never sit in an argument list.
+fn named_argument_equals(argument: &SyntaxNode) -> Option<ValidationDiagnostic> {
+    if argument.kind() != SyntaxKind::Named {
+        return None;
+    }
+    let children = argument.children().as_slice();
+    let index = children
+        .iter()
+        .position(|child| child.kind() == SyntaxKind::Eq)?;
+    let separator = children[index].span();
+    let replacement = children[..index]
+        .iter()
+        .rev()
+        .take_while(|child| child.kind() == SyntaxKind::WhiteSpace)
+        .fold(separator, |span, space| Span::join(space.span(), span));
+    Some(ValidationDiagnostic::NamedArgumentEquals {
+        separator,
+        replacement,
     })
 }
 
@@ -195,6 +230,34 @@ fn f() { pub let y = 2; y }";
     fn a_public_let_at_module_level_stays_a_syntax_error() {
         let root = test_parse_module("pub let x = 1;");
         assert!(!root.errors().is_empty());
+    }
+
+    #[test]
+    fn a_named_argument_written_with_equals_is_named() {
+        let text = "f(1, b = 2, c: 3)";
+        let root = test_parse(text);
+        assert!(root.errors().is_empty(), "{:?}", root.errors());
+        let diagnostics = validate(&root);
+        let [ValidationDiagnostic::NamedArgumentEquals { replacement, .. }] = diagnostics[..]
+        else {
+            panic!("expected one named argument with `=`: {diagnostics:?}");
+        };
+        assert_eq!(&text[replacement.range().expect("in source")], " =");
+    }
+
+    #[test]
+    fn other_assignments_in_arguments_stay_syntax_errors() {
+        for text in ["f(x.y = 1)", "f((a = 1))"] {
+            let root = test_parse(text);
+            assert!(!root.errors().is_empty(), "{text}");
+            assert!(validate(&root).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_parameter_default_is_not_a_named_argument() {
+        let root = test_parse_module("fn f(a: Int = 1) {}");
+        assert!(validate(&root).is_empty());
     }
 
     #[test]
