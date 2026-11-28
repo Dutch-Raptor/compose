@@ -126,13 +126,16 @@ impl Span {
     }
 
     /// Returns the smallest same-file span covering both inputs.
-    /// Detached inputs defer to the attached input.
+    /// Detached inputs defer to the attached input, and two detached inputs join to a
+    /// detached span.
     pub fn join(left: Span, right: Span) -> Span {
         if left.id() != right.id() {
             return left.or(right);
         }
 
-        let id = left.or(right).id().unwrap();
+        let Some(id) = left.id() else {
+            return left;
+        };
 
         let (start, end) = match (left.range(), right.range()) {
             (None, _) => return right,
@@ -229,6 +232,11 @@ mod tests {
         let packed = Span::pack(test_file_id(), 0);
         assert_eq!(packed.id(), Some(test_file_id()));
         assert_eq!(packed.range(), Some(0..0));
+    }
+
+    #[test]
+    fn joining_two_detached_spans_is_detached() {
+        assert!(Span::join(Span::detached(), Span::detached()).is_detached());
     }
 
     #[test]
