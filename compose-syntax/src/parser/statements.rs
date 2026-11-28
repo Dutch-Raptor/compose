@@ -12,7 +12,7 @@ use crate::parser::ty::parse_type;
 use crate::parser::{ExprContext, pattern};
 use crate::parser::{Parsed, Parser, Repeat};
 use crate::precedence::Precedence;
-use crate::set::{ASSIGN_OP, MODULE_ITEMS, STATEMENT_ANCHORS, SyntaxSet, syntax_set};
+use crate::set::{ASSIGN_OP, MODULE_ITEMS, STATEMENT_ANCHORS, syntax_set};
 use crate::{SyntaxNode, set};
 use compose_error_codes::{
     E0003_EXPECTED_BINDING_AFTER_LET, E0006_UNTERMINATED_STATEMENT,
@@ -124,7 +124,7 @@ pub fn let_binding(p: &mut Parser) {
             ));
 
         // Preserve the initializer boundary so the rest of the statement remains useful.
-        p.recover_until(syntax_set!(Eq, End, LineBreak, RightBrace));
+        p.recover_until(syntax_set!(Eq, End, LineBreak));
     } else {
         let _ = pattern::pattern(p, false, false, &mut HashSet::new());
     }
@@ -156,13 +156,13 @@ pub fn let_binding(p: &mut Parser) {
     p.wrap(m, SyntaxKind::LetBinding)
 }
 
-/// Parses executable body contents until `end_set` without consuming the end.
+/// Parses executable body contents to the end of the input or of the group around them.
 ///
 /// Static items are valid in bodies and are delegated to `items`. Non-self-
 /// terminating statements must end with `;`; a missing terminator produces an
 /// insertion fix while retaining the following source for recovery.
-pub fn code(p: &mut Parser, end_set: SyntaxSet) {
-    let mut statements = Repeat::new(end_set, "a statement").anchored(STATEMENT_ANCHORS);
+pub fn code(p: &mut Parser) {
+    let mut statements = Repeat::new(syntax_set!(End), "a statement").anchored(STATEMENT_ANCHORS);
     while let Some(p) = &mut statements.next(p) {
         if p.eat_if(SyntaxKind::Semicolon) {
             continue;
@@ -186,7 +186,7 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
                 .contains(node.kind())
         });
 
-        if is_self_terminating || p.end() || p.at_set(end_set) || p.eat_if(SyntaxKind::Semicolon) {
+        if is_self_terminating || p.end() || p.eat_if(SyntaxKind::Semicolon) {
             continue;
         }
 
@@ -195,7 +195,7 @@ pub fn code(p: &mut Parser, end_set: SyntaxSet) {
             continue;
         }
 
-        if p.had_leading_newline() || p.at(SyntaxKind::RightBrace) || p.at_set(STATEMENT_ANCHORS) {
+        if p.had_leading_newline() || p.at_set(STATEMENT_ANCHORS) {
             let stmt_span = p
                 .last_node()
                 .map(SyntaxNode::span)

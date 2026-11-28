@@ -120,10 +120,7 @@ pub fn code_expr_prec(p: &mut Parser, ctx: ExprContext, min_prec: Precedence) {
                 break;
             }
             let group = p.open(SyntaxKind::LeftBracket);
-            {
-                let p = &mut p.in_group(SyntaxKind::RightBracket);
-                code_expression(p);
-            }
+            code_expression(p);
             p.close(group);
             p.wrap(m, SyntaxKind::IndexAccess);
             continue;
@@ -264,13 +261,7 @@ fn primary_expr(p: &mut Parser, ctx: ExprContext) {
                 .with_hint("expressions can be values, operations, function calls, blocks, etc.");
         }
         _ => {
-            let recover = p.recovery().union(syntax_set!(
-                LineBreak,
-                Semicolon,
-                RightBrace,
-                RightParen,
-                RightBracket
-            ));
+            let recover = p.recovery().union(syntax_set!(LineBreak, Semicolon));
             err_expected_expression(p, Some(recover));
         }
     }
@@ -360,7 +351,7 @@ fn import(p: &mut Parser) {
 
     if let Some(group) = p.open_if(SyntaxKind::LeftBrace) {
         let mut items = Repeat::separated(
-            syntax_set!(RightBrace),
+            syntax_set!(End),
             "an import item",
             Separator::comma("expected a comma between import items"),
         );
@@ -392,7 +383,7 @@ fn array(p: &mut Parser) {
     let group = p.open(SyntaxKind::LeftBracket);
 
     let mut elements = Repeat::separated(
-        syntax_set!(RightBracket),
+        syntax_set!(End),
         "an array element",
         Separator::comma("expected a comma between array elements"),
     );
@@ -416,7 +407,7 @@ pub fn block(p: &mut Parser) {
         return;
     };
 
-    statements::code(p, syntax_set!(End, RightBrace, RightParen, RightBracket));
+    statements::code(p);
     p.close(group);
 
     p.wrap(m, SyntaxKind::CodeBlock)
@@ -434,11 +425,8 @@ fn parenthesized(p: &mut Parser) {
     trace_fn!("parse_parenthesized");
     let m = p.marker();
     let group = p.open(SyntaxKind::LeftParen);
-    {
-        let p = &mut p.in_group(SyntaxKind::RightParen);
-        // A token that starts no expression is reported by the expression rule.
-        code_expr_prec(p, ExprContext::Expr, Precedence::Lowest);
-    }
+    // A token that starts no expression is reported by the expression rule.
+    code_expr_prec(p, ExprContext::Expr, Precedence::Lowest);
     p.close(group);
     p.wrap(m, SyntaxKind::Parenthesized);
 }

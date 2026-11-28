@@ -36,7 +36,7 @@ pub fn match_expr(p: &mut Parser) {
     let arms_group = p.expect_open(SyntaxKind::LeftBrace);
 
     let mut arms = Repeat::separated(
-        syntax_set!(RightBrace),
+        syntax_set!(End),
         "a match arm",
         Separator::comma("expected a comma between match arms"),
     );
@@ -155,7 +155,7 @@ fn destructure_map<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
 
     let mut sink = false;
     let mut items = Repeat::separated(
-        syntax_set!(RightBrace),
+        syntax_set!(End),
         "a destructuring item",
         Separator::comma("expected a comma between destructuring items"),
     );
@@ -180,7 +180,7 @@ fn destructure_array<'s>(p: &mut Parser<'s>, seen: &mut HashSet<&'s str>) {
 
     let mut sink = false;
     let mut items = Repeat::separated(
-        syntax_set!(RightBracket),
+        syntax_set!(End),
         "a destructuring item",
         Separator::comma("expected a comma between destructuring items"),
     );

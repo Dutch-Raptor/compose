@@ -16,12 +16,12 @@ use crate::set::{MODULE_ITEMS, STATEMENT_ANCHORS, SyntaxSet, TERMINATOR, syntax_
 
 use super::funcs::Receivers;
 
-/// Parses static items until `end_set` without consuming the terminating token.
+/// Parses static items to the end of the input or of the group around them.
 ///
 /// Empty semicolons are accepted between items. Any other non-item token is
 /// retained as an error node so callers can continue using the lossless tree.
-pub(super) fn module_contents(p: &mut Parser, end_set: SyntaxSet) {
-    let mut items = Repeat::new(end_set, "an item").anchored(STATEMENT_ANCHORS);
+pub(super) fn module_contents(p: &mut Parser) {
+    let mut items = Repeat::new(syntax_set!(End), "an item").anchored(STATEMENT_ANCHORS);
     while let Some(p) = &mut items.next(p) {
         if p.eat_if(SyntaxKind::Semicolon) {
             continue;
@@ -71,7 +71,7 @@ fn module_decl(p: &mut Parser) {
         let open = p.marker();
         let group = p.open(SyntaxKind::LeftBrace);
 
-        module_contents(p, syntax_set!(RightBrace));
+        module_contents(p);
 
         p.close(group);
         p.wrap(open, SyntaxKind::ModuleContents);

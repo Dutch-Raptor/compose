@@ -60,7 +60,7 @@ fn parse_fn_type(p: &mut Parser) {
     let parameters = p.marker();
     let group = p.expect_open(SyntaxKind::LeftParen);
     let mut parameter_types = Repeat::separated(
-        syntax_set!(RightParen),
+        syntax_set!(End),
         "a parameter type",
         Separator::comma("expected a comma between function parameter types"),
     );

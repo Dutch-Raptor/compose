@@ -144,7 +144,7 @@ fn parse_control_flow_block(p: &mut Parser, flow: ControlFlow) -> bool {
         p.wrap(open_delim, SyntaxKind::CodeBlock);
         return true;
     };
-    code(p, syntax_set!(RightBrace));
+    code(p);
     p.close(group);
     p.wrap(open_delim, SyntaxKind::CodeBlock);
 

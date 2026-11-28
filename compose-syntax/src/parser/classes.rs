@@ -23,7 +23,7 @@ pub fn class_decl(p: &mut Parser) {
     };
 
     let mut fields = Repeat::separated(
-        syntax_set!(RightBrace),
+        syntax_set!(End),
         "a class field",
         Separator::comma("expected a comma between class fields"),
     )
@@ -51,7 +51,7 @@ pub fn class_literal(p: &mut Parser) {
     let body = p.open(SyntaxKind::LeftBrace);
 
     let mut fields = Repeat::separated(
-        syntax_set!(RightBrace),
+        syntax_set!(End),
         "a class literal field",
         Separator::comma("expected a comma between class literal fields"),
     );

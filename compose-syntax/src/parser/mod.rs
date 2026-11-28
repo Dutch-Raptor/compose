@@ -27,7 +27,7 @@ use crate::node::{SyntaxErrorSeverity, SyntaxNode};
 use crate::parser::groups::{Closer, GroupEnd, Groups, closer_of};
 use crate::parser::items::module_contents;
 use crate::scanner::Scanner;
-use crate::set::{SyntaxSet, syntax_set};
+use crate::set::{GROUP_KEEP, SyntaxSet, syntax_set};
 use crate::{Lexer, Span, SyntaxError};
 use compose_utils::trace_log;
 use ecow::{EcoString, eco_format};
@@ -102,7 +102,7 @@ pub fn parse(text: &str, file_id: FileId) -> SyntaxNode {
 /// Unlike module source, a body fragment can contain executable statements.
 pub fn parse_body(text: &str, file_id: FileId) -> SyntaxNode {
     let mut p = Parser::new(text, 0, file_id);
-    statements::code(&mut p, syntax_set!(End));
+    statements::code(&mut p);
     p.finish_into(SyntaxKind::Code)
 }
 
@@ -110,7 +110,7 @@ pub fn parse_body(text: &str, file_id: FileId) -> SyntaxNode {
 pub fn parse_with_offset(text: &str, file_id: FileId, offset: usize) -> SyntaxNode {
     let mut p = Parser::new(text, offset, file_id);
 
-    module_contents(&mut p, syntax_set!(End));
+    module_contents(&mut p);
 
     p.finish_into(SyntaxKind::ModuleContents)
 }
@@ -222,6 +222,8 @@ struct OpenGroup {
     /// The closer that matches the opener.
     closer: SyntaxKind,
     end: GroupEnd,
+    /// The recovery set around the group, restored when it closes.
+    recovery: SyntaxSet,
 }
 
 /// A delimiter group a rule has entered with [`Parser::open`].
@@ -441,16 +443,6 @@ impl<'s> Parser<'s> {
         compose_utils::defer(self, move |p| p.recovery = outer)
     }
 
-    /// Scopes the recovery set to a delimited group that ends at `closer`.
-    ///
-    /// The group keeps the anchors and closers of the rules around it and drops their
-    /// separators, which cannot be reached from inside the group.
-    #[must_use = "the scope ends when the guard is dropped; bind it with `let p = &mut ...`"]
-    pub(crate) fn in_group(&mut self, closer: SyntaxKind) -> impl DerefMut<Target = Self> {
-        let set = self.recovery.intersect(crate::set::GROUP_KEEP).add(closer);
-        self.recovering(set)
-    }
-
     /// Returns the tokens that a rule enclosing the current one can use.
     pub(crate) fn recovery(&self) -> SyntaxSet {
         self.recovery
@@ -561,7 +553,8 @@ impl Parser<'_> {
     /// Consumes the current token, which must be `opener`, and enters its group.
     ///
     /// Until the returned group is closed, the token at the group's end reads as the end
-    /// of input, so no rule inside the group can consume past it.
+    /// of input, so no rule inside the group can consume past it. The recovery set inside
+    /// keeps only [`GROUP_KEEP`] of the set around, which closing the group restores.
     ///
     /// # Panics
     ///
@@ -614,6 +607,7 @@ impl Parser<'_> {
         }
 
         let group = self.open_groups.pop().expect("the group is open");
+        self.recovery = group.recovery;
         match group.end.closer {
             Closer::Matching => {
                 self.bump();
@@ -639,7 +633,9 @@ impl Parser<'_> {
             opener: self.token.node.span(),
             closer,
             end: self.groups.end_of(self.token.start),
+            recovery: self.recovery,
         };
+        self.recovery = self.recovery.intersect(GROUP_KEEP);
         self.bump();
         self.open_groups.push(group);
         Group {
@@ -1111,6 +1107,27 @@ mod tests {
                 .any(|label| label == "unexpected closing delimiter `)`"),
             "{labels:?}"
         );
+    }
+
+    #[test]
+    fn a_stray_closer_inside_a_group_is_skipped_by_its_list() {
+        let code = "f(1, ], 2);\nlet y = 2;";
+        let tree = crate::test_utils::test_parse(code);
+        let [error] = tree.errors().try_into().expect("one error");
+        let range = error.span.range().expect("a parse error has a source span");
+        assert_eq!(&code[range], "]");
+        fn find(node: &SyntaxNode, kind: SyntaxKind) -> Option<&SyntaxNode> {
+            if node.kind() == kind {
+                return Some(node);
+            }
+            node.children().find_map(|child| find(child, kind))
+        }
+        let args = find(&tree, SyntaxKind::Args).expect("the call has arguments");
+        let ints = args
+            .children()
+            .filter(|node| node.kind() == SyntaxKind::Int)
+            .count();
+        assert_eq!(ints, 2);
     }
 
     #[test]

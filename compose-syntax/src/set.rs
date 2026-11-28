@@ -145,13 +145,13 @@ pub const STATEMENT_ANCHORS: SyntaxSet = syntax_set![Semicolon, LetKW, FnKW, Pub
 /// is consumed as an error instead of ending the rule.
 pub const LINE_ANCHORS: SyntaxSet = syntax_set![LetKW, FnKW, PubKW];
 
-/// What a list keeps from the recovery set of the rule around it.
+/// What a group or a list keeps from the recovery set of the rules around it.
 ///
-/// Anchors and closers stay, because an element cannot run past them. The enclosing
-/// list's separators are dropped: inside a group, an outer `,` cannot be reached without
-/// first passing this group's closer.
-pub const GROUP_KEEP: SyntaxSet =
-    STATEMENT_ANCHORS.union(syntax_set![End, RightParen, RightBracket, RightBrace]);
+/// Anchors stay, because nothing inside can run past them. The separators of the rules
+/// around are dropped: inside a group, an outer `,` cannot be reached without first
+/// passing the group's end, and an element of a list ends at its own separator first.
+/// Closers need no entry, since a group's end reads as the end of input.
+pub const GROUP_KEEP: SyntaxSet = STATEMENT_ANCHORS.union(syntax_set![End]);
 
 pub const PATTERN_LEAF: SyntaxSet = syntax_set![Underscore, Ident, Int, Float, Str, Bool,];
 
