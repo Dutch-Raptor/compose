@@ -345,7 +345,65 @@ diagnostic and only the semantic diagnostics its neighbours earn, it is analysed
 under its obvious reading, and it formats. Follow-on and cascade totals in the
 recovery corpus do not rise. Met.
 
-## Milestone 6: stable node identity
+## Milestone 6: delimiter groups
+
+Recovery sets keep a broken rule inside its group only where a rule checks them:
+`Repeat`, the type rule, and two expression rules. Every other skip ignores nesting.
+`if x` or `match x` without `(` skips to the next `{`, which can lie past the
+enclosing `}` and inside the next item, and other skips stop at the first `}` or `|`
+at any depth. A missing closer ends up wherever the next rule happens to stop, so a
+function missing its `}` takes the next function in as a statement. This milestone
+matches delimiters before parsing and makes each group a bound that no rule inside
+it can pass. ADR 0038 records the decision and its alternatives.
+
+- A delimiter table, built from the token stream before parsing, records where
+  every `(`, `[`, and `{` group ends: at its closer, at a mistyped closer, or where
+  a missing closer belongs. `<` and `>` stay out, because `<` is also comparison.
+- Balanced delimiters are matched by structure alone and indentation is never
+  consulted, so correct but oddly indented code parses as before. Repair applies
+  only to groups that structure leaves unclosed:
+  1. A closer that matches an opener further out closes it, and the groups in
+     between are unclosed.
+  2. An unclosed group takes the closer of a nested group of its own kind when that
+     closer starts a line indented like the unclosed group's opener line and less
+     than the nested opener's line. The nested group is then the unclosed one, so
+     the error lands on the block whose `}` the indentation says is missing.
+  3. An unclosed group ends before the first line at its own level that is indented
+     no deeper than its opener's line, or where structure ended it when there is no
+     such line. A function missing its `}` therefore ends before the next item.
+  4. A closer that ends no group, or one that would close a group further out, is
+     the innermost group's mistyped closer when the next closer on its line would
+     close the group around that one, as in `foo({ let a = 1 + ), 2)`. A stray
+     closer that is the last token of an unclosed group is its mistyped closer, as
+     in `if (a) { b ]` followed by `}` on the next line.
+- The parser enters a group only through `p.open(..)`, which returns a `#[must_use]`
+  `Group` that `p.close(group)` consumes. Inside a group the token at its end reads
+  as `End`, so `Repeat`, `recover_until`, and every other skip stop there whatever
+  set they were given, and lookahead (`peek`, the scanner) sees no further either.
+  `close` reports tokens left in the group, then consumes the closer, reports a
+  mistyped closer once, or reports the unclosed group once. A skip consumes a group
+  it meets whole. `eat` refuses an opener, so no rule can enter a group without
+  bounding it.
+- With every rule bounded by its group, the closers leave `GROUP_KEEP` and the stop
+  sets that list only outer closers, and `in_group` and the unused `balanced` flag
+  go. A stray closer inside a group is then an unexpected token that the list skips.
+
+Module probes, added to the parser corpus:
+
+| Probe | Input | Before |
+|---|---|---|
+| `inner-brace-missing` | `fn f() {` / `if (x) {` / `a()` / `}` / `fn g() {}` | `fn g` inside `f` |
+| `condition-without-paren` | `fn f() { if x } fn g() { 1 }` | the skip passes `f`'s `}` and `fn g` |
+| `block-closed-by-paren` | `fn f() { foo({ let a = 1 + ), 2); }` / `fn g() {}` | 4 errors, tail at module level |
+| `bracket-for-brace` | `fn f() {` / `if (a) { b ]` / `}` / `fn g() {}` | `f`'s `}` stray at module level |
+| `paren-for-pipe` | `fn f() {` / `{ \|a, b) c }` / `}` / `fn g() {}` | 4 errors, stray braces |
+| `function-brace-missing` | `fn f() {` / `a()` / blank / `fn g() {}` | `fn g` inside `f` |
+
+Gate: in every module probe `fn g` is its own top-level item and `f` reports one
+error; the `block-closed-by-paren` body probe reports one error; neither corpus
+panics, and locality does not fall.
+
+## Milestone 7: stable node identity
 
 Every node gets a `NodeId` from a document-owned allocator when it is created, and
 reused nodes keep theirs. Ids are never reused. Steps, each independently
@@ -373,7 +431,7 @@ Gate: existing tests pass at every step; parsing the same text twice gives equal
 trees under structural equality and distinct ids; no consumer reads a byte range
 off a node.
 
-## Milestone 7: incremental reparse
+## Milestone 8: incremental reparse
 
 `Source::edit(range, text)` applies an edit and returns a change record: the
 reparsed byte range, the ids it replaced, and the nearest surviving ancestor.
@@ -387,7 +445,7 @@ the incremental tree to equal a fresh parse structurally, while ids of untouched
 siblings are unchanged. An edit that reproduces the previous content reports no
 changed hash.
 
-## Milestone 8: item-pure analysis
+## Milestone 9: item-pure analysis
 
 Behavior-preserving refactors so that an item's result depends only on its own
 input and recorded reads:
@@ -411,7 +469,7 @@ input and recorded reads:
 Gate: whole-program output (diagnostics and inferred types) for `examples/` and
 `examples/type_inference/` is identical before and after each step.
 
-## Milestone 9: recorded reads and verification
+## Milestone 10: recorded reads and verification
 
 Each cached result carries the inputs it read, as keyed hashes:
 
@@ -436,7 +494,7 @@ confirm a body-only edit rechecks one body, a comment edit rechecks none, a head
 edit rechecks only dependents, and a `use` change rechecks only the bodies whose
 lookups used the changed binding.
 
-## Milestone 10: tooling
+## Milestone 11: tooling
 
 The LSP applies each `didChange` through `Source::edit` instead of rebuilding the
 `Source`, feeds `SourceStore` revisions into verification, and republishes only
@@ -449,8 +507,6 @@ Milestone 1 baseline.
 Broken input that no milestone yet reads well. These are recovery work, not liberal
 shapes, because the input is not well-formed:
 
-- `foo({ let a = 1 + ), 2);`, where `)` is a typo for `}`, needs delimiter matching
-  from a token-tree lexer (Milestone 3).
 - An unterminated string runs to the end of the file; the lexer should end it at the
   line break and hand the parser a string token that carries the error (Milestone 3).
 - A broken module item whose remains are read as statements, and a parameter
@@ -459,15 +515,17 @@ shapes, because the input is not well-formed:
 
 ## Dependencies between milestones
 
-Milestones 0 through 5 run in order. Milestone 6 needs Milestone 2. Milestone 7
-needs Milestone 6. Steps 1, 2, and 5 of Milestone 8 can start after Milestone 4;
-steps 3 and 4 need Milestone 6. Milestone 9 needs Milestones 7 and 8. Milestone 10
-is last.
+Milestones 0 through 6 run in order. Milestone 7 needs Milestone 2. Milestone 8
+needs Milestones 6 and 7. Steps 1, 2, and 5 of Milestone 9 can start after
+Milestone 4; steps 3 and 4 need Milestone 7. Milestone 10 needs Milestones 8 and 9.
+Milestone 11 is last.
 
 ## Decisions to settle
 
 - Which nodes are reparse boundaries beyond function bodies and blocks, and whether
-  balanced groups from a token-tree lexer become the boundary later.
+  the balanced groups of the delimiter table (Milestone 6) become the boundary
+  later. A repaired group's end depends on the lines after it up to the next
+  dedent, so a reparse of it must include them.
 - Whether a shared diagnostic type lives in `compose-syntax` or a new crate.
   Milestone 5 does not need one: validation renders into `SourceDiagnostic`.
 - Granularity of `ImplIndex` and `ExtensionActivation`: package-wide hash first, a
@@ -478,11 +536,11 @@ is last.
 
 ## Risks
 
-- Milestone 6 touches every crate that reads a span; it should be split by crate.
-- A missed read in Milestone 9 silently serves a stale result. The differential test
+- Milestone 7 touches every crate that reads a span; it should be split by crate.
+- A missed read in Milestone 10 silently serves a stale result. The differential test
   and read-recording through private accessors are the mitigations.
 - Package-wide implementation hashing invalidates many bodies on any implementation
   change until it is narrowed.
-- Parser changes from Milestones 3 and 6 overlap; keep them in separate commits.
+- Parser changes from Milestones 3, 6, and 7 overlap; keep them in separate commits.
 - A liberal shape without a validation rule is accepted silently, as `pub` on a
   block-local item is today. Each shape lands in one commit with its rule and probe.
