@@ -200,3 +200,141 @@ impl Repeat {
         p.end() || p.at_set(self.stop)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    use crate::test_utils::test_parse;
+
+    const MISSING_COMMA: &str = "expected a comma between array elements";
+
+    /// Parses `code` as a body and returns each error's message, label, and source range.
+    fn errors(code: &str) -> Vec<(String, Option<String>, Range<usize>)> {
+        test_parse(code)
+            .errors()
+            .into_iter()
+            .map(|error| {
+                let range = error.span.range().expect("a list error has a source span");
+                let label = error.label_message.map(|label| label.to_string());
+                (error.message.to_string(), label, range)
+            })
+            .collect()
+    }
+
+    fn messages(code: &str) -> Vec<String> {
+        errors(code)
+            .into_iter()
+            .map(|(message, ..)| message)
+            .collect()
+    }
+
+    fn error(
+        message: &str,
+        label: Option<&str>,
+        range: Range<usize>,
+    ) -> (String, Option<String>, Range<usize>) {
+        (message.to_owned(), label.map(str::to_owned), range)
+    }
+
+    #[test]
+    fn separated_elements_report_nothing() {
+        assert_eq!(errors("[a, b]"), []);
+        assert_eq!(errors("[a,]"), []);
+    }
+
+    #[test]
+    fn a_separator_before_the_first_element_reports_a_missing_element() {
+        assert_eq!(
+            errors("[, a]"),
+            [error("expected an array element, got Comma", None, 1..2)]
+        );
+    }
+
+    #[test]
+    fn a_second_separator_reports_a_missing_element() {
+        assert_eq!(
+            errors("[a,, b]"),
+            [error("expected an array element, got Comma", None, 3..4)]
+        );
+    }
+
+    #[test]
+    fn adjacent_elements_report_the_missing_separator() {
+        assert_eq!(
+            errors("[a b]"),
+            [error(MISSING_COMMA, Some("help: insert `,` here"), 2..2)]
+        );
+    }
+
+    #[test]
+    fn a_similar_token_before_an_element_on_its_line_is_a_mistyped_separator() {
+        assert_eq!(
+            errors("[a; b]"),
+            [error(MISSING_COMMA, Some("help: use `,` here"), 2..3)]
+        );
+    }
+
+    #[test]
+    fn a_similar_token_at_the_end_of_a_line_is_not_a_mistyped_separator() {
+        assert!(
+            !messages("[a;\n b]")
+                .iter()
+                .any(|message| message == MISSING_COMMA)
+        );
+    }
+
+    #[test]
+    fn a_token_no_element_starts_with_is_skipped_and_reported() {
+        assert_eq!(
+            errors("[a, ?]"),
+            [error("expected an array element, got Question", None, 4..5)]
+        );
+    }
+
+    #[test]
+    fn a_skipped_token_at_a_reported_position_adds_no_error() {
+        assert_eq!(
+            errors("[a ? b]"),
+            [error(MISSING_COMMA, Some("help: insert `,` here"), 2..2)]
+        );
+    }
+
+    #[test]
+    fn a_separator_after_a_skipped_token_reports_a_missing_element() {
+        assert_eq!(
+            errors("[a ?, b]"),
+            [
+                error(MISSING_COMMA, Some("help: insert `,` here"), 2..2),
+                error("expected an array element, got Comma", None, 4..5),
+            ]
+        );
+        assert_eq!(
+            errors("[a, ?, b]"),
+            [
+                error("expected an array element, got Question", None, 4..5),
+                error("expected an array element, got Comma", None, 5..6),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_list_leaves_a_token_a_rule_around_it_uses() {
+        // After an element, no separator is reported before the outer token.
+        assert_eq!(messages("{ [a }"), ["unclosed delimiter"]);
+        // An element that makes no progress at the outer token ends the list unreported.
+        assert_eq!(messages("{ [ }"), ["unclosed delimiter"]);
+    }
+
+    #[test]
+    fn a_list_without_separators_skips_a_token_its_element_reported() {
+        assert_eq!(
+            errors("{ ? a }"),
+            [error(
+                "expected the start of an expression",
+                Some("expected an expression here"),
+                2..3
+            )]
+        );
+    }
+}
