@@ -252,10 +252,15 @@ fn param<'s>(
     // Keep the ellipsis outside the pattern/default wrapper.
     let variadic = p.eat_if(SyntaxKind::Ellipsis);
     let pat_m = p.marker();
+    // A method's receiver is parsed before its parameter list, so `self` here is never one.
+    // It stays the parameter's name, so the body's uses of it bind to the parameter.
+    let misplaced_receiver = (p.current_ident() == Some("self")).then(|| p.current_span());
 
     let _ = pattern::pattern(p, false, false, seen);
 
-    if type_annotation_ctx.require_type_annotations() && !p.at(SyntaxKind::Colon) {
+    if let Some(receiver) = misplaced_receiver {
+        p.insert_error_at(receiver, "only a method's first parameter can be `self`");
+    } else if type_annotation_ctx.require_type_annotations() && !p.at(SyntaxKind::Colon) {
         p.insert_error_here("type annotations are required here")
             .with_hint("insert one by adding `: <Ty>`");
     }
@@ -281,8 +286,31 @@ fn param<'s>(
 mod tests {
     use super::*;
     use crate::assert_parse_tree;
-    use crate::test_utils::test_parse;
+    use crate::test_utils::{test_parse, test_parse_module};
     use compose_error_codes::E0001_UNCLOSED_DELIMITER;
+
+    #[test]
+    fn self_outside_the_receiver_position_is_one_error() {
+        for text in [
+            "fn f(self) {}",
+            "fn f(self: Int) {}",
+            "fn f() { { self => 1 } }",
+            "impl C { fn m(a: Int, self) {} }",
+        ] {
+            let errors = test_parse_module(text).errors();
+            let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+            assert_eq!(
+                messages,
+                ["only a method's first parameter can be `self`"],
+                "{text}"
+            );
+        }
+        assert!(
+            test_parse_module("impl C { fn m(self, a: Int) {} }")
+                .errors()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn lambda_with_a_parenthesized_parameter_terminates() {
