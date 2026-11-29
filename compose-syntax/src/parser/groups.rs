@@ -5,34 +5,39 @@
 //! bound each group whatever its contents turn out to be (ADR 0038). `<` and `>` open
 //! no group, because `<` is also a comparison.
 //!
-//! Openers and closers are matched by nesting first. A closer that does not match the
-//! innermost open group is its mistyped closer when the next closer at its level on its
-//! line matches the group around it and not the innermost group, as the `)` in
-//! `f({ a ), b)`. Otherwise a closer that matches an opener further out closes that
-//! opener, and the groups between them are unclosed, and a closer that matches no open
-//! opener ends no group. Openers still open at the end of the input are unclosed. When nesting leaves no group unclosed, that is the whole answer, so
-//! balanced delimiters never depend on indentation.
+//! Openers and closers are matched by nesting first:
 //!
-//! Only around an unclosed group does indentation count, in three repairs:
+//! - A closer that matches the innermost open group closes it.
+//! - A closer that does not is the innermost group's mistyped closer when the next
+//!   closer at its level on its line matches the group around it and not the innermost
+//!   one, as the `)` in `f({ a ), b)`.
+//! - Otherwise a closer that matches a group further out closes that group, and the
+//!   groups inside it are unclosed. A closer that matches no open group ends none.
+//! - Groups still open at the end of the input are unclosed.
 //!
-//! 1. An unclosed group takes the closer of a group of its own kind directly inside it
-//!    when the layout says that closer came too late for the inner group: the closer
-//!    starts a line indented less than the inner opener's line, or a line at the inner
-//!    group's level is indented no deeper than the inner opener's line. Either line must
-//!    also be indented no deeper than the outer opener's line. The inner group is then
-//!    the unclosed one.
-//! 2. An unclosed group ends before the first line at its own level that is indented no
-//!    deeper than the line of its opener, and an unclosed `(` or `[` also before a `;` at
-//!    its level, since no statement ends directly inside one. Without either it ends where
-//!    nesting ended it, before the closer that closed a group around it or at the end of
-//!    input.
-//! 3. A closer that ends no group is the mistyped closer of an unclosed group when it is
-//!    the last token inside that group, or when the group ends before it and it starts a
-//!    line indented like the group's opener line.
+//! When nesting leaves no group unclosed, that is the whole answer, so balanced
+//! delimiters never depend on indentation. Around an unclosed group the layout repairs
+//! the answer, in this order:
+//!
+//! - **Late closers.** An unclosed group takes the closer of a group of its own kind
+//!   directly inside it when the layout says that closer came too late for the inner
+//!   group: the closer starts a line indented less than the inner opener's line, or a
+//!   line at the inner group's level is indented no deeper than the inner opener's
+//!   line. Either line must also be indented no deeper than the outer opener's line.
+//!   The inner group is then the unclosed one.
+//! - **Early ends.** An unclosed group ends before the first line at its own level that
+//!   is indented no deeper than its opener's line, and an unclosed `(` or `[` also
+//!   before a `;` at its level, since no statement ends inside one. Without either it
+//!   ends where nesting ended it: before the closer of a group around it, or at the end
+//!   of the input.
+//! - **Stray closers.** A closer that ends no group is the mistyped closer of an unclosed
+//!   group when it is the last token inside the group, or when it starts the line the
+//!   group ends before and is indented like the group's opener line.
 //!
 //! Indentation is the number of whitespace characters that start a line, so a tab
-//! counts as one. A group whose contents start on a new line indented no deeper than its
-//! opener's line has no layout to read, so repairs 1 and 2 leave it alone.
+//! counts as one. A group whose contents start on a new line indented no deeper than
+//! its opener's line has no layout to read, so late closers and early ends leave it
+//! alone.
 
 use crate::Lexer;
 use crate::kind::SyntaxKind;
@@ -79,6 +84,11 @@ pub(crate) const fn closer_of(kind: SyntaxKind) -> Option<SyntaxKind> {
     }
 }
 
+/// Reports whether `kind` opens a group.
+const fn is_opener(kind: SyntaxKind) -> bool {
+    closer_of(kind).is_some()
+}
+
 /// Reports whether `kind` closes a group.
 const fn is_closer(kind: SyntaxKind) -> bool {
     matches!(
@@ -87,24 +97,30 @@ const fn is_closer(kind: SyntaxKind) -> bool {
     )
 }
 
+/// Reports whether `closer` is the closer that matches `opener`.
+fn closes(opener: SyntaxKind, closer: SyntaxKind) -> bool {
+    closer_of(opener) == Some(closer)
+}
+
 impl Groups {
     /// Matches the delimiters of the tokens that `lexer` produces from its position on.
     ///
     /// `text` is the input `lexer` reads.
     pub(crate) fn new(text: &str, lexer: Lexer) -> Self {
         let tokens = Token::all(text, lexer);
-        let mut ends = match_nesting(&tokens);
-        take_late_closers(&tokens, &mut ends);
-        end_unclosed_at_dedent(&tokens, &mut ends);
-        take_mistyped_closers(&tokens, &mut ends);
-        let ends = ends
+        let mut table = Table::match_nesting(&tokens);
+        table.take_late_closers();
+        table.end_unclosed_groups_early();
+        table.take_stray_closers();
+        let ends = table
+            .ends
             .iter()
             .enumerate()
             .filter_map(|(opener, end)| {
-                let (at, closer) = (*end)?;
+                let end = (*end)?;
                 let end = GroupEnd {
-                    at: tokens[at].start,
-                    closer,
+                    at: tokens[end.at].start,
+                    closer: end.closer,
                 };
                 Some((tokens[opener].start, end))
             })
@@ -144,25 +160,25 @@ impl Token {
     /// Trivia and lexer errors are skipped, as the parser skips them.
     fn all(text: &str, mut lexer: Lexer) -> Vec<Self> {
         let mut tokens = Vec::new();
-        let mut newline = false;
-        let mut indent = None;
+        let mut line_start = false;
+        let mut indent = 0;
         loop {
             let start = lexer.cursor();
             let (kind, _) = lexer.next();
             if kind.is_trivia() || kind == SyntaxKind::Error {
-                newline |= lexer.newline();
+                line_start |= lexer.newline();
                 continue;
             }
-            if newline || indent.is_none() {
-                indent = Some(indent_of_line(text, start));
+            if line_start || tokens.is_empty() {
+                indent = indent_of_line(text, start);
             }
             tokens.push(Token {
                 kind,
                 start,
-                line_start: newline,
-                indent: indent.expect("the line's indentation was just measured"),
+                line_start,
+                indent,
             });
-            newline = false;
+            line_start = false;
             if kind == SyntaxKind::End {
                 return tokens;
             }
@@ -185,203 +201,246 @@ fn indent_of_line(text: &str, at: usize) -> usize {
         .count()
 }
 
-/// The end of each opener's group, by token index: the index of the token at which the
-/// group ends and what stands there. Entries of tokens that are not openers are `None`.
-type Ends = Vec<Option<(usize, Closer)>>;
+/// The groups of a token sequence while their ends are decided, by token index.
+struct Table<'t> {
+    /// The tokens, ending with the end of input.
+    tokens: &'t [Token],
+    /// The end of the group each token opens, or `None` for a token that opens none.
+    ends: Vec<Option<End>>,
+}
 
-/// Matches openers with closers by nesting.
-///
-/// The last token is the end of input.
-fn match_nesting(tokens: &[Token]) -> Ends {
-    let mut ends = vec![None; tokens.len()];
-    let end_of_input = tokens.len() - 1;
-    let mut open: Vec<usize> = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        if closer_of(token.kind).is_some() {
-            open.push(index);
-            continue;
+/// Where a group ends, by token index.
+#[derive(Clone, Copy)]
+struct End {
+    /// Index of the token at which the group ends: its closer, or the first token after
+    /// the group when the closer is missing.
+    at: usize,
+    closer: Closer,
+}
+
+impl<'t> Table<'t> {
+    /// Matches the openers and closers of `tokens` by nesting.
+    fn match_nesting(tokens: &'t [Token]) -> Self {
+        let mut table = Self {
+            tokens,
+            ends: vec![None; tokens.len()],
+        };
+        let mut open: Vec<usize> = Vec::new();
+        for (index, token) in tokens.iter().enumerate() {
+            if is_opener(token.kind) {
+                open.push(index);
+                continue;
+            }
+            if !is_closer(token.kind) {
+                continue;
+            }
+            if table.is_meant_for_innermost(&open, index) {
+                let innermost = open.pop().expect("a closer is meant for an open group");
+                table.end(innermost, index, Closer::Mistyped);
+                continue;
+            }
+            let Some(depth) = open
+                .iter()
+                .rposition(|&opener| closes(tokens[opener].kind, token.kind))
+            else {
+                // A closer that matches no open group ends none.
+                continue;
+            };
+            for opener in open.drain(depth + 1..) {
+                table.end(opener, index, Closer::Missing);
+            }
+            let opener = open.pop().expect("the matched opener is open");
+            table.end(opener, index, Closer::Matching);
         }
-        if !is_closer(token.kind) {
-            continue;
+        let end_of_input = tokens.len() - 1;
+        for opener in open {
+            table.end(opener, end_of_input, Closer::Missing);
         }
-        if let [.., around, innermost] = open[..]
-            && closer_of(tokens[innermost].kind) != Some(token.kind)
-            && let Some(next) = next_closer_on_line(tokens, index)
-            && closer_of(tokens[around].kind) == Some(next)
-            && closer_of(tokens[innermost].kind) != Some(next)
-        {
-            ends[innermost] = Some((index, Closer::Mistyped));
-            open.pop();
-            continue;
-        }
-        let Some(depth) = open
+        table
+    }
+
+    /// Reports whether the closer at `closer` is the mistyped closer of the innermost of
+    /// the `open` groups: it does not match that group, and the next closer at its level
+    /// on its line matches the group around it but not the innermost one.
+    fn is_meant_for_innermost(&self, open: &[usize], closer: usize) -> bool {
+        let [.., around, innermost] = *open else {
+            return false;
+        };
+        let kind = |index: usize| self.tokens[index].kind;
+        !closes(kind(innermost), kind(closer))
+            && self
+                .next_closer_on_line(closer)
+                .is_some_and(|next| closes(kind(around), next) && !closes(kind(innermost), next))
+    }
+
+    /// Returns the kind of the first closer after the token at `index` that is on the same
+    /// line and closes no opener after `index`.
+    fn next_closer_on_line(&self, index: usize) -> Option<SyntaxKind> {
+        let mut depth = 0usize;
+        for token in self.tokens[index + 1..]
             .iter()
-            .rposition(|&opener| closer_of(tokens[opener].kind) == Some(token.kind))
-        else {
-            // A closer that matches no open opener ends no group.
-            continue;
-        };
-        for opener in open.drain(depth + 1..) {
-            ends[opener] = Some((index, Closer::Missing));
-        }
-        let opener = open.pop().expect("the matched opener is open");
-        ends[opener] = Some((index, Closer::Matching));
-    }
-    for opener in open {
-        ends[opener] = Some((end_of_input, Closer::Missing));
-    }
-    ends
-}
-
-/// Returns the kind of the first closer after the token at `index` that is on the same
-/// line and closes no opener after `index`.
-fn next_closer_on_line(tokens: &[Token], index: usize) -> Option<SyntaxKind> {
-    let mut depth = 0usize;
-    for token in tokens[index + 1..]
-        .iter()
-        .take_while(|token| !token.line_start)
-    {
-        if closer_of(token.kind).is_some() {
-            depth += 1;
-        } else if is_closer(token.kind) {
-            match depth.checked_sub(1) {
-                Some(outer) => depth = outer,
-                None => return Some(token.kind),
-            }
-        }
-    }
-    None
-}
-
-/// Gives each unclosed group the closer of a group of its kind directly inside it whose
-/// closer, by the layout, came too late for that inner group (repair 1).
-///
-/// Outer groups are repaired first, so an inner group that becomes unclosed is repaired
-/// in turn.
-fn take_late_closers(tokens: &[Token], ends: &mut Ends) {
-    for outer in 0..tokens.len() {
-        let Some((end, Closer::Missing)) = ends[outer] else {
-            continue;
-        };
-        let mut index = outer + 1;
-        while index < end {
-            if tokens[index].kind == tokens[outer].kind
-                && let Some((closer, Closer::Matching)) = ends[index]
-                && closes_late(tokens, ends, index, closer, tokens[outer].indent)
-            {
-                ends[outer] = Some((closer, Closer::Matching));
-                ends[index] = Some((closer, Closer::Missing));
-                break;
-            }
-            index = after_group(ends, index);
-        }
-    }
-}
-
-/// Reports whether the layout says the group opened at `opener` should have ended before
-/// its `closer`, at a line indented no deeper than `outer_indent`.
-fn closes_late(
-    tokens: &[Token],
-    ends: &Ends,
-    opener: usize,
-    closer: usize,
-    outer_indent: usize,
-) -> bool {
-    if is_unindented(tokens, opener, closer) {
-        return false;
-    }
-    let indent = tokens[opener].indent;
-    let dedent = |token: &Token| token.line_start && token.indent <= outer_indent;
-    let closing = &tokens[closer];
-    if dedent(closing) && closing.indent < indent {
-        return true;
-    }
-    let mut index = opener + 1;
-    while index < closer {
-        let token = &tokens[index];
-        if dedent(token) && token.indent <= indent {
-            return true;
-        }
-        index = after_group(ends, index);
-    }
-    false
-}
-
-/// Ends every unclosed group before the first line at its own level that is indented no
-/// deeper than its opener's line, or before a `;` at its level for `(` and `[`
-/// (repair 2).
-///
-/// Inner groups are placed first, so the tokens an inner group gives up count at the
-/// level of the group around it.
-fn end_unclosed_at_dedent(tokens: &[Token], ends: &mut Ends) {
-    for opener in (0..tokens.len()).rev() {
-        let Some((end, Closer::Missing)) = ends[opener] else {
-            continue;
-        };
-        let indent = tokens[opener].indent;
-        let layout = !is_unindented(tokens, opener, end);
-        // No statement ends directly inside parentheses or brackets.
-        let ends_at_semicolon = tokens[opener].kind != SyntaxKind::LeftBrace;
-        let mut index = opener + 1;
-        while index < end {
-            let token = &tokens[index];
-            if (layout && token.line_start && token.indent <= indent)
-                || (ends_at_semicolon && token.kind == SyntaxKind::Semicolon)
-            {
-                ends[opener] = Some((index, Closer::Missing));
-                break;
-            }
-            index = after_group(ends, index);
-        }
-    }
-}
-
-/// Gives each unclosed group a closer that ends no group as its mistyped closer, when
-/// the closer is the group's last token or starts the line the group ends before at the
-/// opener line's indentation (repair 3).
-///
-/// Inner groups are repaired first, so a closer goes to the innermost group it fits.
-fn take_mistyped_closers(tokens: &[Token], ends: &mut Ends) {
-    let mut claimed = vec![false; tokens.len()];
-    for (at, closer) in ends.iter().flatten() {
-        claimed[*at] |= *closer != Closer::Missing;
-    }
-    let stray = |claimed: &[bool], index: usize| is_closer(tokens[index].kind) && !claimed[index];
-    for opener in (0..tokens.len()).rev() {
-        let Some((end, Closer::Missing)) = ends[opener] else {
-            continue;
-        };
-        let closer = if end > opener + 1 && stray(&claimed, end - 1) {
-            end - 1
-        } else if stray(&claimed, end)
-            && tokens[end].line_start
-            && tokens[end].indent == tokens[opener].indent
+            .take_while(|token| !token.line_start)
         {
-            end
-        } else {
-            continue;
-        };
-        ends[opener] = Some((closer, Closer::Mistyped));
-        claimed[closer] = true;
+            if is_opener(token.kind) {
+                depth += 1;
+            } else if is_closer(token.kind) {
+                match depth.checked_sub(1) {
+                    Some(outer) => depth = outer,
+                    None => return Some(token.kind),
+                }
+            }
+        }
+        None
     }
-}
 
-/// Reports whether the group opened at `opener` and ending at `end` has contents whose
-/// first line is indented no deeper than the opener's line.
-///
-/// The layout of such a group says nothing about where it ends, so no repair reads it.
-fn is_unindented(tokens: &[Token], opener: usize, end: usize) -> bool {
-    let first = opener + 1;
-    first < end && tokens[first].line_start && tokens[first].indent <= tokens[opener].indent
-}
+    /// Gives each unclosed group the closer of a group of its own kind directly inside it
+    /// whose closer, by the layout, came too late for that inner group.
+    ///
+    /// Outer groups are repaired first, so an inner group that becomes unclosed is repaired
+    /// in turn.
+    fn take_late_closers(&mut self) {
+        for outer in 0..self.tokens.len() {
+            let Some(end) = self.unclosed_end(outer) else {
+                continue;
+            };
+            let late = self.level(outer, end).find_map(|inner| {
+                let End {
+                    at: closer,
+                    closer: Closer::Matching,
+                } = self.ends[inner]?
+                else {
+                    return None;
+                };
+                let same_kind = self.tokens[inner].kind == self.tokens[outer].kind;
+                (same_kind && self.closes_late(inner, closer, self.tokens[outer].indent))
+                    .then_some((inner, closer))
+            });
+            if let Some((inner, closer)) = late {
+                self.end(outer, closer, Closer::Matching);
+                self.end(inner, closer, Closer::Missing);
+            }
+        }
+    }
 
-/// Returns the index of the token after the one at `index`, or after its whole group when
-/// it is an opener.
-fn after_group(ends: &Ends, index: usize) -> usize {
-    match ends[index] {
-        None => index + 1,
-        Some((end, Closer::Missing)) => end,
-        Some((end, _)) => end + 1,
+    /// Reports whether the layout says the group opened at `opener` ended before its
+    /// `closer`, at a line indented no deeper than `outer_indent`.
+    fn closes_late(&self, opener: usize, closer: usize, outer_indent: usize) -> bool {
+        if !self.has_layout(opener, closer) {
+            return false;
+        }
+        let indent = self.tokens[opener].indent;
+        let dedent = |index: usize| {
+            let token = &self.tokens[index];
+            token.line_start && token.indent <= outer_indent
+        };
+        (dedent(closer) && self.tokens[closer].indent < indent)
+            || self
+                .level(opener, closer)
+                .any(|index| dedent(index) && self.tokens[index].indent <= indent)
+    }
+
+    /// Ends every unclosed group before the first line at its own level that is indented
+    /// no deeper than its opener's line, and an unclosed `(` or `[` also before a `;` at
+    /// its level.
+    ///
+    /// Inner groups are placed first, so the tokens an inner group gives up count at the
+    /// level of the group around it.
+    fn end_unclosed_groups_early(&mut self) {
+        for opener in (0..self.tokens.len()).rev() {
+            let Some(end) = self.unclosed_end(opener) else {
+                continue;
+            };
+            let indent = self.tokens[opener].indent;
+            let has_layout = self.has_layout(opener, end);
+            // No statement ends directly inside parentheses or brackets.
+            let ends_at_semicolon = self.tokens[opener].kind != SyntaxKind::LeftBrace;
+            let early = self.level(opener, end).find(|&index| {
+                let token = &self.tokens[index];
+                (has_layout && token.line_start && token.indent <= indent)
+                    || (ends_at_semicolon && token.kind == SyntaxKind::Semicolon)
+            });
+            if let Some(at) = early {
+                self.end(opener, at, Closer::Missing);
+            }
+        }
+    }
+
+    /// Gives each unclosed group a closer that ends no group as its mistyped closer, when
+    /// the closer is the group's last token, or starts the line the group ends before and
+    /// is indented like the opener's line.
+    ///
+    /// Inner groups are repaired first, so a closer goes to the innermost group it fits.
+    fn take_stray_closers(&mut self) {
+        let mut claimed = vec![false; self.tokens.len()];
+        for end in self.ends.iter().flatten() {
+            claimed[end.at] |= end.closer != Closer::Missing;
+        }
+        for opener in (0..self.tokens.len()).rev() {
+            let Some(end) = self.unclosed_end(opener) else {
+                continue;
+            };
+            let is_stray = |index: usize| is_closer(self.tokens[index].kind) && !claimed[index];
+            let last = end - 1;
+            let closer = if last > opener && is_stray(last) {
+                last
+            } else if is_stray(end)
+                && self.tokens[end].line_start
+                && self.tokens[end].indent == self.tokens[opener].indent
+            {
+                end
+            } else {
+                continue;
+            };
+            self.end(opener, closer, Closer::Mistyped);
+            claimed[closer] = true;
+        }
+    }
+
+    /// Records that the group opened at `opener` ends at `at` with `closer`.
+    fn end(&mut self, opener: usize, at: usize, closer: Closer) {
+        self.ends[opener] = Some(End { at, closer });
+    }
+
+    /// Returns where the group opened at `opener` ends when its closer is missing, or
+    /// `None` when it has one or `opener` opens no group.
+    fn unclosed_end(&self, opener: usize) -> Option<usize> {
+        match self.ends[opener]? {
+            End {
+                at,
+                closer: Closer::Missing,
+            } => Some(at),
+            _ => None,
+        }
+    }
+
+    /// Returns the tokens at the level of the group opened at `opener` that come before
+    /// `end`: the tokens inside it that no group inside it holds, and the openers of those
+    /// groups.
+    fn level(&self, opener: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(opener + 1), |&index| Some(self.after(index)))
+            .take_while(move |&index| index < end)
+    }
+
+    /// Returns the index of the token after the one at `index`, or after its whole group
+    /// when it is an opener.
+    fn after(&self, index: usize) -> usize {
+        match self.ends[index] {
+            None => index + 1,
+            Some(End {
+                at,
+                closer: Closer::Missing,
+            }) => at,
+            Some(End { at, .. }) => at + 1,
+        }
+    }
+
+    /// Reports whether the layout of the group opened at `opener` and ending at `end` can
+    /// say where it ends: its contents start on the opener's line, or on a later line
+    /// indented deeper than the opener's.
+    fn has_layout(&self, opener: usize, end: usize) -> bool {
+        let first = opener + 1;
+        let token = &self.tokens[first];
+        first == end || !token.line_start || token.indent > self.tokens[opener].indent
     }
 }
 
