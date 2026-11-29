@@ -34,6 +34,8 @@
 //!   group when it is the last token inside the group, or when it starts the line the
 //!   group ends before and is indented like the group's opener line.
 //!
+//! Every group ends inside the group around it, however it was repaired.
+//!
 //! Indentation is the number of whitespace characters that start a line, so a tab
 //! counts as one. A group whose contents start on a new line indented no deeper than
 //! its opener's line has no layout to read, so late closers and early ends leave it
@@ -112,6 +114,7 @@ impl Groups {
         table.take_late_closers();
         table.end_unclosed_groups_early();
         table.take_stray_closers();
+        debug_assert!(table.nests(), "every group ends inside the group around it");
         let ends = table
             .ends
             .iter()
@@ -369,31 +372,58 @@ impl<'t> Table<'t> {
     /// the closer is the group's last token, or starts the line the group ends before and
     /// is indented like the opener's line.
     ///
-    /// Inner groups are repaired first, so a closer goes to the innermost group it fits.
+    /// A last token that several groups share goes to the innermost of them, and a line
+    /// that several groups end before goes to the outermost, so every group still ends
+    /// inside the group around it.
     fn take_stray_closers(&mut self) {
-        let mut claimed = vec![false; self.tokens.len()];
+        let tokens = self.tokens;
+        let mut claimed = vec![false; tokens.len()];
         for end in self.ends.iter().flatten() {
             claimed[end.at] |= end.closer != Closer::Missing;
         }
-        for opener in (0..self.tokens.len()).rev() {
+        let is_stray =
+            |claimed: &[bool], index: usize| is_closer(tokens[index].kind) && !claimed[index];
+        for opener in (0..tokens.len()).rev() {
             let Some(end) = self.unclosed_end(opener) else {
                 continue;
             };
-            let is_stray = |index: usize| is_closer(self.tokens[index].kind) && !claimed[index];
             let last = end - 1;
-            let closer = if last > opener && is_stray(last) {
-                last
-            } else if is_stray(end)
-                && self.tokens[end].line_start
-                && self.tokens[end].indent == self.tokens[opener].indent
-            {
-                end
-            } else {
+            if last > opener && is_stray(&claimed, last) {
+                self.end(opener, last, Closer::Mistyped);
+                claimed[last] = true;
+            }
+        }
+        for opener in 0..tokens.len() {
+            let Some(end) = self.unclosed_end(opener) else {
                 continue;
             };
-            self.end(opener, closer, Closer::Mistyped);
-            claimed[closer] = true;
+            let after = &tokens[end];
+            if is_stray(&claimed, end) && after.line_start && after.indent == tokens[opener].indent
+            {
+                self.end(opener, end, Closer::Mistyped);
+                claimed[end] = true;
+            }
         }
+    }
+
+    /// Reports whether every group ends inside the group around it.
+    fn nests(&self) -> bool {
+        // The index after the last token of each group the scan is inside, innermost last.
+        let mut around: Vec<usize> = Vec::new();
+        for (opener, end) in self.ends.iter().enumerate() {
+            while around.last().is_some_and(|&outer| outer <= opener) {
+                around.pop();
+            }
+            if end.is_none() {
+                continue;
+            }
+            let after = self.after(opener);
+            if around.last().is_some_and(|&outer| after > outer) {
+                return false;
+            }
+            around.push(after);
+        }
+        true
     }
 
     /// Records that the group opened at `opener` ends at `at` with `closer`.
@@ -669,6 +699,31 @@ mod tests {
             [("{\n    a\n    )", Closer::Mistyped)]
         );
         assert_eq!(groups("{\n    a\n)"), [("{\n    a\n)", Closer::Mistyped)]);
+    }
+
+    #[test]
+    fn a_stray_closer_on_the_line_several_groups_end_before_goes_to_the_outermost() {
+        // Given to the `[`, the `)` would lie past the end of the `{` around it.
+        assert_eq!(
+            groups(
+                "{ [
+    a
+)"
+            ),
+            [
+                (
+                    "{ [
+    a
+)",
+                    Closer::Mistyped
+                ),
+                (
+                    "[
+    a",
+                    Closer::Missing
+                )
+            ]
+        );
     }
 
     #[test]
