@@ -351,7 +351,6 @@ fn import(p: &mut Parser) {
 
     if let Some(group) = p.open_if(SyntaxKind::LeftBrace) {
         let mut items = Repeat::separated(
-            syntax_set!(End),
             "an import item",
             Separator::comma("expected a comma between import items"),
         );
@@ -383,7 +382,6 @@ fn array(p: &mut Parser) {
     let group = p.open(SyntaxKind::LeftBracket);
 
     let mut elements = Repeat::separated(
-        syntax_set!(End),
         "an array element",
         Separator::comma("expected a comma between array elements"),
     );

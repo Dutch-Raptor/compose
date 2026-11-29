@@ -14,7 +14,8 @@ use crate::set::{GROUP_KEEP, SyntaxSet, syntax_set};
 /// A rule loops with `while let Some(p) = &mut list.next(p) { … }`, parsing one element
 /// per iteration through the scoped parser it is handed. Before each element, `next`:
 ///
-/// - stops at the end of input or a token in the stop set;
+/// - stops at the end of input or of the group around the list, or at a token in the
+///   stop set;
 /// - for a separated list, consumes separators and reports what is missing between them;
 /// - when the previous element left the position unchanged, stops if a rule around the
 ///   list can use the token and otherwise consumes it, reporting it as unexpected unless
@@ -25,7 +26,7 @@ use crate::set::{GROUP_KEEP, SyntaxSet, syntax_set};
 /// around the list, the stop set, the separator, and any anchors the list owns, so a
 /// broken element stops at them instead of consuming them. See ADR 0033.
 pub(crate) struct Repeat {
-    /// Tokens at which the list stops; the end of input always stops it.
+    /// Tokens at which the list stops before the end of input or of its group.
     stop: SyntaxSet,
     /// What an element is, for errors about missing or unexpected elements.
     expected_element_description: &'static str,
@@ -102,10 +103,10 @@ impl Separator {
 }
 
 impl Repeat {
-    /// Creates a list without separators that stops at `stop`.
-    pub(crate) fn new(stop: SyntaxSet, expected_element_description: &'static str) -> Self {
+    /// Creates a list without separators that runs to the end of input or of its group.
+    pub(crate) fn new(expected_element_description: &'static str) -> Self {
         Self {
-            stop,
+            stop: SyntaxSet::new(),
             expected_element_description,
             separator: None,
             anchors: SyntaxSet::new(),
@@ -113,21 +114,30 @@ impl Repeat {
         }
     }
 
-    /// Creates a list whose elements are separated by `separator`.
+    /// Creates a list whose elements are separated by `separator`, which runs to the end
+    /// of input or of its group.
+    pub(crate) fn separated(expected: &'static str, separator: Separator) -> Self {
+        Self {
+            separator: Some(separator),
+            ..Self::new(expected)
+        }
+    }
+
+    /// Makes the list also stop at the tokens in `stop`, for a list that ends inside its
+    /// group, such as the parameters of a lambda before its `->`.
     ///
     /// # Panics
     ///
-    /// Panics if `stop` contains the separator, since the list could then never consume
-    /// one.
-    pub(crate) fn separated(stop: SyntaxSet, expected: &'static str, separator: Separator) -> Self {
+    /// Panics if `stop` contains the list's separator, since the list could then never
+    /// consume one.
+    pub(crate) fn stopping_at(mut self, stop: SyntaxSet) -> Self {
         assert!(
-            !stop.contains(separator.kind),
+            self.separator
+                .is_none_or(|separator| !stop.contains(separator.kind)),
             "a list's separator does not end the list"
         );
-        Self {
-            separator: Some(separator),
-            ..Self::new(stop, expected)
-        }
+        self.stop = stop;
+        self
     }
 
     /// Declares tokens that start this list's elements and end a broken one.
@@ -289,11 +299,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "a list's separator does not end the list")]
     fn a_separator_in_the_stop_set_is_rejected() {
-        let _ = Repeat::separated(
-            syntax_set!(Comma, RightBracket),
-            "an element",
-            Separator::comma("expected a comma"),
-        );
+        let _ = Repeat::separated("an element", Separator::comma("expected a comma"))
+            .stopping_at(syntax_set!(Comma, Gt));
     }
 
     #[test]

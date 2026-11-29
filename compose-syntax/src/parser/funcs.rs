@@ -81,7 +81,7 @@ pub fn fn_item(p: &mut Parser, receivers: Receivers, implementation: Implemented
         }
     }
 
-    let mut params = Repeat::separated(syntax_set!(End), "a function parameter", separator);
+    let mut params = Repeat::separated("a function parameter", separator);
     while let Some(p) = &mut params.next(p) {
         // `param` leaves a token that cannot start a pattern, such as `?`, in place;
         // the list consumes it.
@@ -125,7 +125,6 @@ pub fn args(p: &mut Parser) {
 
     if let Some(group) = p.open_if(SyntaxKind::LeftParen) {
         let mut args = Repeat::separated(
-            syntax_set!(End),
             "an argument",
             Separator::comma("expected a comma between the function arguments")
                 .with_code(&E0009_ARGS_MISSING_COMMAS),
@@ -171,10 +170,10 @@ pub(crate) fn lambda(p: &mut Parser) {
 
     let param_marker = p.marker();
     let mut params = Repeat::separated(
-        syntax_set!(Arrow),
         "a lambda parameter",
         Separator::comma("expected a comma between the function parameters"),
-    );
+    )
+    .stopping_at(syntax_set!(Arrow));
     while let Some(p) = &mut params.next(p) {
         let _ = param(p, &mut seen, TypeAnnotations::Optional);
     }

@@ -60,7 +60,6 @@ fn parse_fn_type(p: &mut Parser) {
     let parameters = p.marker();
     let group = p.expect_open(SyntaxKind::LeftParen);
     let mut parameter_types = Repeat::separated(
-        syntax_set!(End),
         "a parameter type",
         Separator::comma("expected a comma between function parameter types"),
     );
@@ -138,11 +137,11 @@ pub fn parse_type_args(p: &mut Parser) {
     let mut seen_binding = false;
     // No type starts with `{`, so one ends the list and is left to the body it opens.
     let mut arguments = Repeat::separated(
-        syntax_set!(Gt, LeftBrace),
         "a type argument",
         Separator::comma("expected a comma between the type arguments")
             .with_code(&E0009_ARGS_MISSING_COMMAS),
-    );
+    )
+    .stopping_at(syntax_set!(Gt, LeftBrace));
     while let Some(p) = &mut arguments.next(p) {
         if p.at(SyntaxKind::Ident) && p.peek_at(SyntaxKind::Eq) {
             associated_type_binding(p);
@@ -188,11 +187,11 @@ pub fn parse_type_params(p: &mut Parser, bounds: Bounds) {
     p.expect(SyntaxKind::Lt);
 
     let mut params = Repeat::separated(
-        syntax_set!(Gt),
         "a type parameter",
         Separator::comma("expected a comma between the type arguments")
             .with_code(&E0009_ARGS_MISSING_COMMAS),
-    );
+    )
+    .stopping_at(syntax_set!(Gt));
     while let Some(p) = &mut params.next(p) {
         type_param(p, bounds);
     }
@@ -227,7 +226,8 @@ pub fn where_bounds(p: &mut Parser) {
     }
     let start = p.marker();
     p.eat();
-    let mut bounds = Repeat::new(TERMINATOR.add(SyntaxKind::LeftBrace), "a where bound");
+    let mut bounds =
+        Repeat::new("a where bound").stopping_at(TERMINATOR.add(SyntaxKind::LeftBrace));
     while let Some(p) = &mut bounds.next(p) {
         type_param(p, Bounds::Required);
         if !p.eat_if(SyntaxKind::Comma) {

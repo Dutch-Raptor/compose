@@ -24,7 +24,7 @@ pub fn interface_decl(p: &mut Parser) {
     crate::parser::ty::where_bounds(p);
 
     let body = p.expect_open(SyntaxKind::LeftBrace);
-    let mut members = Repeat::new(TERMINATOR, "an interface member");
+    let mut members = Repeat::new("an interface member").stopping_at(TERMINATOR);
     while let Some(p) = &mut members.next(p) {
         if p.at(SyntaxKind::TypeKW) {
             associated_type_decl(p);

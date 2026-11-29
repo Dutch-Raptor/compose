@@ -162,7 +162,7 @@ pub fn let_binding(p: &mut Parser) {
 /// terminating statements must end with `;`; a missing terminator produces an
 /// insertion fix while retaining the following source for recovery.
 pub fn code(p: &mut Parser) {
-    let mut statements = Repeat::new(syntax_set!(End), "a statement").anchored(STATEMENT_ANCHORS);
+    let mut statements = Repeat::new("a statement").anchored(STATEMENT_ANCHORS);
     while let Some(p) = &mut statements.next(p) {
         if p.eat_if(SyntaxKind::Semicolon) {
             continue;

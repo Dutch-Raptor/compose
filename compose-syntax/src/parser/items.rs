@@ -21,7 +21,7 @@ use super::funcs::Receivers;
 /// Empty semicolons are accepted between items. Any other non-item token is
 /// retained as an error node so callers can continue using the lossless tree.
 pub(super) fn module_contents(p: &mut Parser) {
-    let mut items = Repeat::new(syntax_set!(End), "an item").anchored(STATEMENT_ANCHORS);
+    let mut items = Repeat::new("an item").anchored(STATEMENT_ANCHORS);
     while let Some(p) = &mut items.next(p) {
         if p.eat_if(SyntaxKind::Semicolon) {
             continue;
@@ -169,10 +169,10 @@ fn use_tree_group(p: &mut Parser<'_>, depth: usize) {
     let group = p.open(SyntaxKind::LeftBrace);
 
     let mut trees = Repeat::separated(
-        IMPORT_GROUP_END,
         "an explicit import path",
         Separator::comma("expected a comma between the imported items"),
-    );
+    )
+    .stopping_at(IMPORT_GROUP_END);
     while let Some(p) = &mut trees.next(p) {
         // A token that starts no import path is left for the list to consume.
         use_tree(p, depth);
