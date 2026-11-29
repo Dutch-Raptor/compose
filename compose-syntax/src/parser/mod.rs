@@ -221,6 +221,7 @@ struct OpenGroup {
     opener: Span,
     /// The closer that matches the opener.
     closer: SyntaxKind,
+    /// Where the group ends and what stands there.
     end: GroupEnd,
     /// The recovery set around the group, restored when it closes.
     recovery: SyntaxSet,
@@ -558,11 +559,22 @@ impl Parser<'_> {
     ///
     /// # Panics
     ///
-    /// Panics if the current token is not `opener`.
+    /// Panics if the current token is not `opener`, or if `opener` opens no group.
     #[track_caller]
     pub(crate) fn open(&mut self, opener: SyntaxKind) -> Group {
         assert_eq!(self.current(), opener, "a group opens at its opener");
-        self.enter_group()
+        let group = OpenGroup {
+            opener: self.token.node.span(),
+            closer: closer_of(opener).expect("only `(`, `[`, and `{` open a group"),
+            end: self.groups.end_of(self.token.start),
+            recovery: self.recovery,
+        };
+        self.recovery = self.recovery.intersect(GROUP_KEEP);
+        self.bump();
+        self.open_groups.push(group);
+        Group {
+            depth: self.open_groups.len(),
+        }
     }
 
     /// Enters the group of `opener` if the current token is one.
@@ -584,14 +596,13 @@ impl Parser<'_> {
     ///
     /// Tokens the rules inside left before the end are reported once and consumed. A
     /// group whose closer is missing is reported as unclosed. A closer of another kind
-    /// written in its place is reported the same way and kept in the group. Returns
-    /// whether the group's own closer was written.
+    /// written in its place is reported the same way and kept in the group.
     ///
     /// # Panics
     ///
     /// Panics if `group` is not the innermost open group.
     #[track_caller]
-    pub(crate) fn close(&mut self, group: Group) -> bool {
+    pub(crate) fn close(&mut self, group: Group) {
         assert_eq!(
             group.depth,
             self.open_groups.len(),
@@ -609,37 +620,13 @@ impl Parser<'_> {
         let group = self.open_groups.pop().expect("the group is open");
         self.recovery = group.recovery;
         match group.end.closer {
-            Closer::Matching => {
-                self.bump();
-                true
-            }
+            Closer::Matching => self.bump(),
             Closer::Mistyped => {
                 // The error labels the mistyped closer, which the group keeps.
                 self.report_unclosed(group.opener, group.closer);
                 self.bump();
-                false
             }
-            Closer::Missing => {
-                self.report_unclosed(group.opener, group.closer);
-                false
-            }
-        }
-    }
-
-    /// Consumes the opener at the current token and enters its group.
-    fn enter_group(&mut self) -> Group {
-        let closer = closer_of(self.token.kind).expect("the current token opens a group");
-        let group = OpenGroup {
-            opener: self.token.node.span(),
-            closer,
-            end: self.groups.end_of(self.token.start),
-            recovery: self.recovery,
-        };
-        self.recovery = self.recovery.intersect(GROUP_KEEP);
-        self.bump();
-        self.open_groups.push(group);
-        Group {
-            depth: self.open_groups.len(),
+            Closer::Missing => self.report_unclosed(group.opener, group.closer),
         }
     }
 
@@ -666,21 +653,17 @@ impl Parser<'_> {
     #[track_caller]
     pub(crate) fn skip(&mut self) {
         assert!(!self.end(), "no rule consumes the end of its input");
-        let depth = self.open_groups.len();
-        loop {
-            if self.open_groups.len() > depth && self.at_group_end() {
-                let group = self.open_groups.pop().expect("a skipped group is open");
-                if group.end.closer != Closer::Missing {
-                    self.bump();
-                }
-            } else if closer_of(self.token.kind).is_some() {
-                let _ = self.enter_group();
-            } else {
-                self.bump();
-            }
-            if self.open_groups.len() == depth {
-                return;
-            }
+        if closer_of(self.token.kind).is_none() {
+            self.bump();
+            return;
+        }
+        // Groups nest, so the skipped group ends inside the innermost open one.
+        let end = self.groups.end_of(self.token.start);
+        while self.token.start < end.at {
+            self.bump();
+        }
+        if end.closer != Closer::Missing {
+            self.bump();
         }
     }
 }
@@ -1175,8 +1158,9 @@ mod tests {
         p.eat();
         assert!(p.end());
         assert!(p.scanner().next().unwrap().is_none());
-        assert!(p.close(group));
+        p.close(group);
         assert_eq!(p.current(), SyntaxKind::Ident);
+        assert!(p.nodes.iter().all(|node| node.errors().is_empty()));
     }
 
     #[test]
